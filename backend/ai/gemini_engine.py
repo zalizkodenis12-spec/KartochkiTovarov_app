@@ -220,12 +220,26 @@ class GeminiCardEngine:
             temperature=0.3,
             response_mime_type="application/json" if json_mode else "text/plain",
         )
-        response = client.models.generate_content(
-            model=model_name or "gemini-2.5-flash",
-            contents=prompt,
-            config=config,
-        )
-        return (response.text or "").strip()
+        target_model = (model_name or "gemini-2.5-flash").strip()
+        try:
+            response = client.models.generate_content(
+                model=target_model,
+                contents=prompt,
+                config=config,
+            )
+            return (response.text or "").strip()
+        except Exception as exc:
+            err_l = str(exc).lower()
+            if target_model != "gemini-2.5-flash" and (
+                "404" in err_l or "not found" in err_l or "is not supported" in err_l
+            ):
+                response = client.models.generate_content(
+                    model="gemini-2.5-flash",
+                    contents=prompt,
+                    config=config,
+                )
+                return (response.text or "").strip()
+            raise
 
     async def _request_json_with_rotation(self, prompt: str) -> dict[str, Any] | None:
         """
