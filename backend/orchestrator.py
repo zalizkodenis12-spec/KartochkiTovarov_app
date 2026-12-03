@@ -1,0 +1,368 @@
+"""
+DWS Cards — Heavy-Duty Async Batch Orchestrator (1 to 5000+ cards).
+Features:
+  - Checkpoint-per-card recovery (resumes cleanly from exact unfinished item)
+  - Instant Pause / Stop / Partner Kill-Switch enforcement mid-batch
+  - Seamless routing between Local Chrome CDP, Built-in Test Sandbox,
+    Remote Windows Connector (RunnerHub), and Bulk File Exporters (.xlsx / .xml)
+"""
+from __future__ import annotations
+
+import asyncio
+import random
+import traceback
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from playwright.async_api import Browser, BrowserContext, Page, async_playwright
+
+from .config import DEFAULT_CDP_URL, DEFAULT_HOST, DEFAULT_PORT, EXPORTS_DIR
+from .db import Database
+from .models import AutofillResult, FieldFillSettings, GeneratedCardData, RawProductInput
+from .runner_hub import runner_hub
+
+
+class BatchOrchestrator:
+    """Manages active background batch execution tasks."""
+
+    def __init__(self, db: Database, server_base_url: str | None = None) -> None:
+        self.db = db
+        self.server_base_url = server_base_url or f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
+        self._tasks: dict[int, asyncio.Task] = {}
+        self._stop_flags: dict[int, str] = {}  # 'pause' | 'stop'
+        self._lock = asyncio.Lock()
+
+    def is_running(self, batch_id: int) -> bool:
+        t = self._tasks.get(batch_id)
+        return bool(t and not t.done())
+
+    async def start_batch(self, batch_id: int, server_base_url: str | None = None) -> bool:
+        if server_base_url:
+            self.server_base_url = server_base_url.rstrip("/")
+        async with self._lock:
+            if self.is_running(batch_id):
+                return True
+            batch = self.db.get_batch(batch_id)
+            if not batch:
+                return False
+            self._stop_flags.pop(batch_id, None)
+            self.db.update_batch_status(batch_id, "running")
+            self.db.add_batch_log(batch_id, "Запуск обробки партії...", "info")
+            task = asyncio.create_task(self._run_batch_loop(batch_id))
+            self._tasks[batch_id] = task
+            return True
+
+    async def pause_batch(self, batch_id: int) -> bool:
+        self._stop_flags[batch_id] = "pause"
+        if not self.is_running(batch_id):
+            self.db.update_batch_status(batch_id, "paused")
+        self.db.add_batch_log(batch_id, "Запит на паузу прийнято (завершуємо поточну картку).", "warning")
+        return True
+
+    async def stop_batch(self, batch_id: int) -> bool:
+        self._stop_flags[batch_id] = "stop"
+        if not self.is_running(batch_id):
+            self.db.update_batch_status(batch_id, "stopped")
+        self.db.add_batch_log(batch_id, "Запит на зупинку партії прийнято.", "warning")
+        return True
+
+    async def stop_all_for_license(self, license_id: int) -> None:
+        """Triggered immediately when Owner blocks a Partner's license."""
+        batches = self.db.list_batches(license_id=license_id)
+        for b in batches:
+            bid = int(b["id"])
+            if self.is_running(bid) or b["status"] == "running":
+                self._stop_flags[bid] = "stop"
+                self.db.update_batch_status(bid, "stopped")
+                self.db.add_batch_log(bid, "Зупинено: доступ ліцензії вимкнено власником.", "error")
+
+    async def _run_batch_loop(self, batch_id: int) -> None:
+        from .ai.gemini_engine import GeminiCardEngine
+        from .automation.adapters import autofill_product_on_page
+        from .automation.cdp_manager import check_cdp_status
+        from .exporters.marketplace_exporters import export_batch_cards
+        from .ingestion.donor_scraper import scrape_donor_url
+        from .media.image_pipeline import prepare_product_images
+
+        gemini_engine = GeminiCardEngine(self.db)
+        pw = None
+        browser: Browser | None = None
+        owned_browser = False
+        page: Page | None = None
+
+        try:
+            batch = self.db.get_batch(batch_id)
+            if not batch:
+                return
+
+            license_id = int(batch["license_id"])
+            marketplace = str(batch["marketplace"])
+            mode = str(batch["mode"])
+            settings = FieldFillSettings(**(batch.get("settings") or {}))
+
+            use_browser = mode in ("browser_cdp", "hybrid_both")
+            remote_runner = runner_hub.get_runner(license_id) if use_browser else None
+
+            if use_browser and remote_runner is None:
+                pw = await async_playwright().start()
+                cdp_state = await check_cdp_status(DEFAULT_CDP_URL)
+                is_sandbox_target = "/sandbox/" in (settings.target_admin_url or "")
+
+                if cdp_state.get("connected"):
+                    browser = await pw.chromium.connect_over_cdp(DEFAULT_CDP_URL)
+                    owned_browser = False
+                    ctx: BrowserContext = (
+                        browser.contexts[0] if browser.contexts else await browser.new_context()
+                    )
+                    page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                    self.db.add_batch_log(
+                        batch_id,
+                        f"Підключено до живого Chrome CDP ({cdp_state.get('browser', '9222')}).",
+                        "info",
+                    )
+                elif is_sandbox_target:
+                    browser = await pw.chromium.launch(headless=True)
+                    owned_browser = True
+                    ctx = await browser.new_context(viewport={"width": 1366, "height": 900})
+                    page = await ctx.new_page()
+                    self.db.add_batch_log(
+                        batch_id,
+                        "Запущено вбудований браузер для Тестового Полігону.",
+                        "info",
+                    )
+                else:
+                    self.db.add_batch_log(
+                        batch_id,
+                        "Не знайдено відкритий Робочий Chrome (порт 9222) або підключений Windows-конектор! Відкрийте вкладку 'Браузер & Клієнт' і натисніть 'Запустити Робочий Chrome'.",
+                        "error",
+                    )
+                    self.db.update_batch_status(batch_id, "paused")
+                    return
+
+            while True:
+                flag = self._stop_flags.get(batch_id)
+                if flag == "pause":
+                    self.db.update_batch_status(batch_id, "paused")
+                    self.db.add_batch_log(batch_id, "Партію поставлено на паузу.", "warning")
+                    return
+                if flag == "stop":
+                    self.db.update_batch_status(batch_id, "stopped")
+                    self.db.add_batch_log(batch_id, "Партію зупинено.", "warning")
+                    return
+
+                # Verify license is still active (kill-switch enforcement)
+                lic = self.db.get_license_by_id(license_id)
+                if not lic or not lic.get("is_active"):
+                    self.db.update_batch_status(batch_id, "stopped")
+                    self.db.add_batch_log(batch_id, "Зупинено: ліцензія неактивна.", "error")
+                    return
+
+                item = self.db.get_next_queued_product(batch_id)
+                if not item:
+                    break
+
+                pid = int(item["id"])
+                seq = int(item["seq_num"])
+                raw_label = item.get("raw_title") or item.get("donor_url") or f"Товар #{seq}"
+
+                try:
+                    raw_input = RawProductInput(
+                        raw_title=item.get("raw_title") or "",
+                        sku=item.get("sku") or "",
+                        donor_url=item.get("donor_url") or "",
+                        raw_price=item.get("raw_price"),
+                        currency=item.get("currency") or "UAH",
+                        raw_category=item.get("raw_category") or "",
+                        raw_description=item.get("raw_description") or "",
+                        brand=item.get("brand") or "",
+                        country=item.get("country") or "",
+                        raw_specs=item.get("raw_specs") or {},
+                        raw_images=item.get("raw_images") or [],
+                    )
+
+                    # 1. Scrape donor URL if provided and missing details
+                    if raw_input.donor_url and (
+                        not raw_input.raw_specs or not raw_input.raw_images or raw_input.raw_title.startswith("http")
+                    ):
+                        self.db.update_product_progress(pid, batch_id, "scraping")
+                        allow_local = "127.0.0.1" in raw_input.donor_url or "localhost" in raw_input.donor_url
+                        try:
+                            scraped = await scrape_donor_url(
+                                raw_input.donor_url, allow_local_for_tests=allow_local
+                            )
+                            if not raw_input.raw_title or raw_input.raw_title.startswith("http"):
+                                raw_input.raw_title = scraped.raw_title or raw_input.raw_title
+                            raw_input.sku = raw_input.sku or scraped.sku
+                            raw_input.raw_price = (
+                                raw_input.raw_price if raw_input.raw_price is not None else scraped.raw_price
+                            )
+                            raw_input.raw_category = raw_input.raw_category or scraped.raw_category
+                            raw_input.raw_description = raw_input.raw_description or scraped.raw_description
+                            raw_input.brand = raw_input.brand or scraped.brand
+                            if scraped.raw_specs:
+                                merged_specs = dict(scraped.raw_specs)
+                                merged_specs.update(raw_input.raw_specs)
+                                raw_input.raw_specs = merged_specs
+                            if scraped.raw_images:
+                                raw_input.raw_images = list(
+                                    dict.fromkeys([*raw_input.raw_images, *scraped.raw_images])
+                                )
+                        except Exception as scrape_err:
+                            self.db.add_batch_log(
+                                batch_id,
+                                f"[#{seq}] Попередження парсингу URL: {scrape_err}",
+                                "warning",
+                            )
+
+                    # 2. Prepare / filter / white-bg normalize photos (0 AI tokens)
+                    local_imgs: list[str] = []
+                    remote_imgs: list[str] = list(raw_input.raw_images)
+                    if settings.fill_photos:
+                        allow_local_img = any(
+                            ("127.0.0.1" in u or "localhost" in u) for u in raw_input.raw_images
+                        )
+                        is_sandbox = "/sandbox/" in (settings.target_admin_url or "")
+                        local_imgs, remote_imgs = await prepare_product_images(
+                            raw_images=raw_input.raw_images,
+                            search_query=f"{raw_input.raw_title} {raw_input.sku}".strip(),
+                            settings=settings,
+                            product_key=f"b{batch_id}_p{pid}",
+                            allow_local_for_tests=allow_local_img,
+                            search_enabled=not is_sandbox,
+                        )
+
+                    # 3. Generate SEO title, clean paragraphs, keywords & specs (1 frugal call)
+                    self.db.update_product_progress(pid, batch_id, "generating")
+                    card: GeneratedCardData = await gemini_engine.generate_card(
+                        raw=raw_input,
+                        marketplace=marketplace,
+                        settings=settings,
+                    )
+                    card.local_images = local_imgs
+                    card.remote_images = remote_imgs
+
+                    # 4. Execute Browser Autofill if enabled
+                    autofill_dict: dict[str, Any] = {}
+                    if use_browser:
+                        self.db.update_product_progress(
+                            pid, batch_id, "filling", generated=card.model_dump()
+                        )
+                        active_remote = runner_hub.get_runner(license_id)
+                        if active_remote is not None:
+                            img_dl_urls = [
+                                f"{self.server_base_url}/api/runner/media?path={quote(p)}"
+                                for p in card.local_images
+                            ]
+                            autofill_dict = await runner_hub.dispatch_autofill(
+                                license_id=license_id,
+                                card_payload=card.model_dump(),
+                                marketplace=marketplace,
+                                settings_payload=settings.model_dump(),
+                                image_download_urls=img_dl_urls,
+                            )
+                            if not autofill_dict.get("success"):
+                                raise RuntimeError(
+                                    autofill_dict.get("error") or "Помилка заповнення у Windows-конекторі."
+                                )
+                        elif page is not None:
+                            af_res: AutofillResult = await autofill_product_on_page(
+                                page=page,
+                                card=card,
+                                marketplace=marketplace,
+                                settings=settings,
+                                gemini_engine=gemini_engine,
+                                db=self.db,
+                            )
+                            autofill_dict = af_res.model_dump()
+                            if not af_res.success:
+                                raise RuntimeError(af_res.error or "Не вдалося заповнити форму в браузері.")
+
+                    self.db.update_product_progress(
+                        product_id=pid,
+                        batch_id=batch_id,
+                        status="done",
+                        generated=card.model_dump(),
+                        autofill_result=autofill_dict,
+                        error_message="",
+                        increment_license_counter_id=license_id,
+                    )
+                    fixed_note = ""
+                    if autofill_dict.get("validation_errors_fixed"):
+                        fixed_note = f" [Авто-виправлено: {', '.join(autofill_dict['validation_errors_fixed'])}]"
+                    self.db.add_batch_log(
+                        batch_id,
+                        f"[#{seq}/{batch['total_items']}] Готово: {card.title_uk}{fixed_note}",
+                        "success",
+                    )
+
+                    if use_browser and settings.between_cards_delay_sec > 0:
+                        jitter = random.uniform(0.75, 1.2)
+                        await asyncio.sleep(min(settings.between_cards_delay_sec * jitter, 30.0))
+
+                except Exception as item_exc:
+                    err_txt = str(item_exc)
+                    self.db.update_product_progress(
+                        product_id=pid,
+                        batch_id=batch_id,
+                        status="error",
+                        error_message=err_txt,
+                    )
+                    self.db.add_batch_log(
+                        batch_id,
+                        f"[#{seq}] Помилка ({raw_label}): {err_txt}",
+                        "error",
+                    )
+
+            # 5. Export ready-to-import spreadsheet/XML at completion for ALL batches!
+            all_products = self.db.list_batch_products(batch_id, limit=10000)
+            done_cards = [
+                GeneratedCardData(**p["generated"])
+                for p in all_products
+                if p.get("generated") and p["generated"].get("title_uk")
+            ]
+            export_path_str = ""
+            if done_cards:
+                exp_path: Path = export_batch_cards(
+                    cards=done_cards,
+                    marketplace=marketplace,
+                    output_dir=EXPORTS_DIR,
+                    batch_id=batch_id,
+                )
+                export_path_str = str(exp_path)
+                self.db.add_batch_log(
+                    batch_id,
+                    f"Сформовано файл масового імпорту: {exp_path.name} ({len(done_cards)} карток).",
+                    "success",
+                )
+
+            refreshed = self.db.get_batch(batch_id) or {}
+            final_status = (
+                "completed"
+                if refreshed.get("done_items", 0) > 0 or refreshed.get("failed_items", 0) == 0
+                else "failed"
+            )
+            self.db.update_batch_status(batch_id, final_status, export_file_path=export_path_str)
+            self.db.add_batch_log(
+                batch_id,
+                f"Партію завершено! Готово: {refreshed.get('done_items', 0)}, Помилок: {refreshed.get('failed_items', 0)}.",
+                "success" if final_status == "completed" else "error",
+            )
+
+        except Exception as fatal_exc:
+            traceback.print_exc()
+            self.db.update_batch_status(batch_id, "failed")
+            self.db.add_batch_log(batch_id, f"Критична помилка потоку: {fatal_exc}", "error")
+        finally:
+            if owned_browser and browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
+            if pw is not None:
+                try:
+                    await pw.stop()
+                except Exception:
+                    pass
+            self._tasks.pop(batch_id, None)
+            self._stop_flags.pop(batch_id, None)

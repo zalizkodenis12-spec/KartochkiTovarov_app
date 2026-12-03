@@ -1,0 +1,757 @@
+"""
+DWS Cards — FastAPI Server, REST API, Runner WebSocket & Static SPA Host.
+"""
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from typing import Any
+
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from playwright.async_api import async_playwright
+from pydantic import BaseModel, Field
+
+from .config import (
+    APP_NAME,
+    APP_VERSION,
+    DEFAULT_CDP_URL,
+    EXPORTS_DIR,
+    FRONTEND_DIR,
+    MEDIA_TEMP_DIR,
+)
+from .db import Database
+from .models import FieldFillSettings, GeneratedCardData, RawProductInput
+from .orchestrator import BatchOrchestrator
+from .runner_hub import build_windows_runner_zip, runner_hub
+from .security import (
+    create_session_token,
+    generate_license_key,
+    get_local_machine_hwid,
+    rate_limiter,
+    verify_session_token,
+)
+
+
+# ------------------------------------------------------------------
+# Request Schemas (module level so FastAPI resolves them as JSON bodies)
+class LoginRequest(BaseModel):
+    code: str
+    hwid: str = ""
+
+class ParseTextRequest(BaseModel):
+    text: str
+
+class ParseUrlsRequest(BaseModel):
+    urls: list[str] = Field(default_factory=list)
+
+class CreateBatchRequest(BaseModel):
+    title: str = ""
+    client_name: str = ""
+    marketplace: str = "prom"
+    mode: str = "browser_cdp"
+    price_per_card_uah: float = 25.0
+    settings: dict[str, Any] = Field(default_factory=dict)
+    raw_text: str = ""
+    items: list[dict[str, Any]] = Field(default_factory=list)
+
+class MarkPaidRequest(BaseModel):
+    is_paid: bool
+
+class LaunchChromeRequest(BaseModel):
+    start_url: str = "https://my.prom.ua"
+
+class SandboxTestRequest(BaseModel):
+    marketplace: str = "rozetka"
+
+class CreatePartnerRequest(BaseModel):
+    display_name: str
+    username: str = ""
+    custom_code: str = ""
+    commission_percent: float = 50.0
+    hwid_lock_enabled: bool = True
+
+class ToggleActiveRequest(BaseModel):
+    is_active: bool
+
+class UpdateCommissionRequest(BaseModel):
+    commission_percent: float
+
+class AddApiKeyRequest(BaseModel):
+    raw_key: str
+    label: str = "Gemini Free Tier"
+    model_name: str = "gemini-2.5-flash"
+    rpm_limit: int = 14
+    rpd_limit: int = 1400
+
+class ChangeMasterCodeRequest(BaseModel):
+    current_code: str
+    new_code: str
+
+
+
+def create_app(db_instance: Database | None = None) -> FastAPI:
+    db = db_instance or Database()
+    orchestrator = BatchOrchestrator(db)
+
+    app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/api/docs")
+    app.state.db = db
+    app.state.orchestrator = orchestrator
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next: Any) -> Response:
+        response: Response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        return response
+
+    def _extract_token(request: Request, token_query: str = "") -> str:
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        if token_query:
+            return token_query.strip()
+        return request.query_params.get("token", "").strip()
+
+    def get_current_user(request: Request, token: str = Query(default="")) -> dict[str, Any]:
+        raw_tok = _extract_token(request, token)
+        payload = verify_session_token(raw_tok)
+        if not payload:
+            raise HTTPException(status_code=401, detail="Сесія недійсна або закінчилась. Увійдіть знову.")
+        lic = db.get_license_by_id(int(payload["lid"]))
+        if not lic or not lic.get("is_active"):
+            raise HTTPException(status_code=403, detail="Доступ заблоковано або ліцензію вимкнено.")
+        if int(payload.get("iat", 0)) < int(lic.get("session_revoked_before", 0)):
+            raise HTTPException(status_code=401, detail="Сесію відкликано власником.")
+        return lic
+
+    def require_owner(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        if user.get("role") != "owner":
+            raise HTTPException(status_code=403, detail="Ця дія доступна лише власнику системи.")
+        return user
+
+    def _public_user(lic: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": lic["id"],
+            "display_name": lic["display_name"],
+            "username": lic.get("username", ""),
+            "role": lic["role"],
+            "commission_percent": lic["commission_percent"],
+            "cards_completed_total": lic["cards_completed_total"],
+            "bound_hwid": lic.get("bound_hwid", ""),
+            "hwid_lock_enabled": bool(lic.get("hwid_lock_enabled", 1)),
+            "runner_token_masked": (
+                f"{lic['runner_token'][:11]}••••{lic['runner_token'][-4:]}"
+                if lic.get("runner_token")
+                else ""
+            ),
+            "runner_token": lic.get("runner_token", ""),
+        }
+
+    def _check_batch_access(batch_id: int, user: dict[str, Any]) -> dict[str, Any]:
+        batch = db.get_batch(batch_id)
+        if not batch:
+            raise HTTPException(status_code=404, detail="Партію не знайдено.")
+        if user["role"] != "owner" and int(batch["license_id"]) != int(user["id"]):
+            raise HTTPException(status_code=403, detail="Немає доступу до цієї партії.")
+        return batch
+
+    # ------------------------------------------------------------------
+    # Request Schemas
+    # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Auth Endpoints
+    # ------------------------------------------------------------------
+    @app.post("/api/auth/login")
+    async def api_login(body: LoginRequest, request: Request) -> dict[str, Any]:
+        client_ip = request.client.host if request.client else "local"
+        allowed, retry_sec = rate_limiter.check(f"login:{client_ip}", max_hits=10, window_sec=60.0)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Забагато спроб входу. Зачекайте {retry_sec} сек.",
+            )
+
+        effective_hwid = body.hwid.strip() or get_local_machine_hwid()
+        lic, err = db.authenticate_code(body.code, device_hwid=effective_hwid)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+
+        rate_limiter.reset(f"login:{client_ip}")
+        tok = create_session_token(
+            license_id=int(lic["id"]),
+            role=str(lic["role"]),
+            display_name=str(lic["display_name"]),
+            hwid=effective_hwid,
+        )
+        return {"ok": True, "token": tok, "user": _public_user(lic)}
+
+    @app.get("/api/auth/me")
+    async def api_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        from .automation.cdp_manager import check_cdp_status
+
+        cdp = await check_cdp_status(DEFAULT_CDP_URL)
+        lid_filter = None if user["role"] == "owner" else int(user["id"])
+        return {
+            "ok": True,
+            "user": _public_user(user),
+            "chrome_status": cdp,
+            "active_runners": runner_hub.list_connected(license_id=lid_filter),
+        }
+
+    # ------------------------------------------------------------------
+    # Ingestion Endpoints
+    # ------------------------------------------------------------------
+    @app.post("/api/ingest/parse-text")
+    async def api_parse_text(
+        body: ParseTextRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from .ingestion.file_parsers import parse_raw_text_lines
+
+        parsed = parse_raw_text_lines(body.text)
+        return {
+            "ok": True,
+            "count": len(parsed),
+            "items": [p.model_dump() for p in parsed],
+        }
+
+    @app.post("/api/ingest/urls")
+    async def api_ingest_urls(
+        body: ParseUrlsRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Turns supplier URLs into queue items. Heavy scraping happens later inside the
+        batch worker (with SSRF guard), so this stays instant even for 500 links."""
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for u in body.urls[:5000]:
+            url = str(u or "").strip()
+            if not url.lower().startswith(("http://", "https://")) or url in seen:
+                continue
+            seen.add(url)
+            items.append(RawProductInput(raw_title=url, donor_url=url).model_dump())
+        return {"ok": True, "count": len(items), "items": items}
+
+    @app.post("/api/ingest/upload")
+    async def api_ingest_upload(
+        file: UploadFile = File(...),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from .ingestion.file_parsers import parse_tabular_bytes
+
+        content = await file.read()
+        if len(content) > 35 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Файл перевищує ліміт 35 МБ.")
+        fname = file.filename or "items.csv"
+        try:
+            parsed = parse_tabular_bytes(content, fname)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Помилка читання файлу: {exc}") from exc
+        return {
+            "ok": True,
+            "filename": fname,
+            "count": len(parsed),
+            "items": [p.model_dump() for p in parsed],
+        }
+
+    # ------------------------------------------------------------------
+    # Batches & Queue Endpoints (1 to 5000+ cards)
+    # ------------------------------------------------------------------
+    @app.post("/api/batches")
+    async def api_create_batch(
+        body: CreateBatchRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from .ingestion.file_parsers import parse_raw_text_lines
+
+        items_list = list(body.items)
+        if not items_list and body.raw_text.strip():
+            items_list = [p.model_dump() for p in parse_raw_text_lines(body.raw_text)]
+
+        if not items_list:
+            raise HTTPException(status_code=400, detail="Додайте хоча б 1 товар у партію.")
+
+        validated_settings = FieldFillSettings(**(body.settings or {})).model_dump()
+        batch = db.create_batch(
+            license_id=int(user["id"]),
+            title=body.title or f"Партія {body.marketplace.upper()} ({len(items_list)} шт.)",
+            marketplace=body.marketplace,
+            mode=body.mode,
+            price_per_card_uah=body.price_per_card_uah,
+            settings=validated_settings,
+            items=items_list,
+            client_name=body.client_name,
+        )
+        return {"ok": True, "batch": batch}
+
+    @app.get("/api/batches")
+    async def api_list_batches(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        lid = None if user["role"] == "owner" else int(user["id"])
+        batches = db.list_batches(license_id=lid)
+        for b in batches:
+            b["is_live_running"] = orchestrator.is_running(int(b["id"]))
+        return {"ok": True, "batches": batches}
+
+    @app.get("/api/batches/{batch_id}")
+    async def api_get_batch(
+        batch_id: int,
+        status: str = Query(default=""),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        batch = _check_batch_access(batch_id, user)
+        batch["is_live_running"] = orchestrator.is_running(batch_id)
+        products = db.list_batch_products(batch_id, status_filter=status, limit=2000)
+        logs = db.get_batch_logs(batch_id, limit=120)
+        return {"ok": True, "batch": batch, "products": products, "logs": logs}
+
+    @app.get("/api/batches/{batch_id}/logs")
+    async def api_get_batch_logs(
+        batch_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        batch = _check_batch_access(batch_id, user)
+        batch["is_live_running"] = orchestrator.is_running(batch_id)
+        return {"ok": True, "batch": batch, "logs": db.get_batch_logs(batch_id, limit=120)}
+
+    @app.post("/api/batches/{batch_id}/start")
+    async def api_start_batch(
+        batch_id: int,
+        request: Request,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        batch = _check_batch_access(batch_id, user)
+        base_url = str(request.base_url).rstrip("/")
+        # Auto-rewrite relative /sandbox/... target URL to full local server URL
+        settings = dict(batch.get("settings") or {})
+        t_url = str(settings.get("target_admin_url") or "").strip()
+        if t_url.startswith("/"):
+            settings["target_admin_url"] = f"{base_url}{t_url}"
+            with db._lock, db._connect() as conn:
+                import json
+
+                conn.execute(
+                    "UPDATE batches SET settings_json = ? WHERE id = ?",
+                    (json.dumps(settings, ensure_ascii=False), batch_id),
+                )
+        await orchestrator.start_batch(batch_id, server_base_url=base_url)
+        return {"ok": True, "batch": db.get_batch(batch_id)}
+
+    @app.post("/api/batches/{batch_id}/pause")
+    async def api_pause_batch(
+        batch_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        _check_batch_access(batch_id, user)
+        await orchestrator.pause_batch(batch_id)
+        return {"ok": True, "batch": db.get_batch(batch_id)}
+
+    @app.post("/api/batches/{batch_id}/stop")
+    async def api_stop_batch(
+        batch_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        _check_batch_access(batch_id, user)
+        await orchestrator.stop_batch(batch_id)
+        return {"ok": True, "batch": db.get_batch(batch_id)}
+
+    @app.post("/api/batches/{batch_id}/retry-failed")
+    async def api_retry_failed(
+        batch_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        _check_batch_access(batch_id, user)
+        count = db.reset_failed_products(batch_id)
+        db.add_batch_log(batch_id, f"Повернуто в чергу помилкових товарів: {count}.", "info")
+        return {"ok": True, "reset_count": count}
+
+    @app.post("/api/batches/{batch_id}/paid")
+    async def api_mark_batch_paid(
+        batch_id: int,
+        body: MarkPaidRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        _check_batch_access(batch_id, user)
+        db.mark_batch_paid(batch_id, body.is_paid)
+        return {"ok": True}
+
+    @app.delete("/api/batches/{batch_id}")
+    async def api_delete_batch(
+        batch_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        _check_batch_access(batch_id, user)
+        if orchestrator.is_running(batch_id):
+            await orchestrator.stop_batch(batch_id)
+        lid = None if user["role"] == "owner" else int(user["id"])
+        db.delete_batch(batch_id, license_id=lid)
+        return {"ok": True}
+
+    @app.get("/api/batches/{batch_id}/export")
+    async def api_download_batch_export(
+        batch_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> FileResponse:
+        from .exporters.marketplace_exporters import export_batch_cards
+
+        batch = _check_batch_access(batch_id, user)
+        existing = str(batch.get("export_file_path") or "").strip()
+        if existing and Path(existing).is_file():
+            exp_path = Path(existing)
+        else:
+            products = db.list_batch_products(batch_id, limit=10000)
+            cards = [
+                GeneratedCardData(**p["generated"])
+                for p in products
+                if p.get("generated") and p["generated"].get("title_uk")
+            ]
+            if not cards:
+                raise HTTPException(
+                    status_code=400,
+                    detail="У цій партії ще немає згенерованих карток для експорту. Спочатку запустіть партію.",
+                )
+            exp_path = export_batch_cards(
+                cards=cards,
+                marketplace=str(batch["marketplace"]),
+                output_dir=EXPORTS_DIR,
+                batch_id=batch_id,
+            )
+            db.update_batch_status(batch_id, batch["status"], export_file_path=str(exp_path))
+
+        return FileResponse(
+            path=str(exp_path),
+            filename=exp_path.name,
+            media_type="application/octet-stream",
+        )
+
+    # ------------------------------------------------------------------
+    # Safe Media Serving (Thumbnails & Runner Image Transfer)
+    # ------------------------------------------------------------------
+    def _resolve_safe_media_path(raw_path: str) -> Path:
+        if not raw_path:
+            raise HTTPException(status_code=400, detail="Порожній шлях файлу.")
+        candidate = Path(raw_path).resolve()
+        allowed_root = MEDIA_TEMP_DIR.resolve()
+        if not candidate.is_relative_to(allowed_root) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail="Зображення не знайдено.")
+        return candidate
+
+    @app.get("/api/media/file")
+    async def api_media_file(
+        path: str = Query(...),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> FileResponse:
+        safe_file = _resolve_safe_media_path(path)
+        return FileResponse(str(safe_file), media_type="image/jpeg")
+
+    @app.get("/api/runner/media")
+    async def api_runner_media(
+        request: Request,
+        path: str = Query(...),
+    ) -> FileResponse:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        safe_file = _resolve_safe_media_path(path)
+        return FileResponse(str(safe_file), media_type="image/jpeg")
+
+    # ------------------------------------------------------------------
+    # Browser CDP, Sandbox Polygon & Windows Connector Download
+    # ------------------------------------------------------------------
+    @app.get("/api/browser/status")
+    async def api_browser_status(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from .automation.cdp_manager import check_cdp_status
+
+        return await check_cdp_status(DEFAULT_CDP_URL)
+
+    @app.post("/api/browser/launch-chrome")
+    async def api_launch_chrome(
+        body: LaunchChromeRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from .automation.cdp_manager import launch_seller_chrome
+
+        res = launch_seller_chrome(start_url=body.start_url)
+        return res
+
+    @app.get("/sandbox/{marketplace}", response_class=HTMLResponse)
+    async def sandbox_page(marketplace: str) -> HTMLResponse:
+        from .automation.sandbox_pages import get_sandbox_html
+
+        return HTMLResponse(content=get_sandbox_html(marketplace))
+
+    @app.post("/api/browser/test-sandbox")
+    async def api_test_sandbox(
+        body: SandboxTestRequest,
+        request: Request,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from .ai.gemini_engine import GeminiCardEngine
+        from .automation.adapters import autofill_product_on_page
+
+        mp = body.marketplace.lower().strip()
+        base_url = str(request.base_url).rstrip("/")
+        sandbox_url = f"{base_url}/sandbox/{mp}"
+
+        sample_raw = RawProductInput(
+            raw_title="Бездротові навушники JBL Tune 510BT Black",
+            sku="JBL-510BT-BLK",
+            raw_price=1699.0,
+            brand="JBL",
+            country="Китай",
+            raw_category="Навушники та гарнітури",
+            raw_specs={
+                "Тип навушників": "Накладні",
+                "Тип підключення": "Бездротові (Bluetooth)",
+                "Колір": "Чорний",
+                "Мікрофон": "Вбудований",
+                "Час роботи": "40 год",
+            },
+        )
+        settings = FieldFillSettings(
+            target_admin_url=sandbox_url,
+            save_mode="draft",
+            human_delay_min_sec=0.15,
+            human_delay_max_sec=0.35,
+            enable_rescue_agent=True,
+            fill_photos=False,
+        )
+        engine = GeminiCardEngine(db)
+        card = await engine.generate_card(sample_raw, marketplace=mp, settings=settings)
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch(headless=True)
+            try:
+                page = await browser.new_page(viewport={"width": 1366, "height": 900})
+                result = await autofill_product_on_page(
+                    page=page,
+                    card=card,
+                    marketplace=mp,
+                    settings=settings,
+                    gemini_engine=engine,
+                    db=db,
+                )
+            finally:
+                await browser.close()
+
+        return {
+            "ok": result.success,
+            "result": result.model_dump(),
+            "card": card.model_dump(),
+        }
+
+    @app.get("/api/runner/connected")
+    async def api_runner_connected(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        lid = None if user["role"] == "owner" else int(user["id"])
+        return {"ok": True, "runners": runner_hub.list_connected(license_id=lid)}
+
+    @app.get("/api/runner/download-zip")
+    async def api_download_runner_zip(
+        request: Request,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> Response:
+        base_url = str(request.base_url).rstrip("/")
+        zip_bytes = build_windows_runner_zip(
+            server_base_url=base_url,
+            runner_token=str(user["runner_token"]),
+            display_name=str(user["display_name"]),
+        )
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": 'attachment; filename="DWS_Cards_Runner_Win.zip"'
+            },
+        )
+
+    @app.websocket("/ws/runner")
+    async def ws_runner_endpoint(
+        websocket: WebSocket,
+        token: str = Query(default=""),
+        hwid: str = Query(default=""),
+    ) -> None:
+        lic, err = db.authenticate_runner_token(token, hwid=hwid)
+        if not lic:
+            await websocket.close(code=4001, reason=err[:120])
+            return
+        await websocket.accept()
+        runner = await runner_hub.register(
+            license_id=int(lic["id"]),
+            display_name=str(lic["display_name"]),
+            hwid=hwid,
+            websocket=websocket,
+        )
+        try:
+            while True:
+                msg = await websocket.receive_json()
+                await runner_hub.handle_message(runner, msg)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            await runner_hub.unregister(int(lic["id"]), websocket)
+
+    # ------------------------------------------------------------------
+    # Finance & Partner Split Summary
+    # ------------------------------------------------------------------
+    @app.get("/api/finance/summary")
+    async def api_finance_summary(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        lid = None if user["role"] == "owner" else int(user["id"])
+        return {
+            "ok": True,
+            "summary": db.get_financial_summary(license_id=lid),
+            "batches": db.list_batches(license_id=lid),
+        }
+
+    # ------------------------------------------------------------------
+    # Owner Admin Vault (Licenses, Kill-Switch, Gemini API Keys)
+    # ------------------------------------------------------------------
+    @app.get("/api/admin/licenses")
+    async def api_admin_list_licenses(
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        return {"ok": True, "licenses": db.list_licenses()}
+
+    @app.post("/api/admin/licenses")
+    async def api_admin_create_license(
+        body: CreatePartnerRequest,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        if not body.display_name.strip():
+            raise HTTPException(status_code=400, detail="Вкажіть ім'я партнера.")
+        raw_code = body.custom_code.strip() or generate_license_key("DWS-PARTNER")
+        if len(raw_code) < 8:
+            raise HTTPException(status_code=400, detail="Ключ доступу має бути не коротшим за 8 символів.")
+        created = db.create_partner_license(
+            display_name=body.display_name,
+            raw_code=raw_code,
+            username=body.username,
+            commission_percent=body.commission_percent,
+            hwid_lock_enabled=body.hwid_lock_enabled,
+        )
+        plain = created.pop("plain_code_once", raw_code)
+        created.pop("code_hash", None)
+        return {"ok": True, "license": created, "plain_code": plain}
+
+    @app.post("/api/admin/licenses/{lic_id}/toggle")
+    async def api_admin_toggle_license(
+        lic_id: int,
+        body: ToggleActiveRequest,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        ok = db.toggle_license_active(lic_id, body.is_active)
+        if not body.is_active:
+            await orchestrator.stop_all_for_license(lic_id)
+            await runner_hub.disconnect_license(lic_id)
+        return {"ok": ok}
+
+    @app.post("/api/admin/licenses/{lic_id}/reset-hwid")
+    async def api_admin_reset_hwid(
+        lic_id: int,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        ok = db.reset_license_hwid(lic_id)
+        await runner_hub.disconnect_license(lic_id)
+        return {"ok": ok}
+
+    @app.post("/api/admin/licenses/{lic_id}/commission")
+    async def api_admin_update_commission(
+        lic_id: int,
+        body: UpdateCommissionRequest,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        ok = db.update_partner_commission(lic_id, body.commission_percent)
+        return {"ok": ok}
+
+    @app.delete("/api/admin/licenses/{lic_id}")
+    async def api_admin_delete_license(
+        lic_id: int,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        await orchestrator.stop_all_for_license(lic_id)
+        await runner_hub.disconnect_license(lic_id)
+        ok = db.delete_partner_license(lic_id)
+        return {"ok": ok}
+
+    @app.get("/api/admin/api-keys")
+    async def api_admin_list_keys(
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        return {"ok": True, "api_keys": db.list_api_keys(include_decrypted=False)}
+
+    @app.post("/api/admin/api-keys")
+    async def api_admin_add_key(
+        body: AddApiKeyRequest,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        if len(body.raw_key.strip()) < 12:
+            raise HTTPException(status_code=400, detail="Введіть коректний Gemini API ключ.")
+        key_rec = db.add_api_key(
+            raw_key=body.raw_key,
+            label=body.label,
+            model_name=body.model_name,
+            rpm_limit=body.rpm_limit,
+            rpd_limit=body.rpd_limit,
+        )
+        return {"ok": True, "api_key": key_rec}
+
+    @app.post("/api/admin/api-keys/{key_id}/toggle")
+    async def api_admin_toggle_key(
+        key_id: int,
+        body: ToggleActiveRequest,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        return {"ok": db.toggle_api_key(key_id, body.is_active)}
+
+    @app.delete("/api/admin/api-keys/{key_id}")
+    async def api_admin_delete_key(
+        key_id: int,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        return {"ok": db.delete_api_key(key_id)}
+
+    @app.post("/api/admin/master-code")
+    async def api_admin_change_master_code(
+        body: ChangeMasterCodeRequest,
+        owner: dict[str, Any] = Depends(require_owner),
+    ) -> dict[str, Any]:
+        ok, msg = db.update_owner_master_code(int(owner["id"]), body.current_code, body.new_code)
+        if not ok:
+            raise HTTPException(status_code=400, detail=msg)
+        return {"ok": True, "message": msg}
+
+    # ------------------------------------------------------------------
+    # Static Frontend SPA Mounting
+    # ------------------------------------------------------------------
+    if FRONTEND_DIR.exists():
+        app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+    else:
+
+        @app.get("/")
+        async def root_placeholder() -> JSONResponse:
+            return JSONResponse({"app": APP_NAME, "status": "initializing"})
+
+    return app
+
+
+app = create_app()

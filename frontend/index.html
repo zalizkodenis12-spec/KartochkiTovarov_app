@@ -1,0 +1,1165 @@
+<!DOCTYPE html>
+<html lang="uk" data-theme="blue">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <title>DWS Cards — Автокомбайн карток товарів · DenisWeb Studio</title>
+
+  <!-- Prevent theme flash before CSS loads -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('dws_cards_theme');
+        if (saved === 'black' || saved === 'blue') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (_) {}
+    })();
+  </script>
+
+  <!-- Typography: Outfit & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&display=swap" rel="stylesheet" />
+
+  <!-- Inline SVG Favicon -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230098EA'/%3E%3Cpath d='M18 22h28M18 32h20M18 42h24' stroke='%23fff' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
+
+  <link rel="stylesheet" href="/css/app.css?v=1.0.0" />
+</head>
+<body>
+  <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
+  <div class="noise" aria-hidden="true"></div>
+
+  <!-- Toast Notifications Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- ============================================================
+       GATEKEEPER LOCK SCREEN
+       ============================================================ -->
+  <div id="gatekeeperOverlay" class="gatekeeper-overlay">
+    <div class="gatekeeper-topbar">
+      <button type="button" id="gatekeeperThemeBtn" class="pill-action-btn" title="Перемкнути тему">
+        <span class="theme-dot"></span>
+        <span class="theme-btn-label">Синя тема</span>
+      </button>
+    </div>
+
+    <div class="gatekeeper-card">
+      <div class="gatekeeper-emblem" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+          <line x1="7" y1="9" x2="17" y2="9"></line>
+          <line x1="7" y1="13" x2="13" y2="13"></line>
+          <circle cx="16.5" cy="14.5" r="1.5"></circle>
+        </svg>
+      </div>
+
+      <div class="brand-logo brand-logo--lg">
+        <span class="logo-dws">DWS</span><span class="logo-cards">Cards</span>
+      </div>
+      <div class="gatekeeper-studio">DenisWeb Studio · Автокомбайн карток</div>
+
+      <h1 class="gatekeeper-title">Вхід у систему</h1>
+      <p class="gatekeeper-desc">
+        Введіть персональний ключ доступу для активації робочого місця та синхронізації з базою партій.
+      </p>
+
+      <form id="gatekeeperForm" class="gatekeeper-form" autocomplete="off">
+        <div class="gatekeeper-input-wrap">
+          <input
+            type="password"
+            id="gatekeeperCodeInput"
+            class="gatekeeper-input"
+            placeholder="Введіть персональний ключ доступу"
+            autocomplete="off"
+            spellcheck="false"
+            required
+          />
+          <button type="button" id="gatekeeperEyeBtn" class="gatekeeper-eye-btn" title="Показати або приховати ключ">
+            <svg id="gatekeeperEyeOpen" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+            <svg id="gatekeeperEyeClosed" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
+              <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+              <line x1="1" y1="1" x2="23" y2="23"></line>
+            </svg>
+          </button>
+        </div>
+
+        <div id="gatekeeperError" class="status-alert status-alert--error" style="display:none;"></div>
+        <div id="gatekeeperSuccess" class="status-alert status-alert--success" style="display:none;"></div>
+
+        <button type="submit" id="gatekeeperSubmitBtn" class="btn btn--fill btn--lg btn--block">
+          УВІЙТИ В СИСТЕМУ
+        </button>
+      </form>
+
+      <div class="gatekeeper-foot">
+        <span>Пристрій: <code id="gatekeeperHwidLabel">WEB-••••</code></span>
+        <span>Захищено HWID &amp; Сесією</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       MAIN STUDIO WORKSPACE
+       ============================================================ -->
+  <div id="appShell" class="app-shell" style="display:none;">
+
+    <!-- STICKY TOP HEADER -->
+    <header class="top-header">
+      <div class="top-header-inner">
+        <div class="header-brand">
+          <div class="brand-logo">
+            <span class="logo-dws">DWS</span><span class="logo-cards">Cards</span>
+          </div>
+          <span class="header-divider"></span>
+          <span class="header-subtitle">Автокомбайн карток товарів</span>
+        </div>
+
+        <div class="header-controls">
+          <!-- Live Chrome / Connector Status Pill -->
+          <button type="button" id="headerChromeBadge" class="status-pill" title="Перейти до налаштувань браузера">
+            <span id="headerChromeDot" class="status-dot"></span>
+            <span id="headerChromeText">Chrome: Перевірка</span>
+          </button>
+
+          <!-- User Role Badge -->
+          <button type="button" id="headerRoleBadge" class="role-pill" title="Профіль та права доступу">
+            <span id="headerUserRoleText">Власник</span>
+            <span id="headerUserNameText" class="role-pill-name"></span>
+          </button>
+
+          <!-- Theme Switcher (Blue <-> Black) -->
+          <button type="button" id="themeToggleBtn" class="icon-pill-btn" title="Перемкнути тему: Синя / Чорно-біла">
+            <svg class="icon-theme-blue" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="5"></circle>
+              <line x1="12" y1="1" x2="12" y2="3"></line>
+              <line x1="12" y1="21" x2="12" y2="23"></line>
+              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+              <line x1="1" y1="12" x2="3" y2="12"></line>
+              <line x1="21" y1="12" x2="23" y2="12"></line>
+            </svg>
+            <svg class="icon-theme-black" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" style="display:none;">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+            <span id="themeToggleLabel" class="icon-pill-text">Чорна</span>
+          </button>
+
+          <!-- Refresh Data Button -->
+          <button type="button" id="refreshAllBtn" class="icon-btn" title="Оновити всі дані">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+          </button>
+
+          <!-- Logout Button -->
+          <button type="button" id="headerLogoutBtn" class="icon-btn" title="Вийти з системи">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+              <polyline points="16 17 21 12 16 7"></polyline>
+              <line x1="21" y1="12" x2="9" y2="12"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- SEGMENTED NAVIGATION BAR (5 TABS) -->
+    <nav class="workspace-nav" aria-label="Розділи системи">
+      <div class="workspace-nav-inner">
+        <div class="segmented-tabs" role="tablist">
+          <button type="button" class="seg-tab active" data-tab="create" role="tab" aria-selected="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <span>Нова партія</span>
+          </button>
+          <button type="button" class="seg-tab" data-tab="queue" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+            <span>Черга (Партії)</span>
+            <span id="navQueueBadge" class="tab-counter" style="display:none;">0</span>
+          </button>
+          <button type="button" class="seg-tab" data-tab="browser" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="4"></circle><line x1="21.17" y1="8" x2="12" y2="8"></line><line x1="3.95" y1="6.06" x2="8.54" y2="14"></line><line x1="10.88" y1="21.94" x2="15.46" y2="14"></line></svg>
+            <span>Браузер &amp; Клієнт</span>
+          </button>
+          <button type="button" class="seg-tab" data-tab="finance" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+            <span>Фінанси</span>
+          </button>
+          <button type="button" class="seg-tab" data-tab="vault" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+            <span id="navVaultLabel">Захист &amp; API</span>
+          </button>
+        </div>
+      </div>
+    </nav>
+
+    <!-- MAIN CONTAINER -->
+    <main class="workspace-main">
+
+      <!-- ============================================================
+           TAB 1: НОВА ПАРТІЯ (СТВОРЕННЯ І ЗАПУСК)
+           ============================================================ -->
+      <section id="tab-create" class="tab-panel active">
+        <div class="section-intro">
+          <div>
+            <h1 class="section-title">Нова партія карток</h1>
+            <p class="section-subtitle">
+              Завантажте список товарів, прайс-лист або посилання постачальника, оберіть цільовий майданчик і вкажіть точні поля для автозаповнення.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid-2col">
+          <!-- БЛОК 1: ВХІДНІ ДАНІ -->
+          <div class="block-card">
+            <div class="block-head">
+              <div>
+                <span class="block-step">Блок 01</span>
+                <h2 class="block-title">Вхідні дані</h2>
+              </div>
+              <span id="ingestCountPill" class="meta-pill">Позицій: 0</span>
+            </div>
+
+            <!-- Segmented Switch for Input Source -->
+            <div class="sub-segmented" id="ingestSourceTabs">
+              <button type="button" class="sub-seg-btn active" data-source="list">Список товарів</button>
+              <button type="button" class="sub-seg-btn" data-source="file">Файл прайсу</button>
+              <button type="button" class="sub-seg-btn" data-source="urls">Посилання донора</button>
+            </div>
+
+            <!-- Source Mode 1: Text List -->
+            <div id="ingestPane-list" class="ingest-pane active">
+              <p class="block-paragraph">
+                Вводьте по одному товару на рядок. Підтримується проста назва або формат
+                <code>Назва | Артикул | Ціна | URL</code>.
+              </p>
+              <textarea
+                id="rawListTextarea"
+                class="form-textarea"
+                rows="8"
+                placeholder="Акумуляторний шуруповерт Makita DF333DWYE 12V | MK-333 | 3890&#10;Перфоратор Bosch GBH 2-26 DRE 800Вт | BSH-226 | 5450&#10;Лазерний рівень DeWalt DW088K самовирівнюючий | DW-088 | 4990"
+              ></textarea>
+              <div class="inline-actions mt-2">
+                <button type="button" id="insertDemoListBtn" class="btn btn--soft btn--sm">ДЕМО-СПИСОК</button>
+                <button type="button" id="parseTextBtn" class="btn btn--out btn--sm">ПЕРЕВІРИТИ СПИСОК</button>
+                <button type="button" id="clearTextBtn" class="btn btn--ghost btn--sm">ОЧИСТИТИ</button>
+              </div>
+            </div>
+
+            <!-- Source Mode 2: Price File Upload -->
+            <div id="ingestPane-file" class="ingest-pane">
+              <p class="block-paragraph">
+                Підтримуються прайси постачальників у форматах <code>.xlsx</code>, <code>.csv</code>, <code>.tsv</code>, <code>.xml</code>, <code>.yml</code> та <code>.txt</code> на 1–500+ позицій.
+              </p>
+              <div id="fileDropZone" class="dropzone">
+                <input
+                  type="file"
+                  id="priceFileInput"
+                  accept=".xlsx,.xls,.csv,.tsv,.xml,.yml,.txt"
+                  style="display:none;"
+                />
+                <div class="dropzone-icon">
+                  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="17 8 12 3 7 8"></polyline>
+                    <line x1="12" y1="3" x2="12" y2="15"></line>
+                  </svg>
+                </div>
+                <div class="dropzone-title" id="dropzoneTitle">Перетягніть файл прайсу сюди</div>
+                <div class="dropzone-hint" id="dropzoneHint">або натисніть кнопку нижче для вибору з ПК</div>
+                <div class="inline-actions mt-2" style="justify-content:center;">
+                  <button type="button" id="chooseFileBtn" class="btn btn--out btn--sm">ОБРАТИ ФАЙЛ</button>
+                  <button type="button" id="clearUploadedFileBtn" class="btn btn--ghost btn--sm" style="display:none;">СКАСУВАТИ</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Source Mode 3: Donor URLs -->
+            <div id="ingestPane-urls" class="ingest-pane">
+              <p class="block-paragraph">
+                Вставте прямі посилання на картки товарів постачальника або донора (по 1 URL на рядок). Комбайн сам витягне назву, ціну, опис, характеристики та фото.
+              </p>
+              <textarea
+                id="donorUrlsTextarea"
+                class="form-textarea"
+                rows="8"
+                placeholder="https://supplier-site.ua/product/makita-df333dwye&#10;https://supplier-site.ua/product/bosch-gbh-2-26-dre"
+              ></textarea>
+              <div class="inline-actions mt-2">
+                <button type="button" id="parseUrlsBtn" class="btn btn--out btn--sm">РОЗПІЗНАТИ URL</button>
+                <button type="button" id="clearUrlsBtn" class="btn btn--ghost btn--sm">ОЧИСТИТИ</button>
+              </div>
+            </div>
+
+            <!-- Parsed Items Preview -->
+            <div id="ingestPreviewBox" class="preview-box" style="display:none;">
+              <div class="preview-box-head">
+                <span id="ingestPreviewTitle" class="preview-box-title">Розпізнано позицій: 0</span>
+                <span class="preview-box-note">Перші товари партії</span>
+              </div>
+              <div id="ingestPreviewList" class="preview-items-list"></div>
+            </div>
+          </div>
+
+          <!-- БЛОК 2: МАЙДАНЧИК ТА РЕЖИМ -->
+          <div class="block-card">
+            <div class="block-head">
+              <div>
+                <span class="block-step">Блок 02</span>
+                <h2 class="block-title">Майданчик та режим</h2>
+              </div>
+              <span id="selectedPlatformBadge" class="meta-pill meta-pill--accent">Prom.ua</span>
+            </div>
+
+            <div class="field-section">
+              <label class="field-label">Цільовий майданчик</label>
+              <div id="platformGrid" class="platform-grid">
+                <button type="button" class="platform-card active" data-platform="prom">
+                  <span class="platform-name">Prom.ua</span>
+                  <span class="platform-sub">Кабінет / XLSX</span>
+                </button>
+                <button type="button" class="platform-card" data-platform="rozetka">
+                  <span class="platform-name">Rozetka</span>
+                  <span class="platform-sub">Суворі параметри</span>
+                </button>
+                <button type="button" class="platform-card" data-platform="olx">
+                  <span class="platform-name">OLX</span>
+                  <span class="platform-sub">Швидкі оголошення</span>
+                </button>
+                <button type="button" class="platform-card" data-platform="horoshop">
+                  <span class="platform-name">Хорошоп</span>
+                  <span class="platform-sub">Інтернет-магазин</span>
+                </button>
+                <button type="button" class="platform-card" data-platform="opencart">
+                  <span class="platform-name">OpenCart</span>
+                  <span class="platform-sub">Адмінка CMS</span>
+                </button>
+                <button type="button" class="platform-card" data-platform="universal">
+                  <span class="platform-name">Універсальний</span>
+                  <span class="platform-sub">Будь-яка форма</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="field-section">
+              <label class="field-label">Режим виконання</label>
+              <div id="modeSelector" class="sub-segmented">
+                <button type="button" class="sub-seg-btn active" data-mode="browser_cdp">Живий Chrome (CDP)</button>
+                <button type="button" class="sub-seg-btn" data-mode="export_file">Таблиця імпорту</button>
+                <button type="button" class="sub-seg-btn" data-mode="hybrid_both">Гібрид (Обидва)</button>
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-field">
+                <label class="field-label" for="batchTitleInput">Назва партії</label>
+                <input type="text" id="batchTitleInput" class="form-input" placeholder="Напр. Електроінструмент Квітень" />
+              </div>
+              <div class="form-field">
+                <label class="field-label" for="batchClientInput">Клієнт / Магазин</label>
+                <input type="text" id="batchClientInput" class="form-input" placeholder="Напр. ФОП Коваленко" />
+              </div>
+            </div>
+
+            <div class="form-grid-2 mt-2">
+              <div class="form-field">
+                <label class="field-label" for="batchPriceInput">Тариф за картку (₴)</label>
+                <input type="number" id="batchPriceInput" class="form-input" value="25" min="0" step="1" />
+              </div>
+              <div class="form-field">
+                <div class="field-label-row">
+                  <label class="field-label" for="batchTargetUrlInput">URL кабінету (опційно)</label>
+                  <button type="button" id="fillSandboxUrlBtn" class="text-link-btn">Тест-полігон</button>
+                </div>
+                <input type="text" id="batchTargetUrlInput" class="form-input" placeholder="https://my.prom.ua/cms/product/create" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- БЛОК 3: ТОЧНІ НАЛАШТУВАННЯ ЗАПОВНЕННЯ -->
+        <div class="block-card mt-3">
+          <div class="block-head">
+            <div>
+              <span class="block-step">Блок 03</span>
+              <h2 class="block-title">Точні налаштування заповнення</h2>
+              <p class="block-paragraph mb-0">
+                Увімкніть лише ті блоки, які потрібно генерувати та вписувати в картку товару. Зайві поля комбайн не чіпатиме.
+              </p>
+            </div>
+            <div class="inline-actions">
+              <button type="button" id="checkAllFieldsBtn" class="btn btn--soft btn--sm">УВІМКНУТИ ВСІ</button>
+              <button type="button" id="checkTextOnlyBtn" class="btn btn--ghost btn--sm">ТІЛЬКИ ТЕКСТ</button>
+            </div>
+          </div>
+
+          <!-- 10 Granular Toggles in 2-Column Clean Grid -->
+          <div class="toggles-grid">
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Назва товару (SEO)</span>
+                <span class="switch-desc">Чистий заголовок за формулою маркетплейсу</span>
+              </div>
+              <input type="checkbox" id="sw_fill_title" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Опис по абзацах</span>
+                <span class="switch-desc">Структуровані абзаци та буліти переваг</span>
+              </div>
+              <input type="checkbox" id="sw_fill_description" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Характеристики під категорію</span>
+                <span class="switch-desc">Підбір атрибутів під вимоги рубрики</span>
+              </div>
+              <input type="checkbox" id="sw_fill_specs" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Ключові слова</span>
+                <span class="switch-desc">Пошукові запити та синоніми для видачі</span>
+              </div>
+              <input type="checkbox" id="sw_fill_keywords" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Ціна та націнка</span>
+                <span class="switch-desc">Авторозрахунок ціни та статусу «В наявності»</span>
+              </div>
+              <input type="checkbox" id="sw_fill_price" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Артикул (SKU)</span>
+                <span class="switch-desc">Збереження коду постачальника або автокод</span>
+              </div>
+              <input type="checkbox" id="sw_fill_sku" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Фотографії (автопошук + білий фон)</span>
+                <span class="switch-desc">Фільтр якості від 500px та чиста підкладка</span>
+              </div>
+              <input type="checkbox" id="sw_fill_photos" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Категорія товару</span>
+                <span class="switch-desc">Автоматичний підбір рубрики на майданчику</span>
+              </div>
+              <input type="checkbox" id="sw_fill_category" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">Очищення стоп-слів модерації</span>
+                <span class="switch-desc">Видалення КАПСУ, телефонів, «акція / хіт»</span>
+              </div>
+              <input type="checkbox" id="sw_strip_stop_words" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
+                <span class="switch-title">AI-агент самовиправлення помилок</span>
+                <span class="switch-desc">Автоматичне виправлення червоних полів форми</span>
+              </div>
+              <input type="checkbox" id="sw_enable_rescue_agent" checked />
+              <span class="switch-track"></span>
+            </label>
+          </div>
+
+          <div class="divider-line"></div>
+
+          <!-- Compact Numeric & Mode Controls -->
+          <div class="form-grid-4">
+            <div class="form-field">
+              <label class="field-label" for="setMarkupPercent">Націнка (%)</label>
+              <input type="number" id="setMarkupPercent" class="form-input" value="0" step="0.5" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="setMarkupFixed">Націнка (+₴)</label>
+              <input type="number" id="setMarkupFixed" class="form-input" value="0" step="1" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="setMaxPhotos">Макс. фото (1–8)</label>
+              <input type="number" id="setMaxPhotos" class="form-input" value="4" min="1" max="8" />
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="setSaveMode">Режим збереження</label>
+              <select id="setSaveMode" class="form-select">
+                <option value="draft" selected>Чернетка</option>
+                <option value="publish">Публікація</option>
+                <option value="fill_only_no_submit">Тільки заповнити без збереження</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-grid-3 mt-2">
+            <div class="form-field">
+              <label class="field-label" for="setLanguage">Мова генерації</label>
+              <select id="setLanguage" class="form-select">
+                <option value="uk" selected>Українська</option>
+                <option value="uk_ru">Українська + Російська</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="setDescStyle">Стиль подачі опису</label>
+              <select id="setDescStyle" class="form-select">
+                <option value="clean_selling" selected>Продаючий по абзацах</option>
+                <option value="strict_rozetka">Суворий інформаційний (Rozetka)</option>
+                <option value="compact_olx">Лаконічний (OLX)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="setParagraphsCount">Кількість абзаців</label>
+              <input type="number" id="setParagraphsCount" class="form-input" value="3" min="1" max="6" />
+            </div>
+          </div>
+
+          <div class="form-field mt-2">
+            <label class="field-label" for="setCustomPromptRules">Додаткові правила промпту (опційно)</label>
+            <textarea
+              id="setCustomPromptRules"
+              class="form-textarea"
+              rows="2"
+              placeholder="Наприклад: Вказувати офіційну гарантію 12 місяців, тон спокійний експертний, не згадувати післяплату..."
+            ></textarea>
+          </div>
+
+          <!-- Clean Sticky-Style Action Bar -->
+          <div class="launch-footer-bar">
+            <div class="launch-summary">
+              <span id="launchSummaryText">Готово до створення партії · Prom.ua · Живий Chrome</span>
+            </div>
+            <div class="launch-buttons">
+              <button type="button" id="saveDraftBatchBtn" class="btn btn--out">ЗБЕРЕГТИ ЧЕРНЕТКУ</button>
+              <button type="button" id="createAndStartBatchBtn" class="btn btn--fill">СТВОРИТИ І ЗАПУСТИТИ</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================
+           TAB 2: ЧЕРГА (ПАРТІЇ 1–500+ КАРТОК)
+           ============================================================ -->
+      <section id="tab-queue" class="tab-panel">
+        <div class="section-intro">
+          <div>
+            <h1 class="section-title">Черга партій</h1>
+            <p class="section-subtitle">
+              Контроль виконання партій від 1 до 500+ карток у реальному часі зі збереженням прогресу на кожному товарі.
+            </p>
+          </div>
+          <button type="button" id="goToCreateFromQueueBtn" class="btn btn--fill btn--sm">НОВА ПАРТІЯ</button>
+        </div>
+
+        <div class="queue-layout">
+          <!-- Left Sidebar: Batches List -->
+          <aside class="queue-sidebar block-card">
+            <div class="block-head mb-2">
+              <h2 class="block-title">Усі партії</h2>
+              <span id="batchesTotalCountPill" class="meta-pill">0</span>
+            </div>
+            <div id="batchesSidebarList" class="batches-list">
+              <!-- Populated by app.js -->
+            </div>
+          </aside>
+
+          <!-- Right Detail Area: Active Batch -->
+          <div class="queue-content">
+            <div id="queueEmptyState" class="block-card empty-state-card">
+              <h3 class="empty-title">Партій ще немає</h3>
+              <p class="block-paragraph">
+                Створіть першу партію зі списку товарів або файлу прайсу, щоб запустити генерацію та автозаповнення.
+              </p>
+              <button type="button" id="emptyCreateBatchBtn" class="btn btn--fill">СТВОРИТИ ПАРТІЮ</button>
+            </div>
+
+            <div id="batchWorkspaceWrap" style="display:none;">
+              <!-- Active Batch Control Header -->
+              <div class="block-card">
+                <div class="batch-top-row">
+                  <div>
+                    <div class="batch-badges-row">
+                      <span id="activeBatchStatusPill" class="state-pill">Чернетка</span>
+                      <span id="activeBatchMarketPill" class="meta-pill">Prom.ua</span>
+                      <span id="activeBatchModePill" class="meta-pill">Живий Chrome</span>
+                    </div>
+                    <h2 id="activeBatchTitle" class="batch-main-title">—</h2>
+                    <div id="activeBatchMeta" class="batch-meta-line">Клієнт: — · Тариф: 25 ₴/картка</div>
+                  </div>
+                </div>
+
+                <!-- Progress Bar -->
+                <div class="progress-section">
+                  <div class="progress-stats-row">
+                    <span id="activeBatchProgressLabel" class="progress-label">Виконано 0 з 0 карток (0%)</span>
+                    <div class="progress-counters">
+                      <span id="activeBatchDoneStat" class="stat-mini stat-mini--ok">Готово: 0</span>
+                      <span id="activeBatchQueuedStat" class="stat-mini">В черзі: 0</span>
+                      <span id="activeBatchFailedStat" class="stat-mini stat-mini--err">Помилки: 0</span>
+                    </div>
+                  </div>
+                  <div class="progress-track">
+                    <div id="activeBatchProgressBar" class="progress-fill" style="width: 0%;"></div>
+                  </div>
+                </div>
+
+                <!-- Clean Short Control Buttons -->
+                <div class="batch-actions-bar">
+                  <button type="button" id="batchStartBtn" class="btn btn--fill btn--sm">СТАРТ</button>
+                  <button type="button" id="batchPauseBtn" class="btn btn--out btn--sm">ПАУЗА</button>
+                  <button type="button" id="batchStopBtn" class="btn btn--out btn--sm">СТОП</button>
+                  <button type="button" id="batchRetryBtn" class="btn btn--soft btn--sm">ПОВТОРИТИ ПОМИЛКИ</button>
+                  <button type="button" id="batchExportBtn" class="btn btn--out btn--sm">СКАЧАТИ ФАЙЛ ІМПОРТУ</button>
+                  <button type="button" id="batchDeleteBtn" class="btn btn--danger btn--sm">ВИДАЛИТИ</button>
+                </div>
+              </div>
+
+              <!-- Live Console Log -->
+              <div class="block-card mt-3">
+                <div class="block-head mb-2">
+                  <div>
+                    <h3 class="block-title">Живий лог виконання</h3>
+                  </div>
+                  <span id="liveLogIndicator" class="meta-pill">Очікування</span>
+                </div>
+                <div id="batchLogsConsole" class="logs-console">
+                  <div class="log-empty">Логи виконання з'являться тут після старту партії.</div>
+                </div>
+              </div>
+
+              <!-- Products List in Batch -->
+              <div class="block-card mt-3">
+                <div class="products-toolbar">
+                  <div id="productFilterPills" class="filter-pills">
+                    <button type="button" class="filter-chip active" data-pfilter="all">Всі</button>
+                    <button type="button" class="filter-chip" data-pfilter="done">Готово</button>
+                    <button type="button" class="filter-chip" data-pfilter="queued">В черзі</button>
+                    <button type="button" class="filter-chip" data-pfilter="error">Помилки</button>
+                  </div>
+                  <div class="search-box">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                      <circle cx="11" cy="11" r="8"></circle>
+                      <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                    </svg>
+                    <input type="text" id="productSearchInput" placeholder="Пошук за назвою або артикулом..." />
+                  </div>
+                </div>
+
+                <div id="batchProductsContainer" class="products-list">
+                  <!-- Populated by app.js -->
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================
+           TAB 3: БРАУЗЕР & КЛІЄНТ (ЖИВИЙ CHROME + WINDOWS КОНЕКТОР)
+           ============================================================ -->
+      <section id="tab-browser" class="tab-panel">
+        <div class="section-intro">
+          <div>
+            <h1 class="section-title">Браузер та клієнтський конектор</h1>
+            <p class="section-subtitle">
+              Підключення до вашого реального Google Chrome без втрати авторизацій, тестовий полігон маркетплейсів та легкий Windows-клієнт для партнера.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid-2col">
+          <!-- БЛОК 1: ЛОКАЛЬНИЙ CHROME (CDP 9222) -->
+          <div class="block-card">
+            <div class="block-head">
+              <div>
+                <span class="block-step">Блок 01</span>
+                <h2 class="block-title">Локальний Chrome (Порт 9222)</h2>
+              </div>
+              <span id="cdpStatusPill" class="state-pill">Перевірка</span>
+            </div>
+
+            <p class="block-paragraph">
+              Комбайн підключається по протоколу Chrome DevTools (CDP) до окремого робочого профілю Chrome. Ви один раз входите у свій кабінет Prom, Rozetka чи OLX — далі бот заповнює картки прямо у відкритій вкладці.
+            </p>
+
+            <div class="info-kv-list">
+              <div class="info-kv-row">
+                <span class="info-k">Адреса CDP</span>
+                <code id="cdpEndpointVal" class="info-v">http://127.0.0.1:9222</code>
+              </div>
+              <div class="info-kv-row">
+                <span class="info-k">Версія браузера</span>
+                <span id="cdpBrowserVersionVal" class="info-v">Не підключено</span>
+              </div>
+              <div class="info-kv-row">
+                <span class="info-k">Відкриті вкладки</span>
+                <span id="cdpTabsCountVal" class="info-v">0</span>
+              </div>
+            </div>
+
+            <div id="cdpOpenTabsList" class="open-tabs-box" style="display:none;"></div>
+
+            <div class="form-field mt-2">
+              <label class="field-label" for="chromeStartUrlInput">Стартова сторінка при запуску (опційно)</label>
+              <input type="text" id="chromeStartUrlInput" class="form-input" placeholder="https://my.prom.ua/cms/product/create" />
+            </div>
+
+            <div class="inline-actions mt-3">
+              <button type="button" id="launchChromeBtn" class="btn btn--fill">ЗАПУСТИТИ РОБОЧИЙ CHROME</button>
+              <button type="button" id="checkChromeBtn" class="btn btn--out">ПЕРЕВІРИТИ З'ЄДНАННЯ</button>
+            </div>
+          </div>
+
+          <!-- БЛОК 2: ТЕСТОВИЙ ПОЛІГОН МАРКЕТПЛЕЙСІВ -->
+          <div class="block-card">
+            <div class="block-head">
+              <div>
+                <span class="block-step">Блок 02</span>
+                <h2 class="block-title">Тестовий полігон маркетплейсів</h2>
+              </div>
+              <span class="meta-pill meta-pill--accent">Безпечний тест</span>
+            </div>
+
+            <p class="block-paragraph">
+              Перевірте роботу AI-генератора та живого автозаповнення без ризику для клієнтського кабінету. Відкрийте тренувальну форму адмінки або запустіть 1-клік автотест у браузері.
+            </p>
+
+            <div class="sandbox-grid">
+              <div class="sandbox-item">
+                <div class="sandbox-head">
+                  <span class="sandbox-name">Prom.ua Полігон</span>
+                  <span class="sandbox-tag">SEO + Характеристики</span>
+                </div>
+                <div class="sandbox-btns">
+                  <a href="/sandbox/prom" target="_blank" rel="noopener" class="btn btn--out btn--sm">ВІДКРИТИ</a>
+                  <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="prom">АВТОТЕСТ</button>
+                </div>
+              </div>
+
+              <div class="sandbox-item">
+                <div class="sandbox-head">
+                  <span class="sandbox-name">Rozetka Полігон</span>
+                  <span class="sandbox-tag">Двомовність + Параметри</span>
+                </div>
+                <div class="sandbox-btns">
+                  <a href="/sandbox/rozetka" target="_blank" rel="noopener" class="btn btn--out btn--sm">ВІДКРИТИ</a>
+                  <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="rozetka">АВТОТЕСТ</button>
+                </div>
+              </div>
+
+              <div class="sandbox-item">
+                <div class="sandbox-head">
+                  <span class="sandbox-name">OLX Полігон</span>
+                  <span class="sandbox-tag">Швидка публікація</span>
+                </div>
+                <div class="sandbox-btns">
+                  <a href="/sandbox/olx" target="_blank" rel="noopener" class="btn btn--out btn--sm">ВІДКРИТИ</a>
+                  <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="olx">АВТОТЕСТ</button>
+                </div>
+              </div>
+
+              <div class="sandbox-item">
+                <div class="sandbox-head">
+                  <span class="sandbox-name">Хорошоп Полігон</span>
+                  <span class="sandbox-tag">Каталог магазину</span>
+                </div>
+                <div class="sandbox-btns">
+                  <a href="/sandbox/horoshop" target="_blank" rel="noopener" class="btn btn--out btn--sm">ВІДКРИТИ</a>
+                  <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="horoshop">АВТОТЕСТ</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="sandboxResultBox" class="sandbox-result-box" style="display:none;"></div>
+          </div>
+        </div>
+
+        <!-- БЛОК 3: WINDOWS КЛІЄНТ ДЛЯ ПАРТНЕРА (КОНЕКТОР) -->
+        <div class="block-card mt-3">
+          <div class="block-head">
+            <div>
+              <span class="block-step">Блок 03</span>
+              <h2 class="block-title">Windows Клієнт для Партнера (Конектор)</h2>
+              <p class="block-paragraph mb-0">
+                Дозволяє напарнику працювати на власному Windows ПК через свій локальний Chrome, поки всі ключі AI, промпти та облік карток залишаються на вашому сервері.
+              </p>
+            </div>
+            <button type="button" id="downloadRunnerZipBtn" class="btn btn--fill">СКАЧАТИ WINDOWS КЛІЄНТ (.ZIP)</button>
+          </div>
+
+          <div class="steps-3col">
+            <div class="step-box">
+              <span class="step-num">01</span>
+              <h3 class="step-title">Завантажте архів</h3>
+              <p class="step-text">Партнер завантажує легкий архів <code>DWS_Cards_Runner_Win.zip</code> і розпаковує його у зручну папку на Windows.</p>
+            </div>
+            <div class="step-box">
+              <span class="step-num">02</span>
+              <h3 class="step-title">Вставте токен прив'язки</h3>
+              <p class="step-text">При першому запуску <code>START_RUNNER.bat</code> вводить персональний токен конектора нижче. Агент сам відкриє робочий Chrome.</p>
+            </div>
+            <div class="step-box">
+              <span class="step-num">03</span>
+              <h3 class="step-title">Повний контроль власника</h3>
+              <p class="step-text">Усі згенеровані картки миттєво фіксуються у фінансах, а у разі вимкнення ключа конектор зупиняється за 1 секунду.</p>
+            </div>
+          </div>
+
+          <div class="runner-bottom-grid mt-3">
+            <!-- Pairing Token Card -->
+            <div class="sub-panel">
+              <div class="field-label-row">
+                <span class="field-label">Ваш токен підключення конектора</span>
+                <button type="button" id="toggleRunnerTokenBtn" class="text-link-btn">Показати</button>
+              </div>
+              <div class="token-copy-row mt-1">
+                <code id="runnerTokenDisplay" class="token-code">rnr_••••••••••••••••••••</code>
+                <button type="button" id="copyRunnerTokenBtn" class="btn btn--out btn--sm">СКОПІЮВАТИ</button>
+              </div>
+            </div>
+
+            <!-- Active Remote Runners -->
+            <div class="sub-panel">
+              <div class="field-label-row">
+                <span class="field-label">Активні віддалені конектори</span>
+                <button type="button" id="refreshRunnersBtn" class="text-link-btn">Оновити</button>
+              </div>
+              <div id="connectedRunnersList" class="runners-list mt-1">
+                <span class="muted-note">Наразі віддалених конекторів онлайн немає.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================
+           TAB 4: ФІНАНСИ (ОБЛІК ПАРТІЙ ТА % З ПАРТНЕРОМ)
+           ============================================================ -->
+      <section id="tab-finance" class="tab-panel">
+        <div class="section-intro">
+          <div>
+            <h1 class="section-title">Фінанси та розподіл доходу</h1>
+            <p class="section-subtitle">
+              Прозорий підрахунок виконаних карток, загальної виручки та часток між власником системи і партнером.
+            </p>
+          </div>
+          <button type="button" id="refreshFinanceBtn" class="btn btn--out btn--sm">ОНОВИТИ РОЗРАХУНОК</button>
+        </div>
+
+        <!-- 4 Metric Stat Cards -->
+        <div class="metrics-4col">
+          <div class="metric-card">
+            <span class="metric-label">Карток зроблено</span>
+            <div id="finCardsDone" class="metric-value">0</div>
+            <span id="finBatchesSub" class="metric-sub">Усього партій: 0</span>
+          </div>
+
+          <div class="metric-card">
+            <span class="metric-label">Загальна сума</span>
+            <div id="finGrossTotal" class="metric-value metric-value--accent">0 ₴</div>
+            <span id="finPaidPendingSub" class="metric-sub">Оплачено: 0 ₴ · Очікує: 0 ₴</span>
+          </div>
+
+          <div class="metric-card">
+            <span class="metric-label">Частка Власника</span>
+            <div id="finOwnerShare" class="metric-value">0 ₴</div>
+            <span class="metric-sub">Чистий дохід студії</span>
+          </div>
+
+          <div class="metric-card">
+            <span class="metric-label">Частка Партнера</span>
+            <div id="finPartnerShare" class="metric-value">0 ₴</div>
+            <span class="metric-sub">Виплата виконавцю по %</span>
+          </div>
+        </div>
+
+        <!-- Ledger Table Card -->
+        <div class="block-card mt-3">
+          <div class="products-toolbar">
+            <div>
+              <h2 class="block-title">Відомість по партіях</h2>
+            </div>
+            <div id="financeFilterPills" class="filter-pills">
+              <button type="button" class="filter-chip active" data-ffilter="all">Всі</button>
+              <button type="button" class="filter-chip" data-ffilter="unpaid">Очікують оплати</button>
+              <button type="button" class="filter-chip" data-ffilter="paid">Оплачені</button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="clean-table">
+              <thead>
+                <tr>
+                  <th>Партія / Майданчик</th>
+                  <th>Клієнт / Виконавець</th>
+                  <th>Готово × Тариф</th>
+                  <th>Сума</th>
+                  <th>Розподіл (Власник / Партнер)</th>
+                  <th>Статус оплати</th>
+                </tr>
+              </thead>
+              <tbody id="financeTableBody">
+                <!-- Populated by app.js -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================
+           TAB 5: ЗАХИСТ & API (OWNER CONTROL VAULT / PARTNER PROFILE)
+           ============================================================ -->
+      <section id="tab-vault" class="tab-panel">
+
+        <!-- OWNER ONLY CONTAINER -->
+        <div id="ownerVaultContainer">
+          <div class="section-intro">
+            <div>
+              <h1 class="section-title">Захист, ключі партнерів та AI-пул</h1>
+              <p class="section-subtitle">
+                Керування доступами, миттєвий Kill-Switch та прив'язка до заліза (HWID), а також ротація безкоштовних ключів Gemini API для собівартості 0 ₴.
+              </p>
+            </div>
+          </div>
+
+          <!-- БЛОК 1: КЛЮЧІ ДОСТУПУ ПАРТНЕРІВ -->
+          <div class="block-card">
+            <div class="block-head">
+              <div>
+                <span class="block-step">Блок 01 · Kill-Switch &amp; HWID</span>
+                <h2 class="block-title">Ключі доступу партнерів</h2>
+              </div>
+              <span id="licensesCountPill" class="meta-pill">Акаунтів: 1</span>
+            </div>
+
+            <form id="createLicenseForm" class="vault-create-box">
+              <div class="form-grid-4">
+                <div class="form-field">
+                  <label class="field-label" for="licDisplayName">Ім'я партнера</label>
+                  <input type="text" id="licDisplayName" class="form-input" placeholder="Напр. Саня Напарник" required />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="licUsername">Telegram / Контакт</label>
+                  <input type="text" id="licUsername" class="form-input" placeholder="@username" />
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="licCommission">Частка партнера (%)</label>
+                  <input type="number" id="licCommission" class="form-input" value="50" min="0" max="100" step="5" />
+                </div>
+                <div class="form-field form-field--end">
+                  <button type="submit" id="createLicenseBtn" class="btn btn--fill btn--block">СТВОРИТИ КЛЮЧ</button>
+                </div>
+              </div>
+              <label class="inline-check mt-2">
+                <input type="checkbox" id="licHwidLock" checked />
+                <span>Увімкнути жорстку прив'язку до 1 пристрою (HWID Lock — ключ не передати третім особам)</span>
+              </label>
+            </form>
+
+            <!-- One-Time Plain Key Reveal Banner -->
+            <div id="newLicenseRevealBox" class="reveal-key-banner" style="display:none;">
+              <div class="reveal-key-info">
+                <span class="reveal-key-kicker">Згенеровано новий персональний ключ (показується 1 раз!)</span>
+                <code id="newLicensePlainCode" class="reveal-key-code">—</code>
+                <span class="reveal-key-hint">Скопіюйте та передайте партнеру. У базі зберігається лише незворотний SHA-256 хеш.</span>
+              </div>
+              <div class="inline-actions">
+                <button type="button" id="copyNewLicenseBtn" class="btn btn--fill btn--sm">СКОПІЮВАТИ КЛЮЧ</button>
+                <button type="button" id="hideNewLicenseBtn" class="btn btn--ghost btn--sm">СХОВАТИ</button>
+              </div>
+            </div>
+
+            <div id="licensesListContainer" class="vault-items-list mt-3">
+              <!-- Populated by app.js -->
+            </div>
+          </div>
+
+          <div class="grid-2col mt-3">
+            <!-- БЛОК 2: ПУЛ БЕЗКОШТОВНИХ GEMINI API КЛЮЧІВ -->
+            <div class="block-card">
+              <div class="block-head">
+                <div>
+                  <span class="block-step">Блок 02 · 0 ₴ собівартість</span>
+                  <h2 class="block-title">Пул ключів Gemini API</h2>
+                </div>
+                <span id="apiKeysCountPill" class="meta-pill meta-pill--accent">Ключів: 0</span>
+              </div>
+
+              <p class="block-paragraph">
+                Додайте 1–5 безкоштовних ключів з Google AI Studio. Комбайн автоматично чергує їх по колу (Round-Robin) з контролем лімітів, щоб генерувати по 500+ карток на день без витрат.
+              </p>
+
+              <form id="addApiKeyForm" class="sub-panel">
+                <div class="form-field">
+                  <label class="field-label" for="apiKeyRawInput">Ключ Gemini API (AIza...)</label>
+                  <input type="password" id="apiKeyRawInput" class="form-input" placeholder="AIzaSy..." autocomplete="off" required />
+                </div>
+                <div class="form-grid-3 mt-2">
+                  <div class="form-field">
+                    <label class="field-label" for="apiKeyLabelInput">Назва акаунту</label>
+                    <input type="text" id="apiKeyLabelInput" class="form-input" placeholder="AI Studio #1" />
+                  </div>
+                  <div class="form-field">
+                    <label class="field-label" for="apiKeyModelSelect">Модель</label>
+                    <select id="apiKeyModelSelect" class="form-select">
+                      <option value="gemini-2.5-flash" selected>gemini-2.5-flash</option>
+                      <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+                      <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label class="field-label" for="apiKeyRpdInput">Ліміт / день</label>
+                    <input type="number" id="apiKeyRpdInput" class="form-input" value="1400" min="50" max="10000" />
+                  </div>
+                </div>
+                <div class="mt-2">
+                  <button type="submit" id="addApiKeySubmitBtn" class="btn btn--fill btn--sm">ДОДАТИ КЛЮЧ</button>
+                </div>
+              </form>
+
+              <div id="apiKeysListContainer" class="vault-items-list mt-3">
+                <!-- Populated by app.js -->
+              </div>
+            </div>
+
+            <!-- БЛОК 3: ЗМІНА МАЙСТЕР-КОДУ ВЛАСНИКА -->
+            <div class="block-card">
+              <div class="block-head">
+                <div>
+                  <span class="block-step">Блок 03 · Безпека власника</span>
+                  <h2 class="block-title">Зміна Майстер-Коду</h2>
+                </div>
+              </div>
+
+              <p class="block-paragraph">
+                Майстер-код надає повний доступ власника до керування ліцензіями партнерів, фінансами та зашифрованим сховищем API-ключів. Рекомендуємо встановити власний секретний код від 8 символів.
+              </p>
+
+              <form id="changeMasterCodeForm" class="sub-panel">
+                <div class="form-field">
+                  <label class="field-label" for="currentMasterCodeInput">Поточний майстер-код</label>
+                  <input type="password" id="currentMasterCodeInput" class="form-input" placeholder="Введіть поточний код" autocomplete="off" required />
+                </div>
+                <div class="form-field mt-2">
+                  <label class="field-label" for="newMasterCodeInput">Новий майстер-код (мін. 8 символів)</label>
+                  <input type="password" id="newMasterCodeInput" class="form-input" placeholder="Новий надійний ключ" minlength="8" autocomplete="off" required />
+                </div>
+                <div class="mt-3">
+                  <button type="submit" id="updateMasterCodeBtn" class="btn btn--fill">ОНОВИТИ МАЙСТЕР-КОД</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <!-- PARTNER ONLY CONTAINER (Hides Owner Vault & API Keys) -->
+        <div id="partnerVaultContainer" style="display:none;">
+          <div class="section-intro">
+            <div>
+              <h1 class="section-title">Профіль партнера</h1>
+              <p class="section-subtitle">
+                Інформація про ваш персональний доступ, закріплений відсоток винагороди та статус прив'язки робочого пристрою.
+              </p>
+            </div>
+          </div>
+
+          <div class="block-card partner-profile-card">
+            <div class="partner-header">
+              <div id="partnerAvatarInitials" class="partner-avatar">П</div>
+              <div class="partner-identity">
+                <div class="partner-name-row">
+                  <h2 id="partnerProfileName" class="block-title mb-0">Партнер</h2>
+                  <span class="role-pill">Партнер</span>
+                </div>
+                <span id="partnerProfileUsername" class="muted-note">—</span>
+              </div>
+            </div>
+
+            <div class="metrics-3col mt-3">
+              <div class="metric-card">
+                <span class="metric-label">Ваша комісія</span>
+                <div id="partnerCommissionVal" class="metric-value metric-value--accent">50%</div>
+                <span class="metric-sub">Від вартості кожної готової картки</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Зроблено карток</span>
+                <div id="partnerCardsDoneVal" class="metric-value">0</div>
+                <span class="metric-sub">За весь час роботи</span>
+              </div>
+              <div class="metric-card">
+                <span class="metric-label">Статус пристрою (HWID)</span>
+                <div id="partnerHwidStatusVal" class="metric-value" style="font-size:1.15rem;">Активний</div>
+                <span id="partnerHwidCodeSub" class="metric-sub">Пристрій верифіковано</span>
+              </div>
+            </div>
+
+            <div class="launch-footer-bar mt-3">
+              <span class="muted-note">Сесія захищена криптографічним токеном DenisWeb Studio.</span>
+              <button type="button" id="partnerLogoutBtn" class="btn btn--danger">ВИЙТИ З СИСТЕМИ</button>
+            </div>
+          </div>
+        </div>
+
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ============================================================
+       CARD DETAIL MODAL (ПЕРЕГЛЯД ЗГЕНЕРОВАНОЇ КАРТКИ ТОВАРУ)
+       ============================================================ -->
+  <div id="productDetailModal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true">
+    <div class="modal-dialog modal-dialog--lg">
+      <div class="modal-header">
+        <div class="modal-header-left">
+          <span id="modalProductSeq" class="meta-pill">#1</span>
+          <span id="modalProductStatus" class="state-pill">Готово</span>
+        </div>
+        <div class="inline-actions">
+          <button type="button" id="copyCardFullBtn" class="btn btn--soft btn--sm">СКОПІЮВАТИ ОПИС</button>
+          <button type="button" id="closeProductModalBtn" class="icon-btn" title="Закрити">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="productModalBody" class="modal-body">
+        <!-- Dynamically rendered paragraphs, bullets, specs table, keywords chips, and cached photo thumbnails -->
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/api.js?v=1.0.0"></script>
+  <script src="/js/app.js?v=1.0.0"></script>
+</body>
+</html>

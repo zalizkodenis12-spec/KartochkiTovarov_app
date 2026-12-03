@@ -1,0 +1,35 @@
+"""
+DWS Cards — Browser CDP Automation, Anti-Detect Humanizer, Seller Sandboxes & Marketplace Adapters.
+"""
+from .adapters import (
+    HoroshopAdapter,
+    OlxAdapter,
+    PromAdapter,
+    RozetkaAdapter,
+    UniversalSmartMapper,
+    autofill_product_on_page,
+    get_marketplace_adapter,
+    inspect_dynamic_category_fields,
+)
+from .cdp_manager import check_cdp_status, find_chrome_executable, launch_seller_chrome
+from .humanizer import human_pause, human_scroll_to, human_select_option, human_type
+from .sandbox_pages import get_sandbox_html
+
+__all__ = [
+    "HoroshopAdapter",
+    "OlxAdapter",
+    "PromAdapter",
+    "RozetkaAdapter",
+    "UniversalSmartMapper",
+    "autofill_product_on_page",
+    "check_cdp_status",
+    "find_chrome_executable",
+    "get_marketplace_adapter",
+    "get_sandbox_html",
+    "human_pause",
+    "human_scroll_to",
+    "human_select_option",
+    "human_type",
+    "inspect_dynamic_category_fields",
+    "launch_seller_chrome",
+]
