@@ -9,4 +9,8 @@ services:
       - key: PYTHON_VERSION
         value: "3.12.7"
       - key: DWS_MASTER_CODE
-        value: "DWS-OWNER-2026"
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: DWS_VAULT_SECRET
+        sync: false

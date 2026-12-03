@@ -6,3 +6,4 @@ data/
 *.db-wal
 *.db-shm
 .vault_secret
+runner_client/runner_config.json

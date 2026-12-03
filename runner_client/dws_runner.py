@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import random
+import subprocess
 import tempfile
 import time
 import uuid
@@ -20,6 +21,42 @@ from typing import Any
 import httpx
 import websockets
 from playwright.async_api import async_playwright
+
+
+def find_local_chrome() -> str | None:
+    candidates = [
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ]
+    for c in candidates:
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def launch_local_chrome_cdp(start_url: str = "https://my.prom.ua", port: int = 9222) -> dict[str, Any]:
+    exe = find_local_chrome()
+    if not exe:
+        return {"ok": False, "message": "Google Chrome / Edge не знайдено на ПК."}
+    profile_dir = Path(os.path.expandvars(r"%LOCALAPPDATA%\CartoApp\ChromeSellerProfile"))
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        exe,
+        f"--remote-debugging-port={port}",
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        start_url or "https://my.prom.ua",
+    ]
+    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {
+        "ok": True,
+        "message": "Робочий Chrome відкрито на вашому ПК (порт 9222)!",
+        "cdp_url": f"http://127.0.0.1:{port}",
+    }
 
 
 def get_machine_hwid() -> str:
@@ -225,6 +262,17 @@ async def run_connector() -> None:
                         if mtype == "revoked":
                             print(f"[СТОП] {msg.get('reason', 'Доступ вимкнено власником.')}")
                             return
+                        if mtype == "launch_chrome":
+                            job_id = msg["job_id"]
+                            s_url = str(msg.get("start_url") or "https://my.prom.ua")
+                            res = launch_local_chrome_cdp(start_url=s_url)
+                            await ws.send(
+                                json.dumps(
+                                    {"type": "job_result", "job_id": job_id, "result": res},
+                                    ensure_ascii=False,
+                                )
+                            )
+                            continue
                         if mtype == "autofill_job":
                             job_id = msg["job_id"]
                             title = (msg.get("card") or {}).get("title_uk", "Товар")

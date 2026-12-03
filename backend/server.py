@@ -666,6 +666,15 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     async def api_browser_status(
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        remote = runner_hub.get_runner(int(user["id"]))
+        if remote is not None:
+            return {
+                "connected": bool(remote.cdp_connected),
+                "browser": remote.browser_info or ("Chrome (Ваш ПК)" if remote.cdp_connected else "Агент підключено · Chrome очікує запуск"),
+                "tabs": [],
+                "cdp_url": DEFAULT_CDP_URL,
+                "remote_agent_online": True,
+            }
         from .automation.cdp_manager import check_cdp_status
 
         return await check_cdp_status(DEFAULT_CDP_URL)
@@ -675,10 +684,21 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         body: LaunchChromeRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        if os.getenv("VERCEL"):
+        remote = runner_hub.get_runner(int(user["id"]))
+        if remote is not None:
+            try:
+                res = await runner_hub.dispatch_launch_chrome(
+                    license_id=int(user["id"]),
+                    start_url=body.start_url or "https://my.prom.ua",
+                )
+                return res
+            except Exception as exc:
+                return {"ok": False, "message": f"Не вдалося відкрити Chrome на ПК: {exc}", "cdp_url": DEFAULT_CDP_URL}
+
+        if os.getenv("VERCEL") or os.getenv("RENDER"):
             return {
                 "ok": False,
-                "message": "Запуск локального Chrome працює при старті програми на вашому Windows ПК (Запустити_DWS_Cards.bat). На хмарному Vercel доступні генерація карток, полігони та експорт таблиць.",
+                "message": "Фоновий агент на вашому ПК ще не підключений. Запустіть 1 раз «Встановити_Автозапуск_Агента.bat» на Windows — і сайт відкриватиме ваш Chrome автоматично.",
                 "cdp_url": DEFAULT_CDP_URL,
             }
         from .automation.cdp_manager import launch_seller_chrome

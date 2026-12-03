@@ -124,6 +124,31 @@ class RunnerHub:
             if fut and not fut.done():
                 fut.set_result(data.get("result") or {})
 
+    async def dispatch_launch_chrome(
+        self,
+        license_id: int,
+        start_url: str = "https://my.prom.ua",
+        timeout_sec: float = 15.0,
+    ) -> dict[str, Any]:
+        runner = self._runners.get(license_id)
+        if not runner:
+            raise RuntimeError("Фоновий агент на вашому ПК не підключений.")
+        job_id = uuid.uuid4().hex
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        runner.pending_jobs[job_id] = fut
+        try:
+            await runner.websocket.send_json(
+                {
+                    "type": "launch_chrome",
+                    "job_id": job_id,
+                    "start_url": start_url,
+                }
+            )
+            return await asyncio.wait_for(fut, timeout=timeout_sec)
+        finally:
+            runner.pending_jobs.pop(job_id, None)
+
     async def dispatch_autofill(
         self,
         license_id: int,
