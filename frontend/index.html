@@ -39,13 +39,6 @@
        GATEKEEPER LOCK SCREEN
        ============================================================ -->
   <div id="gatekeeperOverlay" class="gatekeeper-overlay">
-    <div class="gatekeeper-topbar">
-      <button type="button" id="gatekeeperThemeBtn" class="pill-action-btn" title="Перемкнути тему">
-        <span class="theme-dot"></span>
-        <span class="theme-btn-label">Синя тема</span>
-      </button>
-    </div>
-
     <div class="gatekeeper-card">
       <div class="gatekeeper-emblem" aria-hidden="true">
         <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -56,15 +49,9 @@
         </svg>
       </div>
 
-      <div class="brand-logo brand-logo--lg">
+      <div class="brand-logo brand-logo--lg" translate="no" style="margin-bottom: 24px;">
         <span class="logo-dws">DWS</span><span class="logo-cards">Cards</span>
       </div>
-      <div class="gatekeeper-studio">DenisWeb Studio · Автокомбайн карток</div>
-
-      <h1 class="gatekeeper-title">Вхід у систему</h1>
-      <p class="gatekeeper-desc">
-        Введіть персональний ключ доступу для активації робочого місця та синхронізації з базою партій.
-      </p>
 
       <form id="gatekeeperForm" class="gatekeeper-form" autocomplete="off">
         <div class="gatekeeper-input-wrap">
@@ -72,7 +59,7 @@
             type="password"
             id="gatekeeperCodeInput"
             class="gatekeeper-input"
-            placeholder="Введіть персональний ключ доступу"
+            placeholder="Введіть ключ доступу"
             autocomplete="off"
             spellcheck="false"
             required
@@ -93,14 +80,9 @@
         <div id="gatekeeperSuccess" class="status-alert status-alert--success" style="display:none;"></div>
 
         <button type="submit" id="gatekeeperSubmitBtn" class="btn btn--fill btn--lg btn--block">
-          УВІЙТИ В СИСТЕМУ
+          УВІЙТИ
         </button>
       </form>
-
-      <div class="gatekeeper-foot">
-        <span>Пристрій: <code id="gatekeeperHwidLabel">WEB-••••</code></span>
-        <span>Захищено HWID &amp; Сесією</span>
-      </div>
     </div>
   </div>
 
