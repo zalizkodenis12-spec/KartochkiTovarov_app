@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
-  <title>DWS Cards — Автокомбайн карток товарів · DenisWeb Studio</title>
+  <title>CartoApp</title>
 
   <!-- Prevent theme flash before CSS loads -->
   <script>
@@ -23,10 +23,11 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&display=swap" rel="stylesheet" />
 
-  <!-- Inline SVG Favicon -->
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230098EA'/%3E%3Cpath d='M18 22h28M18 32h20M18 42h24' stroke='%23fff' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <!-- CartoApp Favicon & Icons -->
+  <link rel="icon" type="image/png" href="/assets/favicon.png" />
+  <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=1.0.0" />
+  <link rel="stylesheet" href="/css/app.css?v=1.1.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -40,17 +41,12 @@
        ============================================================ -->
   <div id="gatekeeperOverlay" class="gatekeeper-overlay">
     <div class="gatekeeper-card">
-      <div class="gatekeeper-emblem" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="4" width="18" height="16" rx="3"></rect>
-          <line x1="7" y1="9" x2="17" y2="9"></line>
-          <line x1="7" y1="13" x2="13" y2="13"></line>
-          <circle cx="16.5" cy="14.5" r="1.5"></circle>
-        </svg>
+      <div class="gatekeeper-emblem">
+        <img src="/assets/avatar.jpg" alt="CartoApp" class="gatekeeper-avatar-img" />
       </div>
 
       <div class="brand-logo brand-logo--lg" translate="no" style="margin-bottom: 24px;">
-        <span class="logo-dws">DWS</span><span class="logo-cards">Cards</span>
+        <span class="logo-dws">Carto</span><span class="logo-cards">App</span>
       </div>
 
       <form id="gatekeeperForm" class="gatekeeper-form" autocomplete="off">
@@ -95,8 +91,9 @@
     <header class="top-header">
       <div class="top-header-inner">
         <div class="header-brand">
-          <div class="brand-logo">
-            <span class="logo-dws">DWS</span><span class="logo-cards">Cards</span>
+          <img src="/assets/avatar.jpg" alt="CartoApp" class="header-avatar-img" />
+          <div class="brand-logo" translate="no">
+            <span class="logo-dws">Carto</span><span class="logo-cards">App</span>
           </div>
           <span class="header-divider"></span>
           <span class="header-subtitle">Автокомбайн карток товарів</span>

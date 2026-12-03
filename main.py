@@ -17,7 +17,7 @@ def main() -> None:
     auto_open = os.getenv("DWS_NO_BROWSER", "0") != "1"
     url = f"http://{DEFAULT_HOST}:{DEFAULT_PORT}"
     print("=" * 60)
-    print("  DWS Cards — Автокомбайн карток товарів (DenisWeb Studio)")
+    print("  CartoApp — Автокомбайн карток товарів")
     print(f"  Веб-панель:      {url}")
     print(f"  Майстер-код:     {DEFAULT_OWNER_MASTER_CODE} (змініть у вкладці Захист)")
     print("=" * 60)

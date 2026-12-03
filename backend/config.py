@@ -45,7 +45,7 @@ RUNNER_SRC_DIR = BASE_DIR / "runner_client"
 for _d in (DATA_DIR, MEDIA_TEMP_DIR, EXPORTS_DIR, CHROME_PROFILE_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
-APP_NAME = "DWS Cards"
+APP_NAME = "CartoApp"
 APP_VERSION = "1.0.0"
 DEFAULT_HOST = os.getenv("DWS_HOST", "127.0.0.1")
 DEFAULT_PORT = int(os.getenv("DWS_PORT", "8765"))
