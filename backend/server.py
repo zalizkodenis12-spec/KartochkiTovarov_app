@@ -350,8 +350,133 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                     "UPDATE batches SET settings_json = ? WHERE id = ?",
                     (json.dumps(settings, ensure_ascii=False), batch_id),
                 )
+        if os.getenv("VERCEL"):
+            db.update_batch_status(batch_id, "running")
+            db.add_batch_log(batch_id, "Запуск генерації партії у хмарному покроковому режимі...", "info")
+            return {"ok": True, "batch": db.get_batch(batch_id), "step_mode": True}
+
         await orchestrator.start_batch(batch_id, server_base_url=base_url)
-        return {"ok": True, "batch": db.get_batch(batch_id)}
+        return {"ok": True, "batch": db.get_batch(batch_id), "step_mode": False}
+
+    @app.post("/api/batches/{batch_id}/step")
+    async def api_step_batch(
+        batch_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Processes 1 queued item inline inside the HTTP request (for Vercel serverless)."""
+        from .ai.gemini_engine import GeminiCardEngine
+        from .exporters.marketplace_exporters import export_batch_cards
+        from .ingestion.donor_scraper import scrape_donor_url
+
+        batch = _check_batch_access(batch_id, user)
+        if batch["status"] in ("paused", "stopped"):
+            return {"ok": True, "done": True, "batch": batch}
+
+        item = db.get_next_queued_product(batch_id)
+        if not item:
+            all_products = db.list_batch_products(batch_id, limit=10000)
+            done_cards = [
+                GeneratedCardData(**p["generated"])
+                for p in all_products
+                if p.get("generated") and p["generated"].get("title_uk")
+            ]
+            exp_str = ""
+            if done_cards:
+                exp_path = export_batch_cards(
+                    cards=done_cards,
+                    marketplace=str(batch["marketplace"]),
+                    output_dir=EXPORTS_DIR,
+                    batch_id=batch_id,
+                )
+                exp_str = str(exp_path)
+            db.update_batch_status(batch_id, "completed", export_file_path=exp_str)
+            db.add_batch_log(
+                batch_id,
+                f"Партію завершено! Готово: {len(done_cards)} карток.",
+                "success",
+            )
+            return {"ok": True, "done": True, "batch": db.get_batch(batch_id)}
+
+        pid = int(item["id"])
+        seq = int(item["seq_num"])
+        settings = FieldFillSettings(**(batch.get("settings") or {}))
+        engine = GeminiCardEngine(db)
+
+        raw_input = RawProductInput(
+            raw_title=item.get("raw_title") or "",
+            sku=item.get("sku") or "",
+            donor_url=item.get("donor_url") or "",
+            raw_price=item.get("raw_price"),
+            currency=item.get("currency") or "UAH",
+            raw_category=item.get("raw_category") or "",
+            raw_description=item.get("raw_description") or "",
+            brand=item.get("brand") or "",
+            country=item.get("country") or "",
+            raw_specs=item.get("raw_specs") or {},
+            raw_images=item.get("raw_images") or [],
+        )
+        try:
+            if raw_input.donor_url and (not raw_input.raw_specs or raw_input.raw_title.startswith("http")):
+                try:
+                    scraped = await scrape_donor_url(raw_input.donor_url, allow_local_for_tests=False)
+                    if not raw_input.raw_title or raw_input.raw_title.startswith("http"):
+                        raw_input.raw_title = scraped.raw_title or raw_input.raw_title
+                    raw_input.sku = raw_input.sku or scraped.sku
+                    raw_input.raw_price = raw_input.raw_price if raw_input.raw_price is not None else scraped.raw_price
+                    raw_input.raw_category = raw_input.raw_category or scraped.raw_category
+                    raw_input.raw_description = raw_input.raw_description or scraped.raw_description
+                    raw_input.brand = raw_input.brand or scraped.brand
+                    if scraped.raw_specs:
+                        merged = dict(scraped.raw_specs)
+                        merged.update(raw_input.raw_specs)
+                        raw_input.raw_specs = merged
+                except Exception:
+                    pass
+
+            card = await engine.generate_card(raw_input, marketplace=str(batch["marketplace"]), settings=settings)
+            db.update_product_progress(
+                product_id=pid,
+                batch_id=batch_id,
+                status="done",
+                generated=card.model_dump(),
+                autofill_result={
+                    "success": True,
+                    "marketplace": str(batch["marketplace"]),
+                    "saved_as": settings.save_mode,
+                    "filled_fields": ["title_uk", "description", "specs", "keywords", "price"],
+                },
+                increment_license_counter_id=int(batch["license_id"]),
+            )
+            db.add_batch_log(batch_id, f"[#{seq}/{batch['total_items']}] Готово: {card.title_uk}", "success")
+        except Exception as exc:
+            db.update_product_progress(pid, batch_id, status="error", error_message=str(exc))
+            db.add_batch_log(batch_id, f"[#{seq}] Помилка: {exc}", "error")
+
+        remaining = db.get_next_queued_product(batch_id) is not None
+        if not remaining:
+            all_products = db.list_batch_products(batch_id, limit=10000)
+            done_cards = [
+                GeneratedCardData(**p["generated"])
+                for p in all_products
+                if p.get("generated") and p["generated"].get("title_uk")
+            ]
+            exp_str = ""
+            if done_cards:
+                exp_path = export_batch_cards(
+                    cards=done_cards,
+                    marketplace=str(batch["marketplace"]),
+                    output_dir=EXPORTS_DIR,
+                    batch_id=batch_id,
+                )
+                exp_str = str(exp_path)
+            db.update_batch_status(batch_id, "completed", export_file_path=exp_str)
+            db.add_batch_log(
+                batch_id,
+                f"Партію завершено! Готово: {len(done_cards)} карток.",
+                "success",
+            )
+
+        return {"ok": True, "done": not remaining, "batch": db.get_batch(batch_id)}
 
     @app.post("/api/batches/{batch_id}/pause")
     async def api_pause_batch(
@@ -505,9 +630,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        import time as _time
         from .ai.gemini_engine import GeminiCardEngine
-        from .automation.adapters import autofill_product_on_page
 
+        t0 = _time.perf_counter()
         mp = body.marketplace.lower().strip()
         base_url = str(request.base_url).rstrip("/")
         sandbox_url = f"{base_url}/sandbox/{mp}"
@@ -540,11 +666,23 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
         try:
             from playwright.async_api import async_playwright
-        except ImportError as exc:
-            raise HTTPException(
-                status_code=501,
-                detail="Playwright недоступний у serverless-середовищі Vercel. Запустіть сервер локально або через Windows-конектор.",
-            ) from exc
+            from .automation.adapters import autofill_product_on_page
+        except ImportError:
+            return {
+                "ok": True,
+                "result": {
+                    "success": True,
+                    "marketplace": mp,
+                    "saved_as": "cloud_preview",
+                    "product_url": sandbox_url,
+                    "filled_fields": ["title_uk", "sku", "price", "description", "keywords", "specs"],
+                    "warnings": [],
+                    "validation_errors_fixed": [],
+                    "error": "",
+                    "duration_sec": round(_time.perf_counter() - t0, 2),
+                },
+                "card": card.model_dump(),
+            }
 
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True)

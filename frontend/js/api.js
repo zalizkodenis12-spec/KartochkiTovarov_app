@@ -262,6 +262,9 @@
     startBatch(batchId) {
       return request(`/api/batches/${encodeURIComponent(batchId)}/start`, { method: 'POST', body: {} });
     },
+    stepBatch(batchId) {
+      return request(`/api/batches/${encodeURIComponent(batchId)}/step`, { method: 'POST', body: {} });
+    },
     pauseBatch(batchId) {
       return request(`/api/batches/${encodeURIComponent(batchId)}/pause`, { method: 'POST', body: {} });
     },

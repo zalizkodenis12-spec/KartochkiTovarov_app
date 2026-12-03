@@ -475,6 +475,34 @@
     };
   }
 
+  const activeStepLoops = new Set();
+
+  async function driveStepMode(batchId) {
+    const id = Number(batchId);
+    if (!id || activeStepLoops.has(id)) return;
+    activeStepLoops.add(id);
+    try {
+      while (activeStepLoops.has(id)) {
+        const stepRes = await api.stepBatch(id);
+        await loadSelectedBatchDetail(id);
+        await loadBatchesAndSelection();
+        if (!stepRes || stepRes.done) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    } catch (err) {
+      if (activeStepLoops.has(id)) {
+        showToast(err.message || 'Помилка виконання кроку партії', 'err');
+      }
+    } finally {
+      activeStepLoops.delete(id);
+      if (state.selectedBatchId === id) {
+        await loadSelectedBatchDetail(id);
+      }
+    }
+  }
+
   async function submitNewBatch(startImmediately) {
     const createBtn = $('#createAndStartBatchBtn');
     const draftBtn = $('#saveDraftBatchBtn');
@@ -549,14 +577,18 @@
       }
 
       if (startImmediately) {
-        await api.startBatch(batch.id);
+        const startRes = await api.startBatch(batch.id);
         showToast(`Партію «${batch.title}» створено і запущено!`, 'ok');
+        state.selectedBatchId = batch.id;
+        switchTab('queue');
+        if (startRes && startRes.step_mode) {
+          driveStepMode(batch.id);
+        }
       } else {
         showToast(`Чернетку партії «${batch.title}» збережено`, 'ok');
+        state.selectedBatchId = batch.id;
+        switchTab('queue');
       }
-
-      state.selectedBatchId = batch.id;
-      switchTab('queue');
     } catch (err) {
       showToast(err.message || 'Не вдалося створити партію', 'err');
     } finally {
@@ -686,7 +718,7 @@
     const st = BATCH_STATUS_META[b.status] || { label: b.status, cls: '' };
     const statusPill = $('#activeBatchStatusPill');
     if (statusPill) {
-      statusPill.className = `state-pill ${st.cls}`;
+      statusPill.className = 'batch-spec-cell';
       statusPill.textContent = st.label;
     }
 
@@ -1792,10 +1824,14 @@
 
     $('#batchStartBtn')?.addEventListener('click', async () => {
       if (!state.selectedBatchId) return;
+      const id = state.selectedBatchId;
       try {
-        await api.startBatch(state.selectedBatchId);
+        const res = await api.startBatch(id);
         showToast('Партію запущено в роботу', 'ok');
-        await loadSelectedBatchDetail(state.selectedBatchId);
+        await loadSelectedBatchDetail(id);
+        if (res && res.step_mode) {
+          driveStepMode(id);
+        }
       } catch (err) {
         showToast(err.message || 'Не вдалося запустити партію', 'err');
       }
@@ -1803,10 +1839,12 @@
 
     $('#batchPauseBtn')?.addEventListener('click', async () => {
       if (!state.selectedBatchId) return;
+      const id = state.selectedBatchId;
+      activeStepLoops.delete(id);
       try {
-        await api.pauseBatch(state.selectedBatchId);
+        await api.pauseBatch(id);
         showToast('Партію поставлено на паузу', 'ok');
-        await loadSelectedBatchDetail(state.selectedBatchId);
+        await loadSelectedBatchDetail(id);
       } catch (err) {
         showToast(err.message || 'Помилка паузи', 'err');
       }
@@ -1854,15 +1892,23 @@
 
     $('#batchDeleteBtn')?.addEventListener('click', async () => {
       if (!state.selectedBatch) return;
+      const id = state.selectedBatch.id;
       const ok = window.confirm(`Видалити партію «${state.selectedBatch.title}» разом із картками?`);
       if (!ok) return;
+      activeStepLoops.delete(id);
       try {
-        await api.deleteBatch(state.selectedBatch.id);
+        await api.deleteBatch(id);
         showToast('Партію видалено', 'ok');
         state.selectedBatchId = null;
         await loadBatchesAndSelection();
       } catch (err) {
-        showToast(err.message || 'Не вдалося видалити партію', 'err');
+        if (err && err.status === 404) {
+          state.selectedBatchId = null;
+          await loadBatchesAndSelection();
+          showToast('Партію видалено', 'ok');
+        } else {
+          showToast(err.message || 'Не вдалося видалити партію', 'err');
+        }
       }
     });
 

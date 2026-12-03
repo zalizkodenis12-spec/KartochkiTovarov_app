@@ -27,7 +27,7 @@
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=1.1.0" />
+  <link rel="stylesheet" href="/css/app.css?v=1.2.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -554,7 +554,6 @@
               Контроль виконання партій від 1 до 500+ карток у реальному часі зі збереженням прогресу на кожному товарі.
             </p>
           </div>
-          <button type="button" id="goToCreateFromQueueBtn" class="btn btn--fill btn--sm">НОВА ПАРТІЯ</button>
         </div>
 
         <div class="queue-layout">
@@ -583,11 +582,11 @@
               <!-- Active Batch Control Header -->
               <div class="block-card">
                 <div class="batch-top-row">
-                  <div>
-                    <div class="batch-badges-row">
-                      <span id="activeBatchStatusPill" class="state-pill">Чернетка</span>
-                      <span id="activeBatchMarketPill" class="meta-pill">Prom.ua</span>
-                      <span id="activeBatchModePill" class="meta-pill">Живий Chrome</span>
+                  <div style="width: 100%;">
+                    <div class="batch-specs-bar">
+                      <span id="activeBatchStatusPill" class="batch-spec-cell">Чернетка</span>
+                      <span id="activeBatchMarketPill" class="batch-spec-cell">Prom.ua</span>
+                      <span id="activeBatchModePill" class="batch-spec-cell">Живий Chrome</span>
                     </div>
                     <h2 id="activeBatchTitle" class="batch-main-title">—</h2>
                     <div id="activeBatchMeta" class="batch-meta-line">Клієнт: — · Тариф: 25 ₴/картка</div>
@@ -599,9 +598,9 @@
                   <div class="progress-stats-row">
                     <span id="activeBatchProgressLabel" class="progress-label">Виконано 0 з 0 карток (0%)</span>
                     <div class="progress-counters">
-                      <span id="activeBatchDoneStat" class="stat-mini stat-mini--ok">Готово: 0</span>
+                      <span id="activeBatchDoneStat" class="stat-mini">Готово: 0</span>
                       <span id="activeBatchQueuedStat" class="stat-mini">В черзі: 0</span>
-                      <span id="activeBatchFailedStat" class="stat-mini stat-mini--err">Помилки: 0</span>
+                      <span id="activeBatchFailedStat" class="stat-mini">Помилки: 0</span>
                     </div>
                   </div>
                   <div class="progress-track">
@@ -609,14 +608,11 @@
                   </div>
                 </div>
 
-                <!-- Clean Short Control Buttons -->
+                <!-- Clean 3-Oval Full-Width Control Buttons -->
                 <div class="batch-actions-bar">
-                  <button type="button" id="batchStartBtn" class="btn btn--fill btn--sm">СТАРТ</button>
-                  <button type="button" id="batchPauseBtn" class="btn btn--out btn--sm">ПАУЗА</button>
-                  <button type="button" id="batchStopBtn" class="btn btn--out btn--sm">СТОП</button>
-                  <button type="button" id="batchRetryBtn" class="btn btn--soft btn--sm">ПОВТОРИТИ ПОМИЛКИ</button>
-                  <button type="button" id="batchExportBtn" class="btn btn--out btn--sm">СКАЧАТИ ФАЙЛ ІМПОРТУ</button>
-                  <button type="button" id="batchDeleteBtn" class="btn btn--danger btn--sm">ВИДАЛИТИ</button>
+                  <button type="button" id="batchStartBtn" class="btn btn--fill">СТАРТ</button>
+                  <button type="button" id="batchPauseBtn" class="btn btn--fill">ПАУЗА</button>
+                  <button type="button" id="batchDeleteBtn" class="btn btn--fill">ВИДАЛИТИ</button>
                 </div>
               </div>
 
@@ -790,7 +786,6 @@
                 Дозволяє напарнику працювати на власному Windows ПК через свій локальний Chrome, поки всі ключі AI, промпти та облік карток залишаються на вашому сервері.
               </p>
             </div>
-            <button type="button" id="downloadRunnerZipBtn" class="btn btn--fill">СКАЧАТИ WINDOWS КЛІЄНТ (.ZIP)</button>
           </div>
 
           <div class="steps-3col">
@@ -1138,7 +1133,7 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=1.0.0"></script>
-  <script src="/js/app.js?v=1.0.0"></script>
+  <script src="/js/api.js?v=1.2.0"></script>
+  <script src="/js/app.js?v=1.2.0"></script>
 </body>
 </html>

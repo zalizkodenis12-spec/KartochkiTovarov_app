@@ -1389,6 +1389,40 @@ html[data-theme="black"] .status-dot.online {
   margin-bottom: 8px;
 }
 
+.batch-specs-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  width: 100%;
+  border-radius: var(--r-md);
+  background: var(--bg-sub);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+
+.batch-spec-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 10px 12px;
+  font-family: var(--ff-head);
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--text) !important;
+  background: transparent !important;
+  border: none !important;
+  border-radius: 0 !important;
+  border-right: 1px solid var(--border) !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-spec-cell:last-child {
+  border-right: none !important;
+}
+
 .batch-badges-row {
   display: flex;
   align-items: center;
@@ -1412,7 +1446,7 @@ html[data-theme="black"] .status-dot.online {
 }
 
 .progress-section {
-  margin: 20px 0;
+  margin: 18px 0;
   padding: 16px;
   border-radius: var(--r-md);
   background: var(--bg-sub);
@@ -1438,14 +1472,16 @@ html[data-theme="black"] .status-dot.online {
 .progress-counters {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 0.8rem;
+  gap: 14px;
+  font-size: 0.82rem;
   font-weight: 700;
 }
 
-.stat-mini { color: var(--muted); }
-.stat-mini--ok { color: var(--ok); }
-.stat-mini--err { color: var(--err); }
+.stat-mini,
+.stat-mini--ok,
+.stat-mini--err {
+  color: var(--text);
+}
 
 .progress-track {
   height: 11px;
@@ -1462,16 +1498,24 @@ html[data-theme="black"] .status-dot.online {
 }
 
 .batch-actions-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  width: 100%;
 }
 
-/* Console Log */
+.batch-actions-bar .btn {
+  width: 100%;
+  border-radius: var(--r-pill);
+  padding: 11px 16px;
+  font-size: 0.84rem;
+  justify-content: center;
+}
+
+/* Console Log — Light/White in Blue theme, Pure Black in Black theme */
 .logs-console {
-  background: var(--bg-console);
-  color: var(--text-console);
+  background: #FFFFFF;
+  color: var(--text);
   border: 1px solid var(--border);
   border-radius: var(--r-md);
   padding: 14px 16px;
@@ -1482,11 +1526,17 @@ html[data-theme="black"] .status-dot.online {
   overflow-y: auto;
 }
 
+[data-theme="black"] .logs-console {
+  background: #09090B;
+  color: #FFFFFF;
+  border-color: #27272A;
+}
+
 .log-row {
   display: flex;
   gap: 10px;
-  padding: 3px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border);
 }
 
 .log-row:last-child {
@@ -1494,28 +1544,46 @@ html[data-theme="black"] .status-dot.online {
 }
 
 .log-time {
-  color: #64748B;
+  color: var(--muted);
   flex-shrink: 0;
 }
 
 .log-lvl {
-  font-weight: 700;
+  font-weight: 800;
   flex-shrink: 0;
   min-width: 48px;
+  color: var(--text);
 }
 
-.log-lvl--info { color: #38BDF8; }
-.log-lvl--warn { color: #FBBF24; }
-.log-lvl--error { color: #F87171; }
-.log-lvl--ok { color: #34D399; }
+.log-lvl--info { color: var(--accent); }
+.log-lvl--warn { color: #B45309; }
+.log-lvl--error { color: #DC2626; }
+.log-lvl--ok { color: #059669; }
+
+[data-theme="black"] .log-lvl--info { color: #FFFFFF; }
+[data-theme="black"] .log-lvl--warn { color: #FBBF24; }
+[data-theme="black"] .log-lvl--error { color: #F87171; }
+[data-theme="black"] .log-lvl--ok { color: #34D399; }
 
 .log-msg {
+  color: var(--text);
   word-break: break-word;
 }
 
 .log-empty {
-  color: #94A3B8;
+  color: var(--muted);
   font-style: italic;
+}
+
+/* Uniform neutral black/white product status pills */
+#batchProductsContainer .state-pill,
+#batchProductsContainer .state-pill--running,
+#batchProductsContainer .state-pill--done,
+#batchProductsContainer .state-pill--paused,
+#batchProductsContainer .state-pill--error {
+  background: var(--bg-sub) !important;
+  border-color: var(--border) !important;
+  color: var(--text) !important;
 }
 
 /* Products Toolbar & Rows */
