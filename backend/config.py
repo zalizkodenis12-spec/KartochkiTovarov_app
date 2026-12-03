@@ -1,15 +1,39 @@
 """
 DWS Cards — Core Configuration & Paths
-Zero-bloat, portable configuration for local & VPS deployment.
+Zero-bloat, portable configuration for local, VPS & Vercel serverless deployment.
 """
 from __future__ import annotations
 
 import os
+import tempfile
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-_default_data_dir = Path("/tmp/dws_cards_data") if os.getenv("VERCEL") else (BASE_DIR / "data")
-DATA_DIR = Path(os.getenv("DWS_DATA_DIR", "") or _default_data_dir).resolve()
+
+
+def _resolve_writable_data_dir() -> Path:
+    explicit = os.getenv("DWS_DATA_DIR", "").strip()
+    if explicit:
+        p = Path(explicit).resolve()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        p = Path(tempfile.gettempdir()) / "dws_cards_data"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    candidate = (BASE_DIR / "data").resolve()
+    try:
+        candidate.mkdir(parents=True, exist_ok=True)
+        return candidate
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / "dws_cards_data"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+DATA_DIR = _resolve_writable_data_dir()
 MEDIA_TEMP_DIR = DATA_DIR / "media_cache"
 EXPORTS_DIR = DATA_DIR / "exports"
 CHROME_PROFILE_DIR = DATA_DIR / "chrome_seller_profile"
