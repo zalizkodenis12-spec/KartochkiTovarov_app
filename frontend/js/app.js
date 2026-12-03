@@ -1375,9 +1375,6 @@
                 <span class="meta-pill ${isOwner ? 'meta-pill--accent' : ''}">
                   ${isOwner ? 'Власник' : `Партнер · ${Number(lic.commission_percent || 0)}%`}
                 </span>
-                <span class="state-pill ${active ? 'state-pill--done' : 'state-pill--error'}">
-                  ${active ? 'Активний' : 'Заблоковано'}
-                </span>
               </div>
               <div class="vault-row-meta">
                 <span>Код: <code>${esc(lic.code_preview || '••••')}</code></span>
@@ -1388,7 +1385,7 @@
             </div>
             ${
               isOwner
-                ? `<div class="vault-row-actions"><span class="meta-pill">Головний акаунт</span></div>`
+                ? ''
                 : `
                   <div class="vault-row-actions">
                     <button type="button" class="btn btn--ghost btn--sm" data-lic-comm="${lic.id}" data-curr-comm="${lic.commission_percent}">% КОМІСІЇ</button>
@@ -1407,16 +1404,15 @@
   }
 
   function renderApiKeysList() {
-    const pill = $('#apiKeysCountPill');
-    if (pill) pill.textContent = `Ключів: ${state.apiKeys.length}`;
-
     const box = $('#apiKeysListContainer');
     if (!box) return;
 
     if (state.apiKeys.length === 0) {
-      box.innerHTML = `<div class="muted-note">Додайте хоча б один безкоштовний ключ Google AI Studio для генерації карток.</div>`;
+      box.innerHTML = '';
+      box.style.display = 'none';
       return;
     }
+    box.style.display = '';
 
     const nowSec = Date.now() / 1000;
     box.innerHTML = state.apiKeys
