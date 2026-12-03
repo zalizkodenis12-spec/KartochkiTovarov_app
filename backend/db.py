@@ -380,7 +380,7 @@ class Database:
         self,
         raw_key: str,
         label: str = "Gemini Free Tier",
-        model_name: str = "gemini-2.5-flash",
+        model_name: str = "gemini-3.8-flash",
         rpm_limit: int = 14,
         rpd_limit: int = 1400,
     ) -> dict[str, Any]:
@@ -400,7 +400,7 @@ class Database:
                     label.strip() or "Gemini Key",
                     encrypt_secret(clean),
                     mask_api_key(clean),
-                    model_name.strip() or "gemini-2.5-flash",
+                    model_name.strip() or "gemini-3.8-flash",
                     int(rpm_limit),
                     int(rpd_limit),
                     day_bucket,

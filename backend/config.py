@@ -10,6 +10,13 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+# Load local .env automatically (never committed to Git)
+try:
+    from dotenv import load_dotenv
+    load_dotenv(BASE_DIR / ".env")
+except ImportError:
+    pass
+
 
 def _resolve_writable_data_dir() -> Path:
     explicit = os.getenv("DWS_DATA_DIR", "").strip()

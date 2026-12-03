@@ -70,7 +70,7 @@ class TestEndToEndServer(unittest.TestCase):
         deadline = time.time() + 40
         while time.time() < deadline:
             try:
-                if httpx.get(f"{cls.base}/api/docs", timeout=1.0).status_code == 200:
+                if httpx.get(f"{cls.base}/api/health", timeout=1.0).status_code == 200:
                     return
             except Exception:
                 time.sleep(0.4)

@@ -91,7 +91,7 @@ class UpdateCommissionRequest(BaseModel):
 class AddApiKeyRequest(BaseModel):
     raw_key: str
     label: str = "Gemini Free Tier"
-    model_name: str = "gemini-2.5-flash"
+    model_name: str = "gemini-3.8-flash"
     rpm_limit: int = 14
     rpd_limit: int = 1400
 
@@ -100,21 +100,74 @@ class ChangeMasterCodeRequest(BaseModel):
     new_code: str
 
 
+def _get_real_client_ip(request: Request) -> str:
+    """Extracts the real client IP behind Render/Cloudflare/Vercel proxies."""
+    xff = request.headers.get("x-forwarded-for", "").strip()
+    if xff:
+        return xff.split(",")[0].strip()
+    cf_ip = request.headers.get("cf-connecting-ip", "").strip()
+    if cf_ip:
+        return cf_ip
+    return request.client.host if request.client else "local"
+
 
 def create_app(db_instance: Database | None = None) -> FastAPI:
     db = db_instance or Database()
     orchestrator = BatchOrchestrator(db)
 
-    app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/api/docs")
+    debug_docs = os.getenv("DWS_DEBUG", "0") == "1"
+    app = FastAPI(
+        title=APP_NAME,
+        version=APP_VERSION,
+        docs_url="/api/docs" if debug_docs else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if debug_docs else None,
+    )
     app.state.db = db
     app.state.orchestrator = orchestrator
 
+    @app.exception_handler(Exception)
+    async def safe_global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        # Never leak internal stack traces, paths, or DB details to external callers
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Внутрішня помилка сервера."},
+        )
+
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Response:
+        path = request.url.path or ""
+        # Global API rate limiter against scanners, fuzzers, and DoS (150 req / 60s per IP)
+        if path.startswith("/api/") and path != "/api/health":
+            ip = _get_real_client_ip(request)
+            allowed, retry_sec = rate_limiter.check(f"api_global:{ip}", max_hits=150, window_sec=60.0)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": f"Забагато запитів. Спробуйте через {retry_sec} сек."},
+                )
+
         response: Response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["X-Frame-Options"] = "SAMEORIGIN"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        response.headers["X-Frame-Options"] = "SAMEORIGIN" if path.startswith("/sandbox/") else "DENY"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com data:; "
+            "img-src 'self' data: blob: https:; "
+            "connect-src 'self' ws: wss:; "
+            "object-src 'none'; "
+            "base-uri 'self'; "
+            "frame-ancestors 'none';"
+        )
+        if request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        if path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+            response.headers["Pragma"] = "no-cache"
         return response
 
     def _extract_token(request: Request, token_query: str = "") -> str:
@@ -180,12 +233,14 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
     @app.post("/api/auth/login")
     async def api_login(body: LoginRequest, request: Request) -> dict[str, Any]:
-        client_ip = request.client.host if request.client else "local"
-        allowed, retry_sec = rate_limiter.check(f"login:{client_ip}", max_hits=10, window_sec=60.0)
+        client_ip = _get_real_client_ip(request)
+        # Strict anti-brute-force: max 5 failed login attempts per IP per 15 minutes
+        allowed, retry_sec = rate_limiter.check(f"login_fail:{client_ip}", max_hits=5, window_sec=900.0)
         if not allowed:
+            mins = max(1, retry_sec // 60)
             raise HTTPException(
                 status_code=429,
-                detail=f"Забагато спроб входу. Зачекайте {retry_sec} сек.",
+                detail=f"IP тимчасово заблоковано через багаторазові невдалі спроби входу. Спробуйте через {mins} хв.",
             )
 
         effective_hwid = body.hwid.strip() or get_local_machine_hwid()
@@ -193,7 +248,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         if not lic:
             raise HTTPException(status_code=401, detail=err)
 
-        rate_limiter.reset(f"login:{client_ip}")
+        rate_limiter.reset(f"login_fail:{client_ip}")
         tok = create_session_token(
             license_id=int(lic["id"]),
             role=str(lic["role"]),

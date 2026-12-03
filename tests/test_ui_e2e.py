@@ -58,7 +58,7 @@ class TestFrontendUIEndToEnd(unittest.IsolatedAsyncioTestCase):
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
-                if httpx.get(f"{cls.base}/api/docs", timeout=1.0).status_code == 200:
+                if httpx.get(f"{cls.base}/api/health", timeout=1.0).status_code == 200:
                     return
             except Exception:
                 time.sleep(0.3)

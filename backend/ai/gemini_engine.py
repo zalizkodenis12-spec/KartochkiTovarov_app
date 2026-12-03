@@ -172,7 +172,7 @@ class GeminiCardEngine:
                         {
                             "id": -1,
                             "plain_key": env_key,
-                            "model_name": "gemini-2.5-flash",
+                            "model_name": "gemini-3.8-flash",
                             "rpm_limit": 14,
                             "rpd_limit": 1400,
                         }
@@ -220,26 +220,30 @@ class GeminiCardEngine:
             temperature=0.3,
             response_mime_type="application/json" if json_mode else "text/plain",
         )
-        target_model = (model_name or "gemini-2.5-flash").strip()
-        try:
-            response = client.models.generate_content(
-                model=target_model,
-                contents=prompt,
-                config=config,
-            )
-            return (response.text or "").strip()
-        except Exception as exc:
-            err_l = str(exc).lower()
-            if target_model != "gemini-2.5-flash" and (
-                "404" in err_l or "not found" in err_l or "is not supported" in err_l
-            ):
+        target_model = (model_name or "gemini-3.8-flash").strip()
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
                 response = client.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model=target_model,
                     contents=prompt,
                     config=config,
                 )
                 return (response.text or "").strip()
-            raise
+            except Exception as exc:
+                last_exc = exc
+                err_l = str(exc).lower()
+                if "503" in err_l or "unavailable" in err_l or "high demand" in err_l:
+                    if attempt < 2:
+                        time.sleep(1.5 * (attempt + 1))
+                        continue
+                if target_model != "gemini-3.8-flash" and (
+                    "404" in err_l or "not found" in err_l or "no longer available" in err_l
+                ):
+                    target_model = "gemini-3.8-flash"
+                    continue
+                raise
+        raise last_exc or RuntimeError("Gemini request failed")
 
     async def _request_json_with_rotation(self, prompt: str) -> dict[str, Any] | None:
         """
@@ -259,7 +263,7 @@ class GeminiCardEngine:
             key_id = int(key_info["id"])
             tried_ids.add(key_id)
             plain_key = str(key_info["plain_key"])
-            model_name = str(key_info.get("model_name") or "gemini-2.5-flash")
+            model_name = str(key_info.get("model_name") or "gemini-3.8-flash")
 
             try:
                 raw_resp = await asyncio.to_thread(
