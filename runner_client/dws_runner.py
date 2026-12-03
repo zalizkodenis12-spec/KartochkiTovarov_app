@@ -47,11 +47,21 @@ def launch_local_chrome_cdp(start_url: str = "https://my.prom.ua", port: int = 9
         exe,
         f"--remote-debugging-port={port}",
         f"--user-data-dir={profile_dir}",
+        "--new-window",
         "--no-first-run",
         "--no-default-browser-check",
         start_url or "https://my.prom.ua",
     ]
-    subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 1  # SW_SHOWNORMAL — force visible window on desktop
+    subprocess.Popen(
+        cmd,
+        startupinfo=si,
+        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
     return {
         "ok": True,
         "message": "Робочий Chrome відкрито на вашому ПК (порт 9222)!",
