@@ -686,7 +686,6 @@
           <div class="batch-nav-card ${isSel ? 'active' : ''}" data-batch-id="${b.id}">
             <div class="batch-nav-top">
               <span class="batch-nav-title">${esc(b.title)}</span>
-              <span class="state-pill ${st.cls}">${esc(st.label)}</span>
             </div>
             <div class="batch-nav-sub">
               <span>${esc(mp)}${b.client_name ? ' · ' + esc(b.client_name) : ''}</span>
@@ -1372,7 +1371,7 @@
               <div class="vault-row-title">
                 <span>${esc(lic.display_name)}</span>
                 ${lic.username ? `<span class="muted-note">${esc(lic.username)}</span>` : ''}
-                <span class="meta-pill ${isOwner ? 'meta-pill--accent' : ''}">
+                <span class="meta-pill meta-pill--accent">
                   ${isOwner ? 'Власник' : `Партнер · ${Number(lic.commission_percent || 0)}%`}
                 </span>
               </div>
@@ -1388,12 +1387,12 @@
                 ? ''
                 : `
                   <div class="vault-row-actions">
-                    <button type="button" class="btn btn--ghost btn--sm" data-lic-comm="${lic.id}" data-curr-comm="${lic.commission_percent}">% КОМІСІЇ</button>
-                    <button type="button" class="btn btn--out btn--sm" data-lic-reset-hwid="${lic.id}">СКИНУТИ HWID</button>
-                    <button type="button" class="btn ${active ? 'btn--soft' : 'btn--fill'} btn--sm" data-lic-toggle="${lic.id}" data-lic-active="${active ? '1' : '0'}">
+                    <button type="button" class="btn btn--fill btn--sm" data-lic-comm="${lic.id}" data-curr-comm="${lic.commission_percent}">% КОМІСІЇ</button>
+                    <button type="button" class="btn btn--fill btn--sm" data-lic-reset-hwid="${lic.id}">СКИНУТИ HWID</button>
+                    <button type="button" class="btn btn--fill btn--sm" data-lic-toggle="${lic.id}" data-lic-active="${active ? '1' : '0'}">
                       ${active ? 'ЗАБЛОКУВАТИ' : 'УВІМКНУТИ'}
                     </button>
-                    <button type="button" class="btn btn--danger btn--sm" data-lic-delete="${lic.id}">ВИДАЛИТИ</button>
+                    <button type="button" class="btn btn--fill btn--sm" data-lic-delete="${lic.id}">ВИДАЛИТИ</button>
                   </div>
                 `
             }

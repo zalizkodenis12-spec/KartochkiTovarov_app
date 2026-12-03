@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: cartoapp
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.server:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: DWS_MASTER_CODE
+        value: "DWS-OWNER-2026"
