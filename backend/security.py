@@ -17,14 +17,21 @@ from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from .config import VAULT_SECRET_FILE
+from .config import DEFAULT_OWNER_MASTER_CODE, VAULT_SECRET_FILE
 
 
 def _load_or_create_master_secret() -> bytes:
-    """Loads or generates a persistent 32-byte secret on disk for Fernet & HMAC signing."""
+    """Loads or generates a persistent 32-byte secret for Fernet & HMAC signing.
+    On stateless serverless hosts (Vercel), derives deterministically from the
+    configured master code / env secret so every Lambda instance verifies tokens identically.
+    """
     env_sec = os.getenv("DWS_VAULT_SECRET", "").strip()
-    if len(env_sec) >= 32:
+    if len(env_sec) >= 16:
         return hashlib.sha256(env_sec.encode("utf-8")).digest()
+
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        seed = f"cartoapp-serverless-vault-v1:{DEFAULT_OWNER_MASTER_CODE}"
+        return hashlib.sha256(seed.encode("utf-8")).digest()
 
     if VAULT_SECRET_FILE.exists():
         raw = VAULT_SECRET_FILE.read_bytes().strip()
