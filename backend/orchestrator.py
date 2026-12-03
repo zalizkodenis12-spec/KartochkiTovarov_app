@@ -12,10 +12,11 @@ import asyncio
 import random
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
-from playwright.async_api import Browser, BrowserContext, Page, async_playwright
+if TYPE_CHECKING:
+    from playwright.async_api import Browser, BrowserContext, Page
 
 from .config import DEFAULT_CDP_URL, DEFAULT_HOST, DEFAULT_PORT, EXPORTS_DIR
 from .db import Database
@@ -105,6 +106,16 @@ class BatchOrchestrator:
             remote_runner = runner_hub.get_runner(license_id) if use_browser else None
 
             if use_browser and remote_runner is None:
+                try:
+                    from playwright.async_api import async_playwright
+                except ImportError:
+                    self.db.add_batch_log(
+                        batch_id,
+                        "Playwright недоступний на цьому сервері (Vercel). Для браузерного режиму підключіть Windows-конектор або запустіть сервер локально.",
+                        "error",
+                    )
+                    self.db.update_batch_status(batch_id, "paused")
+                    return
                 pw = await async_playwright().start()
                 cdp_state = await check_cdp_status(DEFAULT_CDP_URL)
                 is_sandbox_target = "/sandbox/" in (settings.target_admin_url or "")

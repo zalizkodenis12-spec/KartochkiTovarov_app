@@ -4,6 +4,7 @@ DWS Cards — FastAPI Server, REST API, Runner WebSocket & Static SPA Host.
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,6 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from playwright.async_api import async_playwright
 from pydantic import BaseModel, Field
 
 from .config import (
@@ -172,8 +172,12 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     # Request Schemas
     # ------------------------------------------------------------------
     # ------------------------------------------------------------------
-    # Auth Endpoints
+    # Health & Auth Endpoints
     # ------------------------------------------------------------------
+    @app.get("/api/health")
+    async def api_health() -> dict[str, Any]:
+        return {"ok": True, "app": APP_NAME, "version": APP_VERSION, "vercel": bool(os.getenv("VERCEL"))}
+
     @app.post("/api/auth/login")
     async def api_login(body: LoginRequest, request: Request) -> dict[str, Any]:
         client_ip = request.client.host if request.client else "local"
@@ -533,6 +537,14 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         )
         engine = GeminiCardEngine(db)
         card = await engine.generate_card(sample_raw, marketplace=mp, settings=settings)
+
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=501,
+                detail="Playwright недоступний у serverless-середовищі Vercel. Запустіть сервер локально або через Windows-конектор.",
+            ) from exc
 
         async with async_playwright() as pw:
             browser = await pw.chromium.launch(headless=True)
