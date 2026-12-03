@@ -352,8 +352,15 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 )
         if os.getenv("VERCEL"):
             db.update_batch_status(batch_id, "running")
-            db.add_batch_log(batch_id, "Запуск генерації партії у хмарному покроковому режимі...", "info")
-            return {"ok": True, "batch": db.get_batch(batch_id), "step_mode": True}
+            db.add_batch_log(batch_id, "Запуск генерації партії у хмарному режимі...", "info")
+            # Process up to 5 items inline on the same Lambda container to avoid cold-container 404s
+            done_all = False
+            for _ in range(5):
+                step_res = await api_step_batch(batch_id, user=user)
+                if step_res.get("done"):
+                    done_all = True
+                    break
+            return {"ok": True, "batch": db.get_batch(batch_id), "step_mode": not done_all}
 
         await orchestrator.start_batch(batch_id, server_base_url=base_url)
         return {"ok": True, "batch": db.get_batch(batch_id), "step_mode": False}
@@ -613,6 +620,12 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         body: LaunchChromeRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        if os.getenv("VERCEL"):
+            return {
+                "ok": False,
+                "message": "Запуск локального Chrome працює при старті програми на вашому Windows ПК (Запустити_DWS_Cards.bat). На хмарному Vercel доступні генерація карток, полігони та експорт таблиць.",
+                "cdp_url": DEFAULT_CDP_URL,
+            }
         from .automation.cdp_manager import launch_seller_chrome
 
         res = launch_seller_chrome(start_url=body.start_url)

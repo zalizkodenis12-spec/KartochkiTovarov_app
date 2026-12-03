@@ -807,7 +807,7 @@ html[data-theme="black"] .status-dot.online {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .block-card {
@@ -974,6 +974,16 @@ html[data-theme="black"] .status-dot.online {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.field-label-row--nowrap {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.field-label-row--nowrap .field-label,
+.field-label-row--nowrap .text-link-btn {
+  white-space: nowrap;
 }
 
 .field-label {

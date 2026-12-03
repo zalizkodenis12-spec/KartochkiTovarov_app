@@ -1,7 +1,8 @@
 <!DOCTYPE html>
-<html lang="uk" data-theme="blue">
+<html lang="uk" data-theme="blue" translate="no">
 <head>
   <meta charset="UTF-8" />
+  <meta name="google" content="notranslate" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <title>CartoApp</title>
@@ -27,7 +28,7 @@
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=1.3.0" />
+  <link rel="stylesheet" href="/css/app.css?v=1.4.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -270,7 +271,6 @@
                 <span class="block-step">Блок 02</span>
                 <h2 class="block-title">Майданчик та режим</h2>
               </div>
-              <span id="selectedPlatformBadge" class="meta-pill meta-pill--accent">Prom.ua</span>
             </div>
 
             <div class="field-section">
@@ -329,9 +329,9 @@
                 <input type="number" id="batchPriceInput" class="form-input" value="25" min="0" step="1" />
               </div>
               <div class="form-field">
-                <div class="field-label-row">
-                  <label class="field-label" for="batchTargetUrlInput">URL кабінету (опційно)</label>
-                  <button type="button" id="fillSandboxUrlBtn" class="text-link-btn">Тест-полігон</button>
+                <div class="field-label-row field-label-row--nowrap">
+                  <label class="field-label" for="batchTargetUrlInput">URL кабінету</label>
+                  <button type="button" id="fillSandboxUrlBtn" class="text-link-btn">Тест</button>
                 </div>
                 <input type="text" id="batchTargetUrlInput" class="form-input" placeholder="https://my.prom.ua/cms/product/create" />
               </div>
@@ -476,7 +476,7 @@
 
           <div class="form-grid-3 mt-2">
             <div class="form-field">
-              <label class="field-label" for="setLanguage">Мова генерації</label>
+              <label class="field-label" for="setLanguage">Мова</label>
               <select id="setLanguage" class="form-select">
                 <option value="uk" selected>Українська</option>
                 <option value="uk_ru">Українська + Російська</option>
@@ -833,7 +833,7 @@
 
           <div class="metric-card">
             <span class="metric-label">Загальна сума</span>
-            <div id="finGrossTotal" class="metric-value metric-value--accent">0 ₴</div>
+            <div id="finGrossTotal" class="metric-value">0 ₴</div>
             <span id="finPaidPendingSub" class="metric-sub">Оплачено: 0 ₴ · Очікує: 0 ₴</span>
           </div>
 
@@ -1108,7 +1108,7 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=1.3.0"></script>
-  <script src="/js/app.js?v=1.3.0"></script>
+  <script src="/js/api.js?v=1.4.0"></script>
+  <script src="/js/app.js?v=1.4.0"></script>
 </body>
 </html>
