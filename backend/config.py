@@ -8,7 +8,8 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR = Path(os.getenv("DWS_DATA_DIR", "") or (BASE_DIR / "data")).resolve()
+_default_data_dir = Path("/tmp/dws_cards_data") if os.getenv("VERCEL") else (BASE_DIR / "data")
+DATA_DIR = Path(os.getenv("DWS_DATA_DIR", "") or _default_data_dir).resolve()
 MEDIA_TEMP_DIR = DATA_DIR / "media_cache"
 EXPORTS_DIR = DATA_DIR / "exports"
 CHROME_PROFILE_DIR = DATA_DIR / "chrome_seller_profile"
