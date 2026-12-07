@@ -124,6 +124,89 @@ async def human_fill_input(page: Any, selector: str, value: str, min_d: float, m
     return True
 
 
+async def human_select_best(page: Any, selector: str, desired: str, min_d: float, max_d: float) -> bool:
+    if not desired:
+        return False
+    loc = page.locator(selector).first
+    if await loc.count() == 0:
+        return False
+    try:
+        opts = await loc.evaluate(
+            "el => Array.from(el.options || []).map(o => ({v: o.value, t: (o.textContent || '').trim()}))"
+        )
+    except Exception:
+        return False
+    want = desired.lower().strip()
+    best_val = None
+    for o in opts:
+        if not o["v"]:
+            continue
+        tl = o["t"].lower()
+        vl = o["v"].lower()
+        if want == tl or want == vl or want in tl or tl in want:
+            best_val = o["v"]
+            break
+    if not best_val:
+        return False
+    await loc.scroll_into_view_if_needed()
+    await loc.select_option(value=best_val)
+    await asyncio.sleep(random.uniform(min_d * 0.3, max_d * 0.5))
+    return True
+
+
+async def fill_dynamic_specs_on_page(
+    page: Any, specs: dict[str, str], min_d: float, max_d: float
+) -> list[str]:
+    """Matches card specs to visible inputs/selects labeled by <label> or [data-spec-label]."""
+    if not specs:
+        return []
+    filled_specs: list[str] = []
+    try:
+        dom_fields = await page.evaluate(
+            """() => {
+                const out = [];
+                document.querySelectorAll('input:not([type=hidden]):not([type=file]):not([type=submit]):not([type=button]), select, textarea').forEach((el, idx) => {
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width === 0 && rect.height === 0) return;
+                    let lbl = el.dataset.specLabel || el.getAttribute('aria-label') || el.placeholder || '';
+                    if (!lbl && el.id) {
+                        const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+                        if (l) lbl = (l.textContent || '').trim();
+                    }
+                    if (!lbl) {
+                        const parent = el.closest('.field, .form-group, .param-row, tr, div');
+                        const l = parent ? parent.querySelector('label, th, .label') : null;
+                        if (l) lbl = (l.textContent || '').trim();
+                    }
+                    if (!lbl) return;
+                    const sel = el.id ? '#' + CSS.escape(el.id) : (el.name ? `${el.tagName.toLowerCase()}[name="${el.name}"]` : '');
+                    if (!sel) return;
+                    out.push({ label: lbl, tag: el.tagName.toLowerCase(), selector: sel });
+                });
+                return out;
+            }"""
+        )
+    except Exception:
+        return []
+
+    for spec_k, spec_v in specs.items():
+        if not spec_k or not spec_v:
+            continue
+        sk = spec_k.lower().strip()
+        for f in dom_fields:
+            fl = f["label"].lower().strip().rstrip("*:")
+            if sk == fl or sk in fl or fl in sk:
+                if f["tag"] == "select":
+                    if await human_select_best(page, f["selector"], str(spec_v), min_d, max_d):
+                        filled_specs.append(f"spec:{spec_k}")
+                        break
+                else:
+                    if await human_fill_input(page, f["selector"], str(spec_v), min_d, max_d):
+                        filled_specs.append(f"spec:{spec_k}")
+                        break
+    return filled_specs
+
+
 async def execute_cdp_autofill_job(
     cdp_url: str,
     runner_token: str,
@@ -150,8 +233,23 @@ async def execute_cdp_autofill_job(
                 await page.goto(target_url, wait_until="domcontentloaded")
                 await asyncio.sleep(random.uniform(min_d, max_d))
 
+            # Category select first (triggers dynamic category characteristics on Rozetka/Zakupka/Prom)
+            if settings.get("fill_category", True) and (card.get("category_hint") or card.get("category_id")):
+                cat_val = str(card.get("category_hint") or card.get("category_id"))
+                for sel in [
+                    'select[name*="category" i]',
+                    'select[id*="category" i]',
+                    'select[name*="group" i]',
+                ]:
+                    if await human_select_best(page, sel, cat_val, min_d, max_d):
+                        filled.append("category")
+                        await asyncio.sleep(0.5)
+                        break
+
             if settings.get("fill_title", True) and card.get("title_uk"):
                 for sel in [
+                    'input[name*="name_uk" i]',
+                    'input[name*="title_uk" i]',
                     'input[name*="name" i]',
                     'input[name*="title" i]',
                     'input[placeholder*="назв" i]',
@@ -172,6 +270,18 @@ async def execute_cdp_autofill_job(
                         filled.append("sku")
                         break
 
+            if settings.get("fill_specs", True) and card.get("brand"):
+                for sel in [
+                    'input[name*="brand" i]',
+                    'input[name*="vendor" i]',
+                    'input[name*="manufacturer" i]',
+                    'input[placeholder*="бренд" i]',
+                    'input[placeholder*="виробник" i]',
+                ]:
+                    if await human_fill_input(page, sel, card["brand"], min_d, max_d):
+                        filled.append("brand")
+                        break
+
             if settings.get("fill_price", True) and card.get("price") is not None:
                 for sel in [
                     'input[name*="price" i]',
@@ -182,15 +292,49 @@ async def execute_cdp_autofill_job(
                         filled.append("price")
                         break
 
-            if settings.get("fill_description", True) and card.get("description_uk"):
+            if settings.get("fill_keywords", True) and card.get("keywords_uk"):
+                kw_str = ", ".join(card["keywords_uk"]) if isinstance(card["keywords_uk"], list) else str(card["keywords_uk"])
                 for sel in [
-                    'textarea[name*="desc" i]',
-                    'textarea[placeholder*="опис" i]',
-                    "textarea",
+                    'input[name*="keyword" i]',
+                    'input[name*="tag" i]',
+                    'textarea[name*="keyword" i]',
+                    'input[placeholder*="ключ" i]',
                 ]:
-                    if await human_fill_input(page, sel, card["description_uk"], min_d, max_d):
-                        filled.append("description")
+                    if await human_fill_input(page, sel, kw_str, min_d, max_d):
+                        filled.append("keywords")
                         break
+
+            if settings.get("fill_description", True) and (card.get("description_uk") or card.get("description_html_uk")):
+                desc_plain = card.get("description_uk") or ""
+                desc_html = card.get("description_html_uk") or desc_plain
+                desc_done = False
+                # Try contenteditable / rich-text editors first if present
+                ce = page.locator('[contenteditable="true"]').first
+                if await ce.count() > 0:
+                    try:
+                        await ce.scroll_into_view_if_needed()
+                        await ce.click()
+                        await ce.evaluate("(el, html) => { el.innerHTML = html; el.dispatchEvent(new Event('input', {bubbles:true})); }", desc_html)
+                        filled.append("description")
+                        desc_done = True
+                    except Exception:
+                        pass
+                if not desc_done:
+                    for sel in [
+                        'textarea[name*="desc" i]',
+                        'textarea[placeholder*="опис" i]',
+                        "textarea",
+                    ]:
+                        if await human_fill_input(page, sel, desc_plain, min_d, max_d):
+                            filled.append("description")
+                            break
+
+            # Fill dynamic characteristics / specs
+            if settings.get("fill_specs", True) and isinstance(card.get("specs"), dict):
+                spec_map = dict(card["specs"])
+                if card.get("country") and "Країна виробник" not in spec_map:
+                    spec_map["Країна виробник"] = str(card["country"])
+                filled.extend(await fill_dynamic_specs_on_page(page, spec_map, min_d, max_d))
 
             if settings.get("fill_photos", True) and local_imgs:
                 file_inp = page.locator('input[type="file"]').first
@@ -202,9 +346,9 @@ async def execute_cdp_autofill_job(
             save_mode = settings.get("save_mode", "draft")
             if save_mode != "fill_only_no_submit":
                 btn_selectors = (
-                    ['button:has-text("Чернетк")', 'button[data-action="draft"]', 'button[type="submit"]']
+                    ['button[data-save-mode="draft"]', 'button:has-text("Чернетк")', 'button[data-action="draft"]', 'button[type="submit"]']
                     if save_mode == "draft"
-                    else ['button:has-text("Опублікувати")', 'button:has-text("Зберегти")', 'button[type="submit"]']
+                    else ['button[data-save-mode="publish"]', 'button:has-text("Опублікувати")', 'button:has-text("Зберегти")', 'button[type="submit"]']
                 )
                 for bsel in btn_selectors:
                     btn = page.locator(bsel).first

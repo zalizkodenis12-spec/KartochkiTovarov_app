@@ -14,6 +14,8 @@ MarketplaceType = Literal[
     "rozetka",
     "olx",
     "horoshop",
+    "bigl",
+    "zakupka",
     "opencart",
     "universal",
 ]

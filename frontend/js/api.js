@@ -223,6 +223,17 @@
         body: fd,
       });
     },
+    crawlSite({ site_url, mode = 'all', filter_list = '', max_items = 100 }) {
+      return request('/api/ingest/crawl-site', {
+        method: 'POST',
+        body: {
+          site_url: String(site_url || '').trim(),
+          mode,
+          filter_list: String(filter_list || ''),
+          max_items: Number(max_items || 100),
+        },
+      });
+    },
     async parseUrls(urlsArray) {
       const cleanUrls = (urlsArray || [])
         .map((u) => String(u || '').trim())

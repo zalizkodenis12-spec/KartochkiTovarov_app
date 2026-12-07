@@ -1,0 +1,552 @@
+"""
+CartoApp — Universal Site Catalog Crawler & Targeted Product Extractor.
+Extracts either ALL products ('all') or ONLY user-specified products ('selected')
+from ANY website / store / catalog / mini-app URL:
+  1. Direct JSON / YML / XML catalog URLs
+  2. JSON-LD ItemList / Product arrays
+  3. Linked JS catalog data files (e.g. products.js / catalog.js on custom sites & mini-apps)
+  4. Multi-product HTML links -> concurrent `scrape_donor_url`
+  5. Single-page on-card product grids (.product-card / .card / article)
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Any
+from urllib.parse import urljoin, urlparse
+
+import httpx
+from bs4 import BeautifulSoup
+from rapidfuzz import fuzz
+
+from backend.ingestion.donor_scraper import (
+    scrape_donor_url,
+    validate_url_ssrf,
+)
+from backend.ingestion.file_parsers import parse_tabular_bytes
+from backend.models import RawProductInput
+
+_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "uk-UA,uk;q=0.9,en-US;q=0.8,en;q=0.7",
+}
+
+_PRICE_RE = re.compile(r"(\d[\d\s\u00a0]{0,10}(?:[.,]\d{1,2})?)\s*(?:₴|грн|uah|\$|€|usd|eur)?", re.IGNORECASE)
+_PRODUCT_LINK_HINT_RE = re.compile(
+    r"(/p\d+|/product/|/products/|/item/|/tovar/|/goods/|/card/|/catalog/.+/.+|-p\d+)",
+    re.IGNORECASE,
+)
+_BANNED_IMG_RE = re.compile(r"(logo|icon|sprite|favicon|avatar|badge|pixel|1x1|\.svg$)", re.IGNORECASE)
+
+
+def _clean_text(text: str | None) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip())
+
+
+def _parse_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) if val > 0 else None
+    s = str(val).replace("\u00a0", " ").strip()
+    m = _PRICE_RE.search(s)
+    if not m:
+        return None
+    num_s = m.group(1).replace(" ", "").replace(",", ".")
+    try:
+        v = float(num_s)
+        return v if v > 0 else None
+    except ValueError:
+        return None
+
+
+def _resolve_images(raw_imgs: Any, base_url: str) -> list[str]:
+    if not raw_imgs:
+        return []
+    if isinstance(raw_imgs, str):
+        candidates = [raw_imgs]
+    elif isinstance(raw_imgs, list):
+        candidates = []
+        for entry in raw_imgs:
+            if isinstance(entry, str):
+                candidates.append(entry)
+            elif isinstance(entry, dict):
+                u = entry.get("url") or entry.get("src") or entry.get("image") or ""
+                if u:
+                    candidates.append(str(u))
+    else:
+        return []
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for c in candidates:
+        c = c.strip()
+        if not c or c.startswith("data:"):
+            continue
+        full = urljoin(base_url, c)
+        if _BANNED_IMG_RE.search(full):
+            continue
+        if full not in seen:
+            seen.add(full)
+            out.append(full)
+    return out
+
+
+def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput | None:
+    title = _clean_text(
+        str(
+            obj.get("title")
+            or obj.get("name")
+            or obj.get("name_uk")
+            or obj.get("title_uk")
+            or obj.get("raw_title")
+            or ""
+        )
+    )
+    if not title or len(title) < 2:
+        return None
+
+    sku = _clean_text(
+        str(obj.get("sku") or obj.get("article") or obj.get("code") or obj.get("vendorCode") or obj.get("id") or "")
+    )
+    price = _parse_float(
+        obj.get("price")
+        or obj.get("price_uah")
+        or obj.get("retail_price")
+        or (obj.get("offers", {}) or {}).get("price")
+        if isinstance(obj.get("offers"), dict)
+        else obj.get("price") or obj.get("price_uah") or obj.get("retail_price")
+    )
+    desc = _clean_text(
+        str(obj.get("description") or obj.get("desc") or obj.get("details") or obj.get("fullDescription") or "")
+    )
+    category = _clean_text(str(obj.get("category") or obj.get("category_name") or obj.get("type") or ""))
+    brand = _clean_text(
+        str(
+            obj.get("brand", {}).get("name")
+            if isinstance(obj.get("brand"), dict)
+            else obj.get("brand") or obj.get("vendor") or ""
+        )
+    )
+    country = _clean_text(str(obj.get("country") or obj.get("country_of_origin") or ""))
+    url = str(obj.get("url") or obj.get("href") or obj.get("link") or "").strip()
+    if url:
+        url = urljoin(base_url, url)
+
+    images = _resolve_images(
+        obj.get("images") or obj.get("photos") or obj.get("image") or obj.get("photo") or obj.get("gallery"),
+        base_url,
+    )
+
+    specs: dict[str, str] = {}
+    raw_specs = obj.get("specs") or obj.get("characteristics") or obj.get("attributes") or obj.get("params")
+    if isinstance(raw_specs, dict):
+        for k, v in raw_specs.items():
+            ks, vs = _clean_text(str(k)), _clean_text(str(v))
+            if ks and vs:
+                specs[ks] = vs
+    elif isinstance(raw_specs, list):
+        for row in raw_specs:
+            if isinstance(row, dict):
+                k = _clean_text(str(row.get("name") or row.get("label") or row.get("key") or ""))
+                v = _clean_text(str(row.get("value") or row.get("val") or ""))
+                if k and v:
+                    specs[k] = v
+
+    return RawProductInput(
+        raw_title=title,
+        sku=sku,
+        donor_url=url or base_url,
+        raw_price=price,
+        raw_category=category,
+        raw_description=desc,
+        brand=brand,
+        country=country,
+        raw_specs=specs,
+        raw_images=images,
+    )
+
+
+def _extract_js_product_array(js_text: str, base_url: str) -> list[RawProductInput]:
+    """
+    Extracts product arrays from custom JS catalog files like `const PRODUCTS = [...]`
+    or `window.products = [...]` (including unquoted JS keys and single quotes).
+    """
+    m = re.search(
+        r"(?:const|let|var|window\.)\s*(?:PRODUCTS|products|CATALOG|catalog|ITEMS|items)\s*=\s*(\[[\s\S]*?\])\s*;",
+        js_text,
+    )
+    if not m:
+        return []
+    raw_arr = m.group(1)
+
+    # Attempt 1: strict JSON
+    parsed: Any = None
+    try:
+        parsed = json.loads(raw_arr)
+    except Exception:
+        # Attempt 2: normalize JS object literal (strip comments, trailing commas, quote keys)
+        cleaned = re.sub(r"//[^\n]*", "", raw_arr)
+        cleaned = re.sub(r"/\*[\s\S]*?\*/", "", cleaned)
+        cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+        cleaned = re.sub(r"(?m)(?<=[{,\s])([A-Za-z_][A-Za-z0-9_]*)\s*:", r'"\1":', cleaned)
+        # Replace single-quoted string literals safely when no double quotes inside
+        cleaned = re.sub(r"'([^'\"\\\n]*)'", r'"\1"', cleaned)
+        try:
+            parsed = json.loads(cleaned)
+        except Exception:
+            parsed = None
+
+    if not isinstance(parsed, list):
+        return []
+
+    out: list[RawProductInput] = []
+    for entry in parsed:
+        if isinstance(entry, dict):
+            item = _dict_to_raw_product(entry, base_url)
+            if item:
+                out.append(item)
+    return out
+
+
+def _extract_jsonld_items(soup: BeautifulSoup, base_url: str) -> list[RawProductInput]:
+    items: list[RawProductInput] = []
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        raw = (script.string or script.get_text() or "").strip()
+        if not raw:
+            continue
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            graph = node.get("@graph")
+            if isinstance(graph, list):
+                nodes.extend([g for g in graph if isinstance(g, dict)])
+            ntype = str(node.get("@type", "")).lower()
+            if ntype == "product":
+                p = _dict_to_raw_product(node, base_url)
+                if p:
+                    items.append(p)
+            elif ntype == "itemlist" and isinstance(node.get("itemListElement"), list):
+                for el in node["itemListElement"]:
+                    if not isinstance(el, dict):
+                        continue
+                    sub = el.get("item") if isinstance(el.get("item"), dict) else el
+                    p = _dict_to_raw_product(sub, base_url)
+                    if p:
+                        items.append(p)
+    return items
+
+
+def _extract_onpage_cards(soup: BeautifulSoup, base_url: str) -> list[RawProductInput]:
+    """Extracts products directly from repeating product cards on single-page catalogs."""
+    selectors = [
+        "[data-product]",
+        ".product-card",
+        ".product-item",
+        ".goods-tile",
+        ".catalog-item",
+        ".item-card",
+        "article.product",
+        "article.card",
+        ".card",
+    ]
+    cards = []
+    for sel in selectors:
+        found = soup.select(sel)
+        if len(found) >= 2:
+            cards = found
+            break
+
+    items: list[RawProductInput] = []
+    seen_titles: set[str] = set()
+    for card in cards:
+        title_el = card.select_one("h1, h2, h3, h4, .product-title, .card-title, .title, [itemprop='name']")
+        title = _clean_text(title_el.get_text() if title_el else "")
+        if not title or len(title) < 2 or title.lower() in seen_titles:
+            continue
+
+        price_el = card.select_one(".price, .product-price, [itemprop='price'], [data-price]")
+        price_val = _parse_float(
+            (price_el.get("data-price") or price_el.get("content") or price_el.get_text()) if price_el else card.get_text()
+        )
+
+        sku_el = card.select_one(".sku, .article, [itemprop='sku'], [data-sku]")
+        sku = _clean_text((sku_el.get("data-sku") or sku_el.get_text()) if sku_el else "")
+        sku = re.sub(r"^(?:арт\.?|sku|код)\s*:?\s*", "", sku, flags=re.IGNORECASE).strip()
+
+        desc_el = card.select_one(".description, .product-desc, .card-desc, p")
+        desc = _clean_text(desc_el.get_text() if desc_el else "")
+
+        link_el = card.select_one("a[href]")
+        item_url = urljoin(base_url, str(link_el.get("href"))) if link_el and link_el.get("href") else base_url
+
+        imgs: list[str] = []
+        for img in card.select("img"):
+            src = img.get("data-src") or img.get("src") or ""
+            imgs.extend(_resolve_images(src, base_url))
+
+        specs: dict[str, str] = {}
+        for li in card.select("li, .spec-row, .param-row"):
+            txt = _clean_text(li.get_text())
+            if ":" in txt and len(txt) < 120:
+                k, v = txt.split(":", 1)
+                if k.strip() and v.strip():
+                    specs[k.strip()] = v.strip()
+
+        seen_titles.add(title.lower())
+        items.append(
+            RawProductInput(
+                raw_title=title,
+                sku=sku,
+                donor_url=item_url,
+                raw_price=price_val,
+                raw_description=desc,
+                raw_specs=specs,
+                raw_images=imgs,
+            )
+        )
+    return items
+
+
+def _discover_product_links(soup: BeautifulSoup, base_url: str, max_links: int) -> list[str]:
+    base_host = (urlparse(base_url).hostname or "").lower()
+    links: list[str] = []
+    seen: set[str] = set()
+
+    # Priority 1: links inside product containers
+    for a in soup.select(
+        ".product-card a[href], .product-item a[href], .goods-tile a[href], .catalog-item a[href], article a[href]"
+    ):
+        href = str(a.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        full = urljoin(base_url, href).split("#")[0]
+        if (urlparse(full).hostname or "").lower() != base_host:
+            continue
+        if full == base_url.rstrip("/") or full in seen:
+            continue
+        seen.add(full)
+        links.append(full)
+        if len(links) >= max_links:
+            return links
+
+    # Priority 2: any internal link matching product URL pattern
+    for a in soup.select("a[href]"):
+        href = str(a.get("href") or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        full = urljoin(base_url, href).split("#")[0]
+        parsed = urlparse(full)
+        if (parsed.hostname or "").lower() != base_host:
+            continue
+        if full in seen or full.rstrip("/") == base_url.rstrip("/"):
+            continue
+        if _PRODUCT_LINK_HINT_RE.search(parsed.path):
+            seen.add(full)
+            links.append(full)
+            if len(links) >= max_links:
+                break
+    return links
+
+
+def filter_products_by_queries(
+    products: list[RawProductInput], filter_list: str, min_score: int = 55
+) -> list[RawProductInput]:
+    """
+    Filters a site's catalog to ONLY the exact products requested by the user
+    (exact SKU match first, then RapidFuzz token_set + partial ratio).
+    """
+    queries = [
+        _clean_text(line)
+        for line in re.split(r"[\r\n]+", filter_list or "")
+        if _clean_text(line)
+    ]
+    if not queries:
+        return products
+
+    selected: list[RawProductInput] = []
+    used_indices: set[int] = set()
+
+    for q in queries:
+        q_low = q.lower()
+        best_idx = -1
+        best_score = -1.0
+
+        for idx, prod in enumerate(products):
+            if idx in used_indices:
+                continue
+            sku_low = (prod.sku or "").lower().strip()
+            title_low = (prod.raw_title or "").lower().strip()
+
+            # Exact SKU match wins immediately
+            if sku_low and (q_low == sku_low or sku_low in q_low or q_low in sku_low):
+                best_idx = idx
+                best_score = 100.0
+                break
+
+            # Substring title match
+            if q_low in title_low:
+                score = 95.0
+            else:
+                haystack = f"{title_low} {sku_low} {(prod.brand or '').lower()}".strip()
+                s1 = fuzz.token_set_ratio(q_low, haystack)
+                s2 = fuzz.partial_ratio(q_low, haystack)
+                score = max(s1, s2 * 0.92)
+
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+
+        if best_idx >= 0 and best_score >= min_score:
+            used_indices.add(best_idx)
+            selected.append(products[best_idx])
+
+    return selected
+
+
+async def crawl_site_catalog(
+    site_url: str,
+    mode: str = "all",
+    filter_list: str = "",
+    max_items: int = 100,
+    allow_local_for_tests: bool = False,
+    timeout: float = 15.0,
+) -> dict[str, Any]:
+    """
+    Extracts products from ANY site/catalog URL.
+      - mode="all": returns all discovered products (up to max_items)
+      - mode="selected": filters discovered products strictly to items listed in `filter_list`
+    """
+    clean_url = (site_url or "").strip()
+    await validate_url_ssrf(clean_url, allow_local_for_tests=allow_local_for_tests)
+    max_items = max(1, min(int(max_items or 100), 500))
+
+    async def _ssrf_hook(request: httpx.Request) -> None:
+        await validate_url_ssrf(str(request.url), allow_local_for_tests=allow_local_for_tests)
+
+    event_hooks = {"request": [_ssrf_hook]}
+    async with httpx.AsyncClient(
+        headers=_BROWSER_HEADERS,
+        follow_redirects=True,
+        timeout=httpx.Timeout(timeout),
+        event_hooks=event_hooks,
+    ) as client:
+        resp = await client.get(clean_url)
+        resp.raise_for_status()
+        final_url = str(resp.url)
+        ctype = (resp.headers.get("content-type") or "").lower()
+        body_bytes = resp.content
+        body_text = resp.text
+
+        discovered: list[RawProductInput] = []
+
+        # Strategy 1: Direct XML/YML/JSON feed URL
+        if "xml" in ctype or body_text.lstrip().startswith("<?xml") or "<yml_catalog" in body_text[:600]:
+            discovered = parse_tabular_bytes(body_bytes, "feed.xml")
+        elif "json" in ctype or body_text.lstrip().startswith(("[", "{")):
+            try:
+                jdata = json.loads(body_text)
+                arr = jdata if isinstance(jdata, list) else (
+                    jdata.get("products") or jdata.get("items") or jdata.get("data") or []
+                )
+                if isinstance(arr, list):
+                    for obj in arr:
+                        if isinstance(obj, dict):
+                            p = _dict_to_raw_product(obj, final_url)
+                            if p:
+                                discovered.append(p)
+            except Exception:
+                pass
+
+        if not discovered:
+            soup = BeautifulSoup(body_text, "lxml")
+
+            # Strategy 2: JSON-LD ItemList / Product
+            discovered = _extract_jsonld_items(soup, final_url)
+
+            # Strategy 3: Inline or linked JS product catalogs (products.js / catalog.js)
+            if len(discovered) < 2:
+                js_items = _extract_js_product_array(body_text, final_url)
+                if js_items:
+                    discovered = js_items
+                else:
+                    for sc in soup.find_all("script", src=True):
+                        src = str(sc.get("src") or "").strip()
+                        if re.search(r"(product|catalog|goods|items|data).*\.js", src, re.IGNORECASE):
+                            js_url = urljoin(final_url, src)
+                            try:
+                                js_resp = await client.get(js_url)
+                                if js_resp.status_code == 200:
+                                    js_items = _extract_js_product_array(js_resp.text, final_url)
+                                    if js_items:
+                                        discovered = js_items
+                                        break
+                            except Exception:
+                                continue
+
+            # Strategy 4: Product detail links -> concurrent donor_scraper
+            if len(discovered) < 2:
+                links = _discover_product_links(soup, final_url, max_links=max_items)
+                if links:
+                    sem = asyncio.Semaphore(6)
+
+                    async def _scrape_one(u: str) -> RawProductInput | None:
+                        async with sem:
+                            try:
+                                p = await scrape_donor_url(
+                                    u, allow_local_for_tests=allow_local_for_tests, timeout=timeout
+                                )
+                                return p if p.raw_title else None
+                            except Exception:
+                                return None
+
+                    results = await asyncio.gather(*[_scrape_one(u) for u in links])
+                    discovered = [r for r in results if r is not None]
+
+            # Strategy 5: Single-page on-card product grids
+            if len(discovered) < 2:
+                card_items = _extract_onpage_cards(soup, final_url)
+                if len(card_items) > len(discovered):
+                    discovered = card_items
+
+            # Strategy 6: Single product page fallback
+            if not discovered:
+                single = await scrape_donor_url(
+                    final_url, allow_local_for_tests=allow_local_for_tests, timeout=timeout
+                )
+                if single.raw_title:
+                    discovered = [single]
+
+    # Deduplicate by normalized title + sku
+    unique_all: list[RawProductInput] = []
+    seen_keys: set[str] = set()
+    for p in discovered:
+        key = f"{p.raw_title.lower().strip()}|{p.sku.lower().strip()}"
+        if key not in seen_keys:
+            seen_keys.add(key)
+            unique_all.append(p)
+
+    total_found = len(unique_all)
+    if (mode or "all").strip().lower() == "selected" and (filter_list or "").strip():
+        final_items = filter_products_by_queries(unique_all, filter_list)[:max_items]
+    else:
+        final_items = unique_all[:max_items]
+
+    return {
+        "site_url": final_url,
+        "mode": "selected" if (mode or "").strip().lower() == "selected" else "all",
+        "total_found_on_site": total_found,
+        "count": len(final_items),
+        "items": final_items,
+    }

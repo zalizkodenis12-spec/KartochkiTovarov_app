@@ -56,6 +56,12 @@ class ParseTextRequest(BaseModel):
 class ParseUrlsRequest(BaseModel):
     urls: list[str] = Field(default_factory=list)
 
+class CrawlSiteRequest(BaseModel):
+    site_url: str
+    mode: str = "all"  # "all" | "selected"
+    filter_list: str = ""
+    max_items: int = 100
+
 class CreateBatchRequest(BaseModel):
     title: str = ""
     client_name: str = ""
@@ -303,6 +309,37 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             seen.add(url)
             items.append(RawProductInput(raw_title=url, donor_url=url).model_dump())
         return {"ok": True, "count": len(items), "items": items}
+
+    @app.post("/api/ingest/crawl-site")
+    async def api_ingest_crawl_site(
+        body: CrawlSiteRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Extracts ALL products or ONLY selected products from ANY donor store/catalog URL."""
+        from .ingestion.catalog_crawler import crawl_site_catalog
+
+        url = (body.site_url or "").strip()
+        if not url.lower().startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="Вкажіть коректне посилання (https://...).")
+        try:
+            res = await crawl_site_catalog(
+                site_url=url,
+                mode=body.mode,
+                filter_list=body.filter_list,
+                max_items=body.max_items,
+                allow_local_for_tests=False,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Не вдалося витягнути товари з сайту: {exc}") from exc
+
+        return {
+            "ok": True,
+            "site_url": res["site_url"],
+            "mode": res["mode"],
+            "total_found_on_site": res["total_found_on_site"],
+            "count": res["count"],
+            "items": [p.model_dump() for p in res["items"]],
+        }
 
     @app.post("/api/ingest/upload")
     async def api_ingest_upload(

@@ -186,8 +186,9 @@
             <!-- Segmented Switch for Input Source -->
             <div class="sub-segmented" id="ingestSourceTabs">
               <button type="button" class="sub-seg-btn active" data-source="list">Список товарів</button>
+              <button type="button" class="sub-seg-btn" data-source="site">Із сайту</button>
               <button type="button" class="sub-seg-btn" data-source="file">Файл прайсу</button>
-              <button type="button" class="sub-seg-btn" data-source="urls">Посилання донора</button>
+              <button type="button" class="sub-seg-btn" data-source="urls">Посилання</button>
             </div>
 
             <!-- Source Mode 1: Text List -->
@@ -206,6 +207,39 @@
                 <button type="button" id="insertDemoListBtn" class="btn btn--soft btn--sm">ДЕМО-СПИСОК</button>
                 <button type="button" id="parseTextBtn" class="btn btn--out btn--sm">ПЕРЕВІРИТИ СПИСОК</button>
                 <button type="button" id="clearTextBtn" class="btn btn--ghost btn--sm">ОЧИСТИТИ</button>
+              </div>
+            </div>
+
+            <!-- Source Mode 1B: Extract From Any Site / Catalog -->
+            <div id="ingestPane-site" class="ingest-pane">
+              <p class="block-paragraph">
+                Вкажіть посилання на будь-який сайт або каталог — комбайн витягне <strong>усі товари</strong> або <strong>тільки вказані вами</strong> з їхніми точними фото, цінами та характеристиками.
+              </p>
+              <div class="form-field">
+                <label class="field-label" for="siteCatalogUrlInput">Посилання на сайт / каталог</label>
+                <input
+                  type="url"
+                  id="siteCatalogUrlInput"
+                  class="form-input"
+                  placeholder="https://your-catalog-site.com"
+                />
+              </div>
+              <div class="sub-segmented mt-2" id="siteCrawlModeTabs">
+                <button type="button" class="sub-seg-btn active" data-crawl-mode="all">Всі товари</button>
+                <button type="button" class="sub-seg-btn" data-crawl-mode="selected">Тільки вказані</button>
+              </div>
+              <div id="siteFilterWrap" class="form-field mt-2" style="display:none;">
+                <label class="field-label" for="siteFilterTextarea">Які саме товари витягнути (по 1 на рядок: назва або артикул)</label>
+                <textarea
+                  id="siteFilterTextarea"
+                  class="form-textarea"
+                  rows="4"
+                  placeholder="NFC картка Чорна Матова&#10;NFC-04&#10;Наліпка Google Відгуки"
+                ></textarea>
+              </div>
+              <div class="inline-actions mt-2">
+                <button type="button" id="crawlSiteBtn" class="btn btn--fill btn--sm">ВИТЯГНУТИ ТОВАРИ</button>
+                <button type="button" id="clearSiteCrawlBtn" class="btn btn--ghost btn--sm">ОЧИСТИТИ</button>
               </div>
             </div>
 
@@ -291,6 +325,14 @@
                 <button type="button" class="platform-card" data-platform="horoshop">
                   <span class="platform-name">Хорошоп</span>
                   <span class="platform-sub">Інтернет-магазин</span>
+                </button>
+                <button type="button" class="platform-card" data-platform="zakupka">
+                  <span class="platform-name">Zakupka.com</span>
+                  <span class="platform-sub">Кабінет / YML</span>
+                </button>
+                <button type="button" class="platform-card" data-platform="bigl">
+                  <span class="platform-name">Bigl.ua</span>
+                  <span class="platform-sub">EVO / XLSX</span>
                 </button>
                 <button type="button" class="platform-card" data-platform="opencart">
                   <span class="platform-name">OpenCart</span>
@@ -746,6 +788,28 @@
                   <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="horoshop">АВТОТЕСТ</button>
                 </div>
               </div>
+
+              <div class="sandbox-item">
+                <div class="sandbox-head">
+                  <span class="sandbox-name">Zakupka.com Полігон</span>
+                  <span class="sandbox-tag">Кабінет + Характеристики</span>
+                </div>
+                <div class="sandbox-btns">
+                  <a href="/sandbox/zakupka" target="_blank" rel="noopener" class="btn btn--out btn--sm">ВІДКРИТИ</a>
+                  <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="zakupka">АВТОТЕСТ</button>
+                </div>
+              </div>
+
+              <div class="sandbox-item">
+                <div class="sandbox-head">
+                  <span class="sandbox-name">Bigl.ua Полігон</span>
+                  <span class="sandbox-tag">EVO / Prom формат</span>
+                </div>
+                <div class="sandbox-btns">
+                  <a href="/sandbox/bigl" target="_blank" rel="noopener" class="btn btn--out btn--sm">ВІДКРИТИ</a>
+                  <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="bigl">АВТОТЕСТ</button>
+                </div>
+              </div>
             </div>
 
             <div id="sandboxResultBox" class="sandbox-result-box" style="display:none;"></div>
@@ -1109,7 +1173,7 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=1.5.0"></script>
-  <script src="/js/app.js?v=1.5.0"></script>
+  <script src="/js/api.js?v=1.6.0"></script>
+  <script src="/js/app.js?v=1.6.0"></script>
 </body>
 </html>

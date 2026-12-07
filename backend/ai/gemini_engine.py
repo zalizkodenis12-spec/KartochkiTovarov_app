@@ -703,7 +703,9 @@ class GeminiCardEngine:
             if in_specs:
                 continue
 
-            if any(w in hay for w in ("title_ru", "name_ru", "(ru)", "(рос)", "по-русски", "російськ")):
+            if any(w in hay for w in ("бренд", "brand", "виробник", "производитель", "vendor", "manufacturer")) and "країн" not in hay and "страна" not in hay:
+                mapping.setdefault("brand", sel)
+            elif any(w in hay for w in ("title_ru", "name_ru", "(ru)", "(рос)", "по-русски", "російськ")):
                 mapping.setdefault("title_ru", sel)
             elif any(w in hay for w in ("назв", "заголовок", "найменування", "title", "product_name", "name_uk")):
                 mapping.setdefault("title_uk", sel)

@@ -97,16 +97,22 @@ def export_batch_cards(
     safe_mp = re.sub(r"[^a-z0-9_\-]+", "_", mp) or "universal"
 
     if mp == "prom":
-        out_path = target_dir / f"dws_prom_batch_{batch_id}_{stamp}.xlsx"
+        out_path = target_dir / f"carto_prom_batch_{batch_id}_{stamp}.xlsx"
+        return export_prom_xlsx(cards, out_path)
+    if mp == "bigl":
+        out_path = target_dir / f"carto_bigl_batch_{batch_id}_{stamp}.xlsx"
         return export_prom_xlsx(cards, out_path)
     if mp == "rozetka":
-        out_path = target_dir / f"dws_rozetka_batch_{batch_id}_{stamp}.xml"
+        out_path = target_dir / f"carto_rozetka_batch_{batch_id}_{stamp}.xml"
+        return export_rozetka_xml(cards, out_path)
+    if mp == "zakupka":
+        out_path = target_dir / f"carto_zakupka_batch_{batch_id}_{stamp}.xml"
         return export_rozetka_xml(cards, out_path)
     if mp == "horoshop":
-        out_path = target_dir / f"dws_horoshop_batch_{batch_id}_{stamp}.xlsx"
+        out_path = target_dir / f"carto_horoshop_batch_{batch_id}_{stamp}.xlsx"
         return export_horoshop_xlsx(cards, out_path)
 
-    out_path = target_dir / f"dws_{safe_mp}_batch_{batch_id}_{stamp}.xlsx"
+    out_path = target_dir / f"carto_{safe_mp}_batch_{batch_id}_{stamp}.xlsx"
     return export_universal_xlsx(cards, out_path, marketplace_label=mp.upper())
 
 

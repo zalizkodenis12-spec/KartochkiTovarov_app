@@ -8,11 +8,13 @@ from .sandbox_pages import get_sandbox_html
 
 try:
     from .adapters import (
+        BiglAdapter,
         HoroshopAdapter,
         OlxAdapter,
         PromAdapter,
         RozetkaAdapter,
         UniversalSmartMapper,
+        ZakupkaAdapter,
         autofill_product_on_page,
         get_marketplace_adapter,
         inspect_dynamic_category_fields,
@@ -22,11 +24,13 @@ except ImportError:
     pass
 
 __all__ = [
+    "BiglAdapter",
     "HoroshopAdapter",
     "OlxAdapter",
     "PromAdapter",
     "RozetkaAdapter",
     "UniversalSmartMapper",
+    "ZakupkaAdapter",
     "autofill_product_on_page",
     "check_cdp_status",
     "find_chrome_executable",

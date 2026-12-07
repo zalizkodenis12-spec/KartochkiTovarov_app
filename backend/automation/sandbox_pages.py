@@ -943,6 +943,197 @@ def _horoshop_sandbox() -> str:
 </html>"""
 
 
+def _zakupka_sandbox() -> str:
+    return f"""<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<title>Zakupka.com — Кабінет продавця · Додати товар (Sandbox)</title>
+{_SHARED_CSS}
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar" style="background:#0f766e;">
+    <span>Zakupka.com — Додавання товару в каталог</span>
+    <span class="badge">SANDBOX · ZAKUPKA.COM</span>
+  </div>
+
+  <form id="zk-form" novalidate>
+    <div class="grid">
+      <div>
+        <div class="card">
+          <h3>Основні відомості про товар</h3>
+          <div class="field">
+            <label for="zk_title_uk">Назва товару (укр) *</label>
+            <input type="text" id="zk_title_uk" name="product[name_uk]" required placeholder="Назва українською">
+          </div>
+          <div class="field">
+            <label for="zk_title_ru">Назва товару (рос)</label>
+            <input type="text" id="zk_title_ru" name="product[name_ru]" placeholder="Название на русском">
+          </div>
+          <div class="row2">
+            <div class="field">
+              <label for="zk_sku">Код / Артикул (SKU)</label>
+              <input type="text" id="zk_sku" name="product[sku]" placeholder="ART-001">
+            </div>
+            <div class="field">
+              <label for="zk_brand">Виробник / Бренд</label>
+              <input type="text" id="zk_brand" name="product[brand]" placeholder="Назва бренду">
+            </div>
+          </div>
+          <div class="field">
+            <label for="zk_category">Категорія товару</label>
+            <select id="zk_category" name="product[category]">
+              <option value="">-- Оберіть категорію --</option>
+              <option value="NFC картки та візитки">NFC картки та візитки</option>
+              <option value="Навушники та гарнітури">Навушники та гарнітури</option>
+              <option value="Павербанки та зарядки">Павербанки та зарядки</option>
+              <option value="Електроніка та аксесуари">Електроніка та аксесуари</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Опис та SEO-ключі</h3>
+          <div class="field">
+            <label for="zk_desc">Детальний опис товару</label>
+            <textarea id="zk_desc" name="product[description]" rows="5" placeholder="Опис товару..."></textarea>
+          </div>
+          <div class="field">
+            <label for="zk_keywords">Ключові слова (теги пошуку)</label>
+            <input type="text" id="zk_keywords" name="product[keywords]" placeholder="ключові слова через кому">
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Характеристики товару</h3>
+          <div id="zk-specs-box">
+            <div class="row2">
+              <div class="field">
+                <label for="zk_spec_color">Колір</label>
+                <input type="text" id="zk_spec_color" data-spec-label="Колір" placeholder="Чорний / Білий">
+              </div>
+              <div class="field">
+                <label for="zk_spec_material">Матеріал</label>
+                <input type="text" id="zk_spec_material" data-spec-label="Матеріал" placeholder="Пластик / Метал / ПВХ">
+              </div>
+            </div>
+            <div class="row2">
+              <div class="field">
+                <label for="zk_spec_country">Країна виробник</label>
+                <input type="text" id="zk_spec_country" data-spec-label="Країна виробник" placeholder="Україна / Китай">
+              </div>
+              <div class="field">
+                <label for="zk_spec_warranty">Гарантія</label>
+                <input type="text" id="zk_spec_warranty" data-spec-label="Гарантія" placeholder="12 місяців">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <h3>Ціна та наявність</h3>
+          <div class="field">
+            <label for="zk_price">Ціна, грн</label>
+            <input type="number" id="zk_price" name="product[price]" step="0.01" placeholder="0">
+          </div>
+          <div class="field">
+            <label for="zk_stock">Статус наявності</label>
+            <select id="zk_stock" name="product[stock]">
+              <option value="in_stock">В наявності</option>
+              <option value="out_of_stock">Немає в наявності</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Фотографії товару</h3>
+          <div class="field">
+            <label for="zk_photos">Завантажити фото</label>
+            <input type="file" id="zk_photos" name="photos[]" multiple accept="image/*">
+            <div id="zk-photo-preview" style="margin-top:8px;font-size:12px;color:#64748b;">Файли не обрано</div>
+          </div>
+        </div>
+
+        <div id="zk-error-box" class="error-box"></div>
+
+        <div class="actions">
+          <button type="button" id="zk_save_draft" class="btn btn-draft" data-save-mode="draft">Зберегти чернетку</button>
+          <button type="button" id="zk_publish" class="btn btn-publish" style="background:#0f766e;" data-save-mode="publish">Опублікувати на Zakupka</button>
+        </div>
+      </div>
+    </div>
+  </form>
+
+  <div id="save-success-banner" class="success-banner">
+    <strong>✓ Товар успішно збережено на Zakupka.com!</strong>
+    <pre id="submitted-payload"></pre>
+  </div>
+</div>
+
+<script>
+  const zkPhotos = document.getElementById('zk_photos');
+  zkPhotos.addEventListener('change', () => {{
+    const names = Array.from(zkPhotos.files || []).map(f => f.name);
+    document.getElementById('zk-photo-preview').textContent = names.length ? names.join(', ') : 'Файли не обрано';
+  }});
+
+  function submitZakupka(mode) {{
+    const errBox = document.getElementById('zk-error-box');
+    const titleEl = document.getElementById('zk_title_uk');
+    if (!titleEl.value.trim()) {{
+      titleEl.setAttribute('aria-invalid', 'true');
+      errBox.textContent = "Поле 'Назва товару (укр)' є обов'язковим";
+      errBox.style.display = 'block';
+      return;
+    }}
+    errBox.style.display = 'none';
+    const specs = {{}};
+    document.querySelectorAll('#zk-specs-box [data-spec-label]').forEach(el => {{
+      const v = String(el.value || '').trim();
+      if (v) specs[el.dataset.specLabel] = v;
+    }});
+    const payload = {{
+      marketplace: 'zakupka',
+      saved_as: mode,
+      title_uk: titleEl.value.trim(),
+      title_ru: document.getElementById('zk_title_ru').value.trim(),
+      sku: document.getElementById('zk_sku').value.trim(),
+      brand: document.getElementById('zk_brand').value.trim(),
+      category: document.getElementById('zk_category').value,
+      price: document.getElementById('zk_price').value.trim(),
+      in_stock: document.getElementById('zk_stock').value === 'in_stock',
+      description: document.getElementById('zk_desc').value.trim(),
+      keywords: document.getElementById('zk_keywords').value.trim(),
+      photos: Array.from(zkPhotos.files || []).map(f => f.name),
+      specs: specs
+    }};
+    document.getElementById('submitted-payload').textContent = JSON.stringify(payload, null, 2);
+    document.getElementById('save-success-banner').style.display = 'block';
+  }}
+
+  document.getElementById('zk_save_draft').addEventListener('click', () => submitZakupka('draft'));
+  document.getElementById('zk_publish').addEventListener('click', () => submitZakupka('publish'));
+</script>
+</body>
+</html>"""
+
+
+def _bigl_sandbox() -> str:
+    return _prom_sandbox().replace(
+        "Prom.ua Кабінет продавця — Нова позиція",
+        "Bigl.ua Кабінет продавця — Нова позиція",
+    ).replace(
+        "SANDBOX · PROM.UA",
+        "SANDBOX · BIGL.UA",
+    ).replace(
+        "marketplace: 'prom'",
+        "marketplace: 'bigl'",
+    )
+
+
 def get_sandbox_html(marketplace: str) -> str:
     """Returns full interactive seller cabinet HTML for the requested marketplace."""
     mp = (marketplace or "prom").strip().lower()
@@ -952,4 +1143,8 @@ def get_sandbox_html(marketplace: str) -> str:
         return _prom_sandbox()
     if mp == "olx":
         return _olx_sandbox()
+    if mp == "zakupka":
+        return _zakupka_sandbox()
+    if mp == "bigl":
+        return _bigl_sandbox()
     return _horoshop_sandbox()

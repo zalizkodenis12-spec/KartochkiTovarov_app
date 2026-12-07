@@ -1182,6 +1182,16 @@ class HoroshopAdapter(UniversalSmartMapper):
     marketplace_name = "horoshop"
 
 
+class BiglAdapter(UniversalSmartMapper):
+    """Bigl.ua (EVO / Prom ecosystem) seller cabinet adapter with Category Eyes & DOM caching."""
+    marketplace_name = "bigl"
+
+
+class ZakupkaAdapter(UniversalSmartMapper):
+    """Zakupka.com seller cabinet adapter with dynamic Category Eyes specs, keywords & rich-text."""
+    marketplace_name = "zakupka"
+
+
 # ---------------------------------------------------------------------------
 # Unified Dispatcher
 # ---------------------------------------------------------------------------
@@ -1195,6 +1205,10 @@ def get_marketplace_adapter(marketplace: str) -> BaseMarketplaceAdapter:
         return OlxAdapter()
     if mp == "horoshop":
         return HoroshopAdapter()
+    if mp == "bigl":
+        return BiglAdapter()
+    if mp == "zakupka":
+        return ZakupkaAdapter()
     adapter = UniversalSmartMapper()
     adapter.marketplace_name = mp or "universal"
     return adapter

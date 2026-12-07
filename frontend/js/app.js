@@ -13,6 +13,8 @@
     rozetka: 'Rozetka',
     olx: 'OLX',
     horoshop: 'Хорошоп',
+    zakupka: 'Zakupka.com',
+    bigl: 'Bigl.ua',
     opencart: 'OpenCart',
     universal: 'Універсальний',
   };
@@ -64,6 +66,8 @@
     parsedUrlItems: null,
     selectedMarketplace: 'prom',
     selectedMode: 'browser_cdp',
+    siteCrawlMode: 'all',
+    siteCrawledItems: [],
 
     // Queue Tab
     batches: [],
@@ -376,6 +380,9 @@
     if (state.ingestSource === 'file') {
       return Array.isArray(state.uploadedItems) ? state.uploadedItems.length : 0;
     }
+    if (state.ingestSource === 'site') {
+      return Array.isArray(state.siteCrawledItems) ? state.siteCrawledItems.length : 0;
+    }
     if (state.ingestSource === 'urls') {
       if (Array.isArray(state.parsedUrlItems) && state.parsedUrlItems.length > 0) {
         return state.parsedUrlItems.length;
@@ -510,7 +517,13 @@
     let rawText = '';
     let items = null;
 
-    if (state.ingestSource === 'file') {
+    if (state.ingestSource === 'site') {
+      if (!Array.isArray(state.siteCrawledItems) || state.siteCrawledItems.length === 0) {
+        showToast('Спочатку вкажіть посилання на сайт і натисніть «ВИТЯГНУТИ ТОВАРИ»', 'err');
+        return;
+      }
+      items = state.siteCrawledItems;
+    } else if (state.ingestSource === 'file') {
       if (!Array.isArray(state.uploadedItems) || state.uploadedItems.length === 0) {
         showToast('Спочатку оберіть та завантажте файл прайсу', 'err');
         return;
@@ -1756,9 +1769,72 @@
       });
     });
 
+    // Site Catalog Crawl controls (All vs Selected products)
+    $$('#siteCrawlModeTabs .sub-seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.siteCrawlMode = btn.dataset.crawlMode || 'all';
+        $$('#siteCrawlModeTabs .sub-seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        const wrap = $('#siteFilterWrap');
+        if (wrap) wrap.style.display = state.siteCrawlMode === 'selected' ? '' : 'none';
+      });
+    });
+
+    $('#crawlSiteBtn')?.addEventListener('click', async () => {
+      const url = String($('#siteCatalogUrlInput')?.value || '').trim();
+      if (!url || !/^https?:\/\//i.test(url)) {
+        showToast('Введіть коректне посилання на сайт (https://...)', 'err');
+        return;
+      }
+      const filterText = String($('#siteFilterTextarea')?.value || '').trim();
+      if (state.siteCrawlMode === 'selected' && !filterText) {
+        showToast('Впишіть хоча б одну назву або артикул для фільтрації', 'err');
+        return;
+      }
+      const btn = $('#crawlSiteBtn');
+      const origTxt = btn ? btn.textContent : 'ВИТЯГНУТИ ТОВАРИ';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'ВИТЯГУЄМО...';
+      }
+      try {
+        const res = await api.crawlSite({
+          site_url: url,
+          mode: state.siteCrawlMode,
+          filter_list: state.siteCrawlMode === 'selected' ? filterText : '',
+          max_items: 150,
+        });
+        state.siteCrawledItems = Array.isArray(res.items) ? res.items : [];
+        renderIngestPreview(state.siteCrawledItems, res.count || state.siteCrawledItems.length);
+        refreshIngestCounterAndSummary();
+        if (state.siteCrawledItems.length === 0) {
+          showToast(`На сайті знайдено ${res.total_found_on_site || 0} товарів, але за фільтром збігів немає`, 'err');
+        } else {
+          showToast(
+            `Витягнуто товарів: ${state.siteCrawledItems.length} (всього на сайті: ${res.total_found_on_site || state.siteCrawledItems.length})`,
+            'ok'
+          );
+        }
+      } catch (err) {
+        showToast(err.message || 'Не вдалося витягнути товари з сайту', 'err');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = origTxt;
+        }
+      }
+    });
+
+    $('#clearSiteCrawlBtn')?.addEventListener('click', () => {
+      if ($('#siteCatalogUrlInput')) $('#siteCatalogUrlInput').value = '';
+      if ($('#siteFilterTextarea')) $('#siteFilterTextarea').value = '';
+      state.siteCrawledItems = [];
+      renderIngestPreview([], 0);
+      refreshIngestCounterAndSummary();
+    });
+
     // Sandbox URL helper
     $('#fillSandboxUrlBtn')?.addEventListener('click', () => {
-      const supported = ['prom', 'rozetka', 'olx', 'horoshop'];
+      const supported = ['prom', 'rozetka', 'olx', 'horoshop', 'zakupka', 'bigl'];
       const slug = supported.includes(state.selectedMarketplace) ? state.selectedMarketplace : 'prom';
       const url = `${window.location.origin}/sandbox/${slug}`;
       if ($('#batchTargetUrlInput')) $('#batchTargetUrlInput').value = url;
