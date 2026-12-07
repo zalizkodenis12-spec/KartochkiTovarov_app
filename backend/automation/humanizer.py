@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import random
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from playwright.async_api import Locator, Page
+if TYPE_CHECKING:
+    from playwright.async_api import Locator, Page
 
 from ..ai.category_matcher import match_value_to_allowed_options
 

@@ -303,6 +303,31 @@ async def execute_cdp_autofill_job(
             except Exception:
                 pass
 
+            # If landed on a product list page (e.g. /cabinet/tovary-foto/), auto-click "Додати товар"
+            try:
+                has_title_field = await page.locator(
+                    'input[name*="name" i], input[name*="title" i], input[placeholder*="назв" i]'
+                ).count() > 0
+                if not has_title_field:
+                    for add_sel in [
+                        'a:has-text("Додати товар")',
+                        'button:has-text("Додати товар")',
+                        'a:has-text("Добавить товар")',
+                        'button:has-text("Добавить товар")',
+                        'a:has-text("Додати позицію")',
+                        'a:has-text("Створити товар")',
+                        'a[href*="create" i]',
+                        'a[href*="add" i]',
+                    ]:
+                        add_btn = page.locator(add_sel).first
+                        if await add_btn.count() > 0 and await add_btn.is_visible():
+                            print(f"[НАВІГАЦІЯ] Натискаю кнопку додавання товару ({add_sel})...")
+                            await add_btn.click()
+                            await asyncio.sleep(random.uniform(1.2, 2.2))
+                            break
+            except Exception:
+                pass
+
             # Category select first (triggers dynamic category characteristics on Rozetka/Zakupka/Prom)
             if settings.get("fill_category", True) and (card.get("category_hint") or card.get("category_id")):
                 cat_val = str(card.get("category_hint") or card.get("category_id"))

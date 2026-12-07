@@ -79,20 +79,20 @@ class BatchOrchestrator:
                 self.db.add_batch_log(bid, "Зупинено: доступ ліцензії вимкнено власником.", "error")
 
     async def _run_batch_loop(self, batch_id: int) -> None:
-        from .ai.gemini_engine import GeminiCardEngine
-        from .automation.adapters import autofill_product_on_page
-        from .automation.cdp_manager import check_cdp_status
-        from .exporters.marketplace_exporters import export_batch_cards
-        from .ingestion.donor_scraper import scrape_donor_url
-        from .media.image_pipeline import prepare_product_images
-
-        gemini_engine = GeminiCardEngine(self.db)
         pw = None
         browser: Browser | None = None
         owned_browser = False
         page: Page | None = None
 
         try:
+            from .ai.gemini_engine import GeminiCardEngine
+            from .automation.cdp_manager import check_cdp_status
+            from .exporters.marketplace_exporters import export_batch_cards
+            from .ingestion.donor_scraper import scrape_donor_url
+            from .media.image_pipeline import prepare_product_images
+
+            gemini_engine = GeminiCardEngine(self.db)
+
             batch = self.db.get_batch(batch_id)
             if not batch:
                 return
@@ -104,6 +104,54 @@ class BatchOrchestrator:
 
             use_browser = mode in ("browser_cdp", "hybrid_both")
             remote_runner = runner_hub.get_runner(license_id) if use_browser else None
+
+            if use_browser and remote_runner is not None:
+                default_mp_urls = {
+                    "zakupka": "https://my.zakupka.com/cabinet/products/create/",
+                    "prom": "https://my.prom.ua/cms/product/create",
+                    "bigl": "https://my.prom.ua/cms/product/create",
+                    "rozetka": "https://seller.rozetka.com.ua/main/goods/add",
+                    "olx": "https://www.olx.ua/d/uk/adding/",
+                    "horoshop": "https://admin.horoshop.ua/",
+                }
+                start_url = (settings.target_admin_url or "").strip() or default_mp_urls.get(
+                    marketplace, "https://my.prom.ua"
+                )
+                self.db.add_batch_log(
+                    batch_id,
+                    f"Підключено до Windows-конектора на вашому ПК ({remote_runner.display_name}).",
+                    "info",
+                )
+                if not remote_runner.cdp_connected:
+                    self.db.add_batch_log(
+                        batch_id,
+                        f"Відкриваю робочий Chrome на вашому ПК ({start_url})...",
+                        "info",
+                    )
+                    try:
+                        lres = await runner_hub.dispatch_launch_chrome(
+                            license_id=license_id,
+                            start_url=start_url,
+                            timeout_sec=15.0,
+                        )
+                        if lres.get("ok"):
+                            self.db.add_batch_log(
+                                batch_id,
+                                lres.get("message") or "Робочий Chrome запущено на ПК!",
+                                "success",
+                            )
+                        else:
+                            self.db.add_batch_log(
+                                batch_id,
+                                f"Попередження запуску Chrome: {lres.get('message', '')}",
+                                "warning",
+                            )
+                    except Exception as l_exc:
+                        self.db.add_batch_log(
+                            batch_id,
+                            f"Попередження запуску Chrome: {l_exc}",
+                            "warning",
+                        )
 
             if use_browser and remote_runner is None:
                 try:
@@ -245,6 +293,11 @@ class BatchOrchestrator:
 
                     # 3. Generate SEO title, clean paragraphs, keywords & specs (1 frugal call)
                     self.db.update_product_progress(pid, batch_id, "generating")
+                    self.db.add_batch_log(
+                        batch_id,
+                        f"[#{seq}/{batch['total_items']}] AI генерація SEO та характеристик: {raw_label}...",
+                        "info",
+                    )
                     card: GeneratedCardData = await gemini_engine.generate_card(
                         raw=raw_input,
                         marketplace=marketplace,
@@ -261,6 +314,11 @@ class BatchOrchestrator:
                         )
                         active_remote = runner_hub.get_runner(license_id)
                         if active_remote is not None:
+                            self.db.add_batch_log(
+                                batch_id,
+                                f"[#{seq}/{batch['total_items']}] Заповнюю картку в Chrome: {card.title_uk}...",
+                                "info",
+                            )
                             img_dl_urls = [
                                 f"{self.server_base_url}/api/runner/media?path={quote(p)}"
                                 for p in card.local_images
@@ -277,6 +335,8 @@ class BatchOrchestrator:
                                     autofill_dict.get("error") or "Помилка заповнення у Windows-конекторі."
                                 )
                         elif page is not None:
+                            from .automation.adapters import autofill_product_on_page
+
                             af_res: AutofillResult = await autofill_product_on_page(
                                 page=page,
                                 card=card,

@@ -215,14 +215,17 @@ class GeminiCardEngine:
         json_mode: bool = True,
     ) -> str:
         """Executes a synchronous google-genai request (invoked via asyncio.to_thread)."""
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=15000),
+        )
         config = types.GenerateContentConfig(
             temperature=0.3,
             response_mime_type="application/json" if json_mode else "text/plain",
         )
         target_model = (model_name or "gemini-3.8-flash").strip()
         last_exc: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 response = client.models.generate_content(
                     model=target_model,
@@ -234,8 +237,8 @@ class GeminiCardEngine:
                 last_exc = exc
                 err_l = str(exc).lower()
                 if "503" in err_l or "unavailable" in err_l or "high demand" in err_l:
-                    if attempt < 2:
-                        time.sleep(1.5 * (attempt + 1))
+                    if attempt < 1:
+                        time.sleep(1.0)
                         continue
                 if target_model != "gemini-3.8-flash" and (
                     "404" in err_l or "not found" in err_l or "no longer available" in err_l
@@ -266,8 +269,11 @@ class GeminiCardEngine:
             model_name = str(key_info.get("model_name") or "gemini-3.8-flash")
 
             try:
-                raw_resp = await asyncio.to_thread(
-                    self._call_gemini_sync, plain_key, model_name, prompt, True
+                raw_resp = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self._call_gemini_sync, plain_key, model_name, prompt, True
+                    ),
+                    timeout=25.0,
                 )
                 parsed = _extract_json_object(raw_resp)
                 if parsed:
