@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CartoApp — Автозаповнення карток",
-  "version": "1.1.0",
-  "description": "Заповнює картки товарів прямо у вашому Chrome за командою із сайту CartoApp (Zakupka, Prom, Rozetka, Bigl, OLX, Хорошоп).",
+  "version": "2.0.0",
+  "description": "Повне ШІ-автозаповнення карток товарів із самовідновленням прямо у вашому Chrome (Zakupka, Prom, Rozetka, Bigl, OLX, Хорошоп, OpenCart).",
   "permissions": [
     "tabs",
     "scripting",
@@ -16,7 +16,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "CartoApp Chrome Bridge",
+    "default_title": "CartoApp Chrome Bridge v2.0",
     "default_popup": "popup.html",
     "default_icon": {
       "48": "icon48.png",

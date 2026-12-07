@@ -22,13 +22,17 @@ from typing import Any
 
 from google import genai
 from google.genai import types
+from rapidfuzz import fuzz
 
 from ..db import Database
+from ..ingestion.catalog_crawler import extract_dimensions_from_text
 from ..models import (
     CategoryFieldOption,
     FieldFillSettings,
     GeneratedCardData,
+    ProductDimensions,
     RawProductInput,
+    WholesaleTier,
 )
 from .category_matcher import (
     detect_category_hint,
@@ -37,7 +41,14 @@ from .category_matcher import (
     normalize_label,
     resolve_synonym_group,
 )
-from .seo_sanitizer import clean_title, sanitize_generated_card
+from .seo_sanitizer import (
+    calculate_price,
+    clean_keywords,
+    clean_text,
+    clean_title,
+    format_description,
+    sanitize_generated_card,
+)
 
 # Known international & Ukrainian brands for deterministic brand extraction
 _KNOWN_BRANDS: tuple[str, ...] = (
@@ -64,6 +75,475 @@ _COLOR_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:срібляст[а-яіїєґ]*|срібн[а-яіїєґ]*|серебр[а-яіїєґ]*|silver)\b", re.I), "Сріблястий"),
     (re.compile(r"\b(?:золот[а-яіїєґ]*|жовт[а-яіїєґ]*|gold|yellow)\b", re.I), "Золотий"),
 )
+
+# Deterministic UK -> RU phrase & word dictionary for reliable bilingual generation even offline
+_UK_TO_RU_PHRASES: tuple[tuple[str, str], ...] = (
+    ("під відгуки", "для отзывов"),
+    ("для відгуків", "для отзывов"),
+    ("залиште нам відгук", "оставьте нам отзыв"),
+    ("із заокругленими краями", "со скругленными краями"),
+    ("міцний акрил товщиною", "прочный акрил толщиной"),
+    ("пвх-пластик товщиною", "ПВХ-пластик толщиной"),
+    ("наліпка з ламінованого оракалу", "наклейка из ламинированного оракала"),
+    ("зона під qr-код", "зона под QR-код"),
+    ("з qr-кодом", "с QR-кодом"),
+    ("вбудований чип", "встроенный чип"),
+    ("двосторонній тонкий скотч", "двусторонний тонкий скотч"),
+    ("форма та розмір", "форма и размер"),
+    ("матеріал основи", "материал основы"),
+    ("покриття та друк", "покрытие и печать"),
+    ("кріплення ззаду", "крепление сзади"),
+    ("країна-виробник", "страна-производитель"),
+    ("країна виробник", "страна производитель"),
+    ("ємність акумулятора", "емкость аккумулятора"),
+    ("ємність батареї", "емкость батареи"),
+    ("вихідний струм", "выходной ток"),
+    ("тип підключення", "тип подключения"),
+    ("тип навушників", "тип наушников"),
+    ("інтерфейс підключення", "интерфейс подключения"),
+    ("одиниця виміру", "единица измерения"),
+    ("в наявності", "в наличии"),
+    ("під замовлення", "под заказ"),
+    ("немає в наявності", "нет в наличии"),
+    ("для щоденного використання", "для ежедневного использования"),
+    ("контроль якості", "контроль качества"),
+    ("навушники бездротові", "наушники беспроводные"),
+    ("бездротові навушники", "беспроводные наушники"),
+    ("зарядний пристрій", "зарядное устройство"),
+    ("зовнішній акумулятор", "внешний аккумулятор"),
+    ("універсальна мобільна батарея", "универсальная мобильная батарея"),
+    ("захисне скло", "защитное стекло"),
+    ("синьо-біла", "сине-белая"),
+    ("чорно-біла", "черно-белая"),
+    ("чорно-білий", "черно-белый"),
+    ("синьо-білий", "сине-белый"),
+    ("біло-чорна", "бело-черная"),
+    ("під instagram", "для Instagram"),
+    ("під tiktok", "для TikTok"),
+    ("під google", "для Google"),
+    ("під telegram", "для Telegram"),
+    ("під wi-fi", "для Wi-Fi"),
+    ("під меню", "для меню"),
+)
+
+_UK_TO_RU_WORDS: dict[str, str] = {
+    "картка": "карточка",
+    "картки": "карточки",
+    "картку": "карточку",
+    "карток": "карточек",
+    "карточка": "карточка",
+    "карточки": "карточки",
+    "візитка": "визитка",
+    "візитки": "визитки",
+    "табличка": "табличка",
+    "таблички": "таблички",
+    "наліпка": "наклейка",
+    "наліпки": "наклейки",
+    "квадратна": "квадратная",
+    "квадратний": "квадратный",
+    "прямокутна": "прямоугольная",
+    "прямокутний": "прямоугольный",
+    "кругла": "круглая",
+    "круглий": "круглый",
+    "настільна": "настольная",
+    "настільний": "настольный",
+    "чорна": "черная",
+    "чорний": "черный",
+    "чорні": "черные",
+    "біла": "белая",
+    "білий": "белый",
+    "білі": "белые",
+    "синя": "синяя",
+    "синій": "синий",
+    "сині": "синие",
+    "сіра": "серая",
+    "сірий": "серый",
+    "червона": "красная",
+    "червоний": "красный",
+    "зелена": "зеленая",
+    "зелений": "зеленый",
+    "рожева": "розовая",
+    "рожевий": "розовый",
+    "бежева": "бежевая",
+    "бежевий": "бежевый",
+    "фіолетова": "фиолетовая",
+    "фіолетовий": "фиолетовый",
+    "срібляста": "серебристая",
+    "сріблястий": "серебристый",
+    "золота": "золотая",
+    "золотий": "золотой",
+    "жовта": "желтая",
+    "жовтий": "желтый",
+    "матовий": "матовый",
+    "матова": "матовая",
+    "глянцевий": "глянцевый",
+    "глянцева": "глянцевая",
+    "прозорий": "прозрачный",
+    "прозора": "прозрачная",
+    "відгуки": "отзывы",
+    "відгуків": "отзывов",
+    "відгук": "отзыв",
+    "навушники": "наушники",
+    "гарнітура": "гарнитура",
+    "бездротові": "беспроводные",
+    "бездротове": "беспроводное",
+    "бездротовий": "беспроводной",
+    "дротові": "проводные",
+    "дротове": "проводное",
+    "вакуумні": "вакуумные",
+    "вкладиші": "вкладыши",
+    "накладні": "накладные",
+    "повнорозмірні": "полноразмерные",
+    "мікрофон": "микрофон",
+    "вбудований": "встроенный",
+    "павербанк": "повербанк",
+    "повербанк": "повербанк",
+    "акумулятор": "аккумулятор",
+    "батарея": "батарея",
+    "ємність": "емкость",
+    "потужність": "мощность",
+    "струм": "ток",
+    "напруга": "напряжение",
+    "колір": "цвет",
+    "матеріал": "материал",
+    "акрил": "акрил",
+    "акрилова": "акриловая",
+    "акриловий": "акриловый",
+    "пластик": "пластик",
+    "пластикова": "пластиковая",
+    "метал": "металл",
+    "металева": "металлическая",
+    "розмір": "размер",
+    "розміри": "размеры",
+    "діаметр": "диаметр",
+    "товщина": "толщина",
+    "товщиною": "толщиной",
+    "висота": "высота",
+    "ширина": "ширина",
+    "довжина": "длина",
+    "вага": "вес",
+    "гарантія": "гарантия",
+    "місяців": "месяцев",
+    "місяці": "месяца",
+    "місяць": "месяц",
+    "рік": "год",
+    "роки": "года",
+    "новий": "новый",
+    "нова": "новая",
+    "нове": "новое",
+    "нові": "новые",
+    "вживаний": "б/у",
+    "стан": "состояние",
+    "україна": "Украина",
+    "китай": "Китай",
+    "німеччина": "Германия",
+    "польща": "Польша",
+    "під": "для",
+    "та": "и",
+    "і": "и",
+    "й": "и",
+    "з": "с",
+    "із": "со",
+    "зі": "со",
+    "від": "от",
+    "до": "до",
+    "для": "для",
+    "без": "без",
+    "пристрій": "устройство",
+    "товар": "товар",
+    "товари": "товары",
+    "товарів": "товаров",
+    "загального": "общего",
+    "призначення": "назначения",
+    "інші": "другие",
+    "преміум": "премиум",
+    "стильна": "стильная",
+    "стильний": "стильный",
+    "зручна": "удобная",
+    "зручний": "удобный",
+    "надійна": "надежная",
+    "надійний": "надежный",
+    "практична": "практичная",
+    "практичний": "практичный",
+    "чохол": "чехол",
+    "кабель": "кабель",
+    "шнур": "шнур",
+    "зарядка": "зарядка",
+    "адаптер": "адаптер",
+    "перехідник": "переходник",
+    "світильник": "светильник",
+    "лампа": "лампа",
+    "ліхтар": "фонарь",
+    "тримач": "держатель",
+    "підставка": "подставка",
+    "маг": "мАч",
+    "вт": "Вт",
+    "шт": "шт",
+    "см": "см",
+    "мм": "мм",
+    "кг": "кг",
+    "грн": "грн",
+    "так": "да",
+    "ні": "нет",
+}
+
+_UK_CHAR_TO_RU = str.maketrans({
+    "і": "и",
+    "І": "И",
+    "ї": "и",
+    "Ї": "И",
+    "є": "е",
+    "Є": "Е",
+    "ґ": "г",
+    "Ґ": "Г",
+})
+
+
+def _preserve_case(template: str, replacement: str) -> str:
+    if not template or not replacement:
+        return replacement
+    if template.isupper() and len(template) > 1:
+        return replacement.upper()
+    if template[0].isupper() and replacement[0].islower():
+        return replacement[0].upper() + replacement[1:]
+    return replacement
+
+
+def _translate_uk_to_ru(text: str) -> str:
+    """Deterministic Ukrainian -> Russian translator for e-commerce titles, specs & keywords."""
+    if not text or not text.strip():
+        return ""
+    out = str(text)
+    # 1. Longest-first phrase replacements
+    for uk_p, ru_p in _UK_TO_RU_PHRASES:
+        pat = re.compile(
+            r"(?<![A-Za-zА-Яа-яІіЇїЄєҐґ])" + re.escape(uk_p) + r"(?![A-Za-zА-Яа-яІіЇїЄєҐґ])",
+            re.IGNORECASE,
+        )
+        out = pat.sub(lambda m, r=ru_p: _preserve_case(m.group(0), r), out)
+
+    # 2. Word-level dictionary replacements
+    def _word_repl(match: re.Match[str]) -> str:
+        word = match.group(0)
+        lw = word.lower()
+        if lw in _UK_TO_RU_WORDS:
+            return _preserve_case(word, _UK_TO_RU_WORDS[lw])
+        return word
+
+    out = re.sub(r"[А-Яа-яІіЇїЄєҐґ]+(?:-[А-Яа-яІіЇїЄєҐґ]+)*", _word_repl, out)
+
+    # 3. Clean up remaining Ukrainian-specific characters so RU fields never contain і/ї/є/ґ
+    out = out.translate(_UK_CHAR_TO_RU)
+    out = re.sub(r"([А-Яа-я])'([яюєїЯЮЕЇ])", r"\1ъ\2", out)
+    return re.sub(r"\s+", " ", out).strip()
+
+
+def _resolve_card_dimensions(
+    raw: RawProductInput,
+    specs: dict[str, str],
+    title: str,
+) -> ProductDimensions:
+    """Combines raw.dimensions with parsed specs/description and estimates light weight if missing."""
+    parsed = extract_dimensions_from_text(specs, raw.raw_description, title)
+    base = raw.dimensions
+    length_cm = (base.length_cm if base else None) or (parsed.length_cm if parsed else None)
+    width_cm = (base.width_cm if base else None) or (parsed.width_cm if parsed else None)
+    height_cm = (base.height_cm if base else None) or (parsed.height_cm if parsed else None)
+    weight_kg = (base.weight_kg if base else None) or (parsed.weight_kg if parsed else None)
+
+    if weight_kg is None:
+        hay = f"{title} {raw.raw_category} {raw.folder_group}".lower()
+        if any(w in hay for w in ("nfc", "картк", "карточк", "візитк", "визитк", "наліпк", "табличк", "стікер")):
+            weight_kg = 0.05
+        elif any(w in hay for w in ("кабель", "шнур", "перехідник", "чохол", "скло")):
+            weight_kg = 0.08
+        elif any(w in hay for w in ("навушник", "наушник", "гарнітур", "tws")):
+            weight_kg = 0.15
+        elif any(w in hay for w in ("павербанк", "повербанк", "powerbank", "акумулятор")):
+            weight_kg = 0.35
+        elif any(v is not None for v in (length_cm, width_cm, height_cm)):
+            weight_kg = 0.1
+
+    return ProductDimensions(
+        length_cm=length_cm,
+        width_cm=width_cm,
+        height_cm=height_cm,
+        weight_kg=weight_kg,
+    )
+
+
+def _infer_packaging_type(title: str, raw_packaging: str = "") -> str:
+    if raw_packaging and raw_packaging.strip():
+        return raw_packaging.strip()
+    low = (title or "").lower()
+    if any(w in low for w in ("nfc", "картк", "карточк", "візитк", "табличк")):
+        return "Захисна плівка / картонна коробка"
+    return "Картонна коробка / захисна плівка"
+
+
+def _infer_folder_group_card(title: str, raw_folder: str, cat_hint: str) -> str:
+    if raw_folder and raw_folder.strip():
+        return raw_folder.strip()
+    if "nfc" in (title or "").lower():
+        return "NFC картки"
+    leaf = (cat_hint or "").split(">")[-1].split("/")[-1].strip()
+    return leaf or "Товари"
+
+
+def _infer_related_query(title: str, brand: str, folder_group: str) -> str:
+    low = (title or "").lower()
+    if "nfc" in low:
+        return "NFC картка"
+    words = re.findall(r"[A-Za-zА-Яа-яІіЇїЄєҐґ]{3,}", title or "")
+    if words and brand and brand.lower() != words[0].lower():
+        return f"{words[0]} {brand}".strip()
+    if words:
+        return " ".join(words[:2]).strip()
+    return folder_group or "Товар"
+
+
+def _infer_instruction_text(title: str, specs: dict[str, str]) -> str:
+    low = (title or "").lower()
+    if "nfc" in low:
+        qr_note = " або відсканувати QR-код камерою" if "qr" in low else ""
+        return (
+            "Зніміть захисну плівку з двостороннього скотчу на звороті та закріпіть картку на чистій сухій поверхні "
+            "(каса, стійка адміністратора, столик). Для відкриття сторінки клієнту достатньо піднести розблокований "
+            f"смартфон із увімкненим NFC до центру картки{qr_note}. Працює без батарейок та підзарядки."
+        )
+    if any(w in low for w in ("навушник", "наушник", "tws", "гарнітур")):
+        return (
+            "Перед першим використанням зарядіть пристрій, увімкніть Bluetooth на смартфоні та оберіть модель "
+            "у списку доступних пристроїв для швидкого сполучення."
+        )
+    if any(w in low for w in ("павербанк", "повербанк", "powerbank")):
+        return (
+            "Зарядіть акумулятор до 100% перед першим циклом використання, підключіть гаджет через сумісний кабель "
+            "та уникайте перегріву чи потрапляння вологи."
+        )
+    return (
+        f"Перед використанням перевірте цілісність виробу «{title}» та дотримуйтесь базових правил експлуатації "
+        "й зберігання у сухому місці."
+    )
+
+
+def _apply_wholesale_tiers(
+    raw_tiers: list[WholesaleTier],
+    settings: FieldFillSettings,
+) -> list[WholesaleTier]:
+    if not raw_tiers:
+        return []
+    has_markup = bool(settings.price_markup_percent or settings.price_markup_fixed_uah)
+    out: list[WholesaleTier] = []
+    for t in raw_tiers:
+        p = calculate_price(t.price, settings) if has_markup else float(t.price)
+        if p is not None and p > 0 and t.min_qty > 1:
+            out.append(WholesaleTier(min_qty=int(t.min_qty), price=float(p)))
+    out.sort(key=lambda x: x.min_qty)
+    return out
+
+
+def _build_meta_fields(
+    title_uk: str,
+    title_ru: str,
+    desc_uk: str,
+    sku: str,
+    brand: str,
+    keywords_uk: list[str],
+    keywords_ru: list[str],
+    price: float | None,
+    currency: str,
+    settings: FieldFillSettings,
+) -> tuple[str, str, str]:
+    mt_base = f"{title_uk} — купити в Україні" if len(title_uk) <= 52 else title_uk
+    if sku and len(mt_base) + len(sku) + 3 <= 75 and sku.lower() not in mt_base.lower():
+        mt_base = f"{mt_base} ({sku})"
+    meta_title = clean_title(mt_base, settings)[:80]
+
+    first_para = (desc_uk.split("\n\n")[0] if desc_uk else "").strip()
+    if not first_para:
+        first_para = f"{title_uk} — якісний товар із швидкою доставкою по Україні."
+    price_part = f" Ціна {int(price)} {currency}." if price and price > 0 else ""
+    md_raw = f"{first_para}{price_part}".strip()
+    meta_description = clean_text(md_raw, settings, is_title=False)
+    if len(meta_description) > 165:
+        meta_description = meta_description[:162].rsplit(" ", 1)[0].rstrip(".,;:-") + "..."
+
+    all_kw = clean_keywords([*keywords_uk[:7], *keywords_ru[:5], title_uk, title_ru, brand], settings)
+    meta_keywords = ", ".join(all_kw[:12])
+    return meta_title, meta_description, meta_keywords
+
+
+def _build_ru_offline_description(
+    title_ru: str,
+    brand: str,
+    specs: dict[str, str],
+    raw_desc: str,
+    settings: FieldFillSettings,
+) -> tuple[str, str]:
+    """Synthesizes natural Russian plain + HTML description at 0 tokens."""
+    if not settings.fill_description:
+        return "", ""
+    low = title_ru.lower()
+    brand_phrase = f" от бренда {brand}" if brand and brand.lower() not in low else ""
+    if "nfc" in low:
+        p1 = (
+            f"{title_ru}{brand_phrase} — современное и эффективное решение для бизнеса, "
+            "позволяющее клиентам переходить на нужную страницу одним касанием смартфона."
+        )
+        if raw_desc and len(raw_desc.strip()) > 30:
+            p2 = _translate_uk_to_ru(raw_desc.strip())
+        else:
+            p2 = (
+                "Карточка работает без батареек и приложений: встроенный NFC-чип мгновенно срабатывает "
+                "при поднесении смартфона, ускоряя сбор отзывов и подписок."
+            )
+        p3 = (
+            "Износостойкие материалы, аккуратная ламинация и надежное крепление обеспечивают "
+            "длительный срок службы в кафе, салонах, магазинах и офисах."
+        )
+        p4 = (
+            "Компактный формат легко размещается на стойке администратора, столике или возле кассы, "
+            "органично вписываясь в интерьер заведения."
+        )
+    else:
+        p1 = (
+            f"{title_ru}{brand_phrase} — надежное и практичное решение для ежедневного использования, "
+            "сочетающее продуманную эргономику, качественные материалы и стабильную работу."
+        )
+        if raw_desc and len(raw_desc.strip()) > 30:
+            p2 = _translate_uk_to_ru(raw_desc.strip())
+        else:
+            spec_highlights = [
+                f"{_translate_uk_to_ru(k).lower()}: {_translate_uk_to_ru(v)}"
+                for k, v in list(specs.items())[:4]
+                if k.lower() not in {"стан", "состояние"}
+            ]
+            spec_str = ", ".join(spec_highlights) if spec_highlights else "современным стандартам качества"
+            p2 = (
+                f"Модель отличается тщательно подобранными характеристиками ({spec_str}), "
+                "обеспечивающими комфорт в повседневной эксплуатации и долговечность."
+            )
+        p3 = (
+            "Товар проходит проверку качества перед отправкой, удобен при транспортировке "
+            "и полностью готов к работе сразу после распаковки."
+        )
+        p4 = (
+            "Оптимальное сочетание функциональности и лаконичного дизайна делает эту модель "
+            "удачным выбором как для личного использования, так и в качестве подарка."
+        )
+
+    paragraphs_ru = [p1, p2, p3, p4][: max(1, settings.paragraphs_count)]
+    bullets_ru: list[str] = []
+    if settings.include_bullets:
+        bullets_ru = [
+            f"Качественное исполнение и проверенная надежность{f' {brand}' if brand else ''}",
+            "Удобное использование и продуманная конструкция для ежедневного комфорта",
+        ]
+        for k, v in list(specs.items())[:3]:
+            bullets_ru.append(f"{_translate_uk_to_ru(k)}: {_translate_uk_to_ru(v)}")
+
+    return format_description(paragraphs_ru, bullets_ru if settings.include_bullets else None, settings)
 
 
 def _extract_json_object(raw_text: str) -> dict[str, Any]:
@@ -248,7 +728,9 @@ class GeminiCardEngine:
                 raise
         raise last_exc or RuntimeError("Gemini request failed")
 
-    async def _request_json_with_rotation(self, prompt: str) -> dict[str, Any] | None:
+    async def _request_json_with_rotation(
+        self, prompt: str, timeout_sec: float = 25.0
+    ) -> dict[str, Any] | None:
         """
         Attempts prompt across active keys in the pool.
         On 429 / quota error, applies a 65s cooldown to that key and immediately rotates to the next!
@@ -273,7 +755,7 @@ class GeminiCardEngine:
                     asyncio.to_thread(
                         self._call_gemini_sync, plain_key, model_name, prompt, True
                     ),
-                    timeout=25.0,
+                    timeout=timeout_sec,
                 )
                 parsed = _extract_json_object(raw_resp)
                 if parsed:
@@ -314,45 +796,142 @@ class GeminiCardEngine:
                     if k and v is not None and str(v).strip():
                         merged_specs[str(k).strip()] = str(v).strip()
 
-            raw_paras = ai_json.get("paragraphs_uk") or ai_json.get("description_uk") or ""
-            if isinstance(raw_paras, list):
-                desc_source = "\n\n".join(str(x) for x in raw_paras if x)
+            raw_paras_uk = ai_json.get("paragraphs_uk") or ai_json.get("description_uk") or ""
+            if isinstance(raw_paras_uk, list):
+                desc_uk_source = "\n\n".join(str(x) for x in raw_paras_uk if x)
             else:
-                desc_source = str(raw_paras)
+                desc_uk_source = str(raw_paras_uk)
+
+            raw_paras_ru = ai_json.get("paragraphs_ru") or ai_json.get("description_ru") or ""
+            if isinstance(raw_paras_ru, list):
+                desc_ru_source = "\n\n".join(str(x) for x in raw_paras_ru if x)
+            else:
+                desc_ru_source = str(raw_paras_ru)
+
+            bullets_uk = (
+                [str(b) for b in (ai_json.get("bullets_uk") or []) if b]
+                if (settings.fill_description and settings.include_bullets)
+                else []
+            )
+            bullets_ru = (
+                [str(b) for b in (ai_json.get("bullets_ru") or []) if b]
+                if (settings.fill_description and settings.include_bullets)
+                else []
+            )
+
+            title_uk_raw = str(ai_json.get("title_uk") or raw.raw_title).strip()
+            title_ru_raw = str(ai_json.get("title_ru") or "").strip() or _translate_uk_to_ru(title_uk_raw)
+
+            brand_val = str(ai_json.get("brand") or raw.brand or "").strip()
+            country_val = str(ai_json.get("country") or raw.country or "").strip()
+            cat_hint_val = str(ai_json.get("category_hint") or cat_info["category_hint"]).strip()
+
+            kw_uk_raw = [str(k) for k in (ai_json.get("keywords_uk") or []) if k] if settings.fill_keywords else []
+            kw_ru_raw = [str(k) for k in (ai_json.get("keywords_ru") or []) if k] if settings.fill_keywords else []
+            if settings.fill_keywords and not kw_ru_raw and kw_uk_raw:
+                kw_ru_raw = [_translate_uk_to_ru(k) for k in kw_uk_raw]
+
+            in_stock_val = raw.in_stock if raw.in_stock is not None else settings.default_in_stock
+            avail_status = raw.availability_status or ("in_stock" if in_stock_val else "out_of_stock")
+            if not in_stock_val and avail_status == "in_stock":
+                avail_status = "out_of_stock"
+
+            dims = _resolve_card_dimensions(raw, merged_specs, title_uk_raw)
+            wholesale_tiers = _apply_wholesale_tiers(raw.wholesale_prices, settings)
+            folder_group = str(ai_json.get("folder_group") or "").strip() or _infer_folder_group_card(
+                title_uk_raw, raw.folder_group, cat_hint_val
+            )
+            packaging_type = str(ai_json.get("packaging_type") or "").strip() or _infer_packaging_type(
+                title_uk_raw, raw.packaging_type
+            )
+            related_query = str(ai_json.get("related_query") or "").strip() or _infer_related_query(
+                title_uk_raw, brand_val, folder_group
+            )
+            instruction_text = (
+                str(ai_json.get("instruction_text") or "").strip()
+                or _infer_instruction_text(title_uk_raw, merged_specs)
+            )
+            mpn_val = (raw.mpn or sku or "").strip()
+            gtin_val = (raw.gtin or "").strip()  # NEVER invent fake GTIN
 
             card = GeneratedCardData(
-                title_uk=str(ai_json.get("title_uk") or raw.raw_title).strip(),
-                title_ru=str(ai_json.get("title_ru") or "").strip()
-                if (settings.fill_Title_ru or settings.language == "uk_ru")
-                else "",
-                description_uk=desc_source if settings.fill_description else "",
-                description_ru=str(ai_json.get("description_ru") or "").strip()
-                if (settings.fill_description and settings.language == "uk_ru")
-                else "",
-                bullets_uk=[str(b) for b in (ai_json.get("bullets_uk") or []) if b]
-                if (settings.fill_description and settings.include_bullets)
-                else [],
-                brand=str(ai_json.get("brand") or raw.brand or "").strip(),
-                country=str(ai_json.get("country") or raw.country or "").strip(),
+                title_uk=title_uk_raw,
+                title_ru=title_ru_raw,
+                description_uk=desc_uk_source if settings.fill_description else "",
+                description_ru=desc_ru_source if settings.fill_description else "",
+                bullets_uk=bullets_uk,
+                brand=brand_val,
+                country=country_val,
                 sku=sku,
-                category_hint=str(ai_json.get("category_hint") or cat_info["category_hint"]).strip(),
+                category_hint=cat_hint_val,
                 category_id=cat_info.get("category_id", ""),
                 price=raw.raw_price,
                 currency=raw.currency or settings.default_currency,
-                in_stock=raw.in_stock if raw.in_stock is not None else settings.default_in_stock,
-                keywords_uk=[str(k) for k in (ai_json.get("keywords_uk") or []) if k]
-                if settings.fill_keywords
-                else [],
-                keywords_ru=[str(k) for k in (ai_json.get("keywords_ru") or []) if k]
-                if (settings.fill_keywords and settings.language == "uk_ru")
-                else [],
+                in_stock=in_stock_val,
+                keywords_uk=kw_uk_raw,
+                keywords_ru=kw_ru_raw,
                 specs=merged_specs if settings.fill_specs else {},
                 local_images=local_imgs[: settings.max_photos],
                 remote_images=remote_imgs[: settings.max_photos],
                 condition="new",
                 generation_source="gemini",
+                wholesale_prices=wholesale_tiers,
+                product_type=raw.product_type or "product",
+                availability_status=avail_status,
+                dimensions=dims,
+                mpn=mpn_val,
+                gtin=gtin_val,
+                packaging_type=packaging_type,
+                folder_group=folder_group,
+                instruction_text=clean_text(instruction_text, settings, is_title=False),
+                related_query=clean_title(related_query, settings),
             )
-            return sanitize_generated_card(card, settings=settings, raw_price=raw.raw_price)
+            card = sanitize_generated_card(card, settings=settings, raw_price=raw.raw_price)
+
+            # Ensure BOTH UK and RU descriptions (plain + HTML) are always populated when fill_description=True
+            if settings.fill_description:
+                if desc_ru_source.strip():
+                    ru_bullets_eff = bullets_ru or ([_translate_uk_to_ru(b) for b in card.bullets_uk] if settings.include_bullets else None)
+                    plain_ru, html_ru = format_description(desc_ru_source, ru_bullets_eff, settings)
+                else:
+                    plain_ru, html_ru = _build_ru_offline_description(
+                        title_ru=card.title_ru or _translate_uk_to_ru(card.title_uk),
+                        brand=card.brand,
+                        specs=card.specs,
+                        raw_desc=card.description_uk or raw.raw_description,
+                        settings=settings,
+                    )
+                card.description_ru = plain_ru
+                card.description_html_ru = html_ru
+            else:
+                card.description_ru = ""
+                card.description_html_ru = ""
+
+            # Populate SEO meta fields (preferring Gemini values with clean fallbacks)
+            fb_mt, fb_md, fb_mk = _build_meta_fields(
+                title_uk=card.title_uk,
+                title_ru=card.title_ru,
+                desc_uk=card.description_uk,
+                sku=card.sku,
+                brand=card.brand,
+                keywords_uk=card.keywords_uk,
+                keywords_ru=card.keywords_ru,
+                price=card.price,
+                currency=card.currency,
+                settings=settings,
+            )
+            raw_mt = str(ai_json.get("meta_title") or "").strip()
+            raw_md = str(ai_json.get("meta_description") or "").strip()
+            raw_mk = ai_json.get("meta_keywords")
+            if isinstance(raw_mk, list):
+                raw_mk_str = ", ".join(clean_keywords([str(x) for x in raw_mk], settings))
+            else:
+                raw_mk_str = ", ".join(clean_keywords([str(raw_mk or "")], settings))
+
+            card.meta_title = clean_title(raw_mt, settings)[:80] if raw_mt else fb_mt
+            card.meta_description = clean_text(raw_md, settings, is_title=False)[:170] if raw_md else fb_md
+            card.meta_keywords = raw_mk_str or fb_mk
+            return card
 
         # Offline Smart Deterministic Fallback (0 keys or all keys on cooldown)
         return self._generate_offline_smart_card(
@@ -374,26 +953,34 @@ class GeminiCardEngine:
         cat_info: dict[str, Any],
         discovered_fields: list[CategoryFieldOption] | None,
     ) -> str:
-        schema_parts = ['"title_uk": "чиста SEO назва українською без капслоку та рекламного спаму"']
-        if settings.fill_Title_ru or settings.language == "uk_ru":
-            schema_parts.append('"title_ru": "название товара на русском"')
-        schema_parts.extend([
+        # ALWAYS request BOTH Ukrainian and Russian fields for Ukrainian marketplaces (Zakupka/Prom/Rozetka)
+        schema_parts = [
+            '"title_uk": "чиста SEO назва українською без капслоку та рекламного спаму"',
+            '"title_ru": "чистое SEO название товара на русском языке"',
             '"brand": "бренд або пустий рядок"',
             '"country": "країна-виробник українською"',
             '"category_hint": "рекомендована категорія"',
-        ])
+            '"folder_group": "коротка група/папка товару (напр. NFC картки)"',
+            '"packaging_type": "тип упаковки (напр. Картонна коробка / захисна плівка)"',
+            '"related_query": "короткий пошуковий запит для супутніх товарів"',
+            '"meta_title": "SEO meta title до 70 символів українською"',
+            '"meta_description": "SEO meta description до 160 символів українською"',
+            '"meta_keywords": "ключові слова через кому (укр та рос)"',
+            '"instruction_text": "коротка корисна інструкція з використання українською (2-3 речення)"',
+        ]
         if settings.fill_description:
             schema_parts.append(
-                f'"paragraphs_uk": [" рівно {settings.paragraphs_count} змістовних абзаців опису українською у стилі {settings.description_style} "]'
+                f'"paragraphs_uk": ["рівно {settings.paragraphs_count} змістовних абзаців опису українською у стилі {settings.description_style}"]'
+            )
+            schema_parts.append(
+                f'"paragraphs_ru": ["ровно {settings.paragraphs_count} содержательных абзацев описания на русском языке"]'
             )
             if settings.include_bullets:
-                schema_parts.append('"bullets_uk": ["4-5 коротких переваг товару"]')
-            if settings.language == "uk_ru":
-                schema_parts.append('"description_ru": "описание на русском"')
+                schema_parts.append('"bullets_uk": ["4-5 коротких переваг товару українською"]')
+                schema_parts.append('"bullets_ru": ["4-5 коротких преимуществ товара на русском"]')
         if settings.fill_keywords:
             schema_parts.append('"keywords_uk": ["8-10 пошукових запитів українською"]')
-            if settings.language == "uk_ru":
-                schema_parts.append('"keywords_ru": ["6-8 поисковых запросов"]')
+            schema_parts.append('"keywords_ru": ["8-10 поисковых запросов на русском"]')
         if settings.fill_specs:
             schema_parts.append('"specs": {"Назва характеристики": "Значення"}')
 
@@ -418,6 +1005,7 @@ class GeminiCardEngine:
             f"- Сирий опис: {raw.raw_description[:900]}\n"
             f"- Характеристики: {json.dumps(raw.raw_specs, ensure_ascii=False)}\n"
             f"{discovered_hint}{custom_rules}\n"
+            f"Обов'язково заповни обидві мови (українську та російську). НІКОЛИ не вигадуй штрихкод GTIN/EAN.\n"
             f"Суворо без слів 'акція', 'хіт', 'суперціна', телефонів, посилань та емодзі.\n"
             f"Поверни ТІЛЬКИ валідний JSON за схемою:\n{{{', '.join(schema_parts)}}}"
         )
@@ -434,7 +1022,7 @@ class GeminiCardEngine:
         discovered_fields: list[CategoryFieldOption] | None,
     ) -> GeneratedCardData:
         """
-        Synthesizes a clean, well-structured Ukrainian marketplace card deterministically
+        Synthesizes a clean, well-structured bilingual (UK + RU) marketplace card deterministically
         at 0 tokens when no Gemini keys are configured or available.
         """
         base_title = clean_title(raw.raw_title, settings) or "Товар"
@@ -453,12 +1041,15 @@ class GeminiCardEngine:
                     brand = kb.strip()
                     break
         if not brand:
-            # Look for capitalized Latin brand word in raw_title (excluding pure units/acronyms)
+            # Look for capitalized Latin brand word in raw_title (excluding pure units/acronyms/social platforms)
+            _non_brand_tokens = {
+                "USB", "TWS", "LED", "RGB", "PRO", "MAX", "MINI", "MAH", "TYPE-C", "AUX", "BLUETOOTH",
+                "NFC", "QR", "PVC", "ISO", "WIFI", "WI-FI", "HDMI", "SIM", "GOOGLE", "INSTAGRAM",
+                "TIKTOK", "FACEBOOK", "TELEGRAM", "YOUTUBE", "TRIPADVISOR",
+            }
             for m in re.finditer(r"\b([A-Z][A-Za-z0-9-]{2,15})\b", base_title):
                 cand = m.group(1)
-                if cand.upper() not in {
-                    "USB", "TWS", "LED", "RGB", "PRO", "MAX", "MINI", "MAH", "TYPE-C", "AUX", "BLUETOOTH",
-                }:
+                if cand.upper() not in _non_brand_tokens:
                     brand = cand
                     break
 
@@ -482,7 +1073,10 @@ class GeminiCardEngine:
                     country = clean_title(v, settings)
                     break
         if not country:
-            country = "Україна" if "україн" in combined_text.lower() else "Китай"
+            if "україн" in combined_text.lower() or "nfc" in combined_text.lower():
+                country = "Україна"
+            else:
+                country = "Китай"
 
         # 4. Extract Model & Technical Specs from raw title/description + merge raw.raw_specs
         specs: dict[str, str] = {}
@@ -591,8 +1185,10 @@ class GeminiCardEngine:
                 for k, v in list(specs.items())[:3]:
                     bullets.append(f"{k}: {v}")
 
-        # 6. Synthesize Ukrainian search keywords
+        # 6. Synthesize BOTH Ukrainian & Russian search keywords
+        title_ru = clean_title(_translate_uk_to_ru(base_title), settings) or base_title
         keywords_uk: list[str] = []
+        keywords_ru: list[str] = []
         if settings.fill_keywords:
             title_words = [
                 w.lower()
@@ -602,6 +1198,8 @@ class GeminiCardEngine:
                 base_title.lower(),
                 cat_info["category_hint"].split(">")[-1].split("/")[-1].strip().lower(),
             ]
+            if "nfc" in base_title.lower():
+                kw_candidates.extend(["nfc картка", "nfc карточка", "nfc табличка", "картка для відгуків"])
             if brand:
                 kw_candidates.append(brand.lower())
                 if title_words:
@@ -611,14 +1209,41 @@ class GeminiCardEngine:
             kw_candidates.extend(title_words[:6])
             keywords_uk = kw_candidates
 
-        title_ru = ""
-        if settings.fill_Title_ru or settings.language == "uk_ru":
-            title_ru = base_title
+            ru_candidates = [title_ru.lower()]
+            if "nfc" in title_ru.lower():
+                ru_candidates.extend(["nfc карточка", "nfc табличка", "карточка для отзывов", "nfc визитка"])
+            ru_candidates.extend([_translate_uk_to_ru(k) for k in kw_candidates])
+            keywords_ru = ru_candidates
+
+        # 7. Russian description (plain + HTML), dimensions, wholesale, meta & auxiliary fields
+        desc_ru_plain, desc_ru_html = _build_ru_offline_description(
+            title_ru=title_ru,
+            brand=brand,
+            specs=specs,
+            raw_desc=raw.raw_description,
+            settings=settings,
+        )
+        dims = _resolve_card_dimensions(raw, specs, base_title)
+        wholesale_tiers = _apply_wholesale_tiers(raw.wholesale_prices, settings)
+        folder_group = _infer_folder_group_card(base_title, raw.folder_group, cat_info["category_hint"])
+        packaging_type = _infer_packaging_type(base_title, raw.packaging_type)
+        related_query = _infer_related_query(base_title, brand, folder_group)
+        instruction_text = _infer_instruction_text(base_title, specs)
+
+        in_stock_val = raw.in_stock if raw.in_stock is not None else settings.default_in_stock
+        avail_status = raw.availability_status or ("in_stock" if in_stock_val else "out_of_stock")
+        if not in_stock_val and avail_status == "in_stock":
+            avail_status = "out_of_stock"
+
+        mpn_val = (raw.mpn or sku or "").strip()
+        gtin_val = (raw.gtin or "").strip()  # NEVER invent fake GTIN
 
         card = GeneratedCardData(
             title_uk=base_title,
             title_ru=title_ru,
             description_uk="\n\n".join(paragraphs) if settings.fill_description else "",
+            description_ru=desc_ru_plain if settings.fill_description else "",
+            description_html_ru=desc_ru_html if settings.fill_description else "",
             bullets_uk=bullets if (settings.fill_description and settings.include_bullets) else [],
             brand=brand,
             country=country,
@@ -627,15 +1252,49 @@ class GeminiCardEngine:
             category_id=cat_info.get("category_id", ""),
             price=raw.raw_price,
             currency=raw.currency or settings.default_currency,
-            in_stock=raw.in_stock if raw.in_stock is not None else settings.default_in_stock,
+            in_stock=in_stock_val,
             keywords_uk=keywords_uk if settings.fill_keywords else [],
+            keywords_ru=keywords_ru if settings.fill_keywords else [],
             specs=specs if settings.fill_specs else {},
             local_images=local_imgs[: settings.max_photos],
             remote_images=remote_imgs[: settings.max_photos],
             condition="new",
             generation_source="local_smart_template",
+            wholesale_prices=wholesale_tiers,
+            product_type=raw.product_type or "product",
+            availability_status=avail_status,
+            dimensions=dims,
+            mpn=mpn_val,
+            gtin=gtin_val,
+            packaging_type=packaging_type,
+            folder_group=folder_group,
+            instruction_text=clean_text(instruction_text, settings, is_title=False),
+            related_query=clean_title(related_query, settings),
         )
-        return sanitize_generated_card(card, settings=settings, raw_price=raw.raw_price)
+        card = sanitize_generated_card(card, settings=settings, raw_price=raw.raw_price)
+        if settings.fill_description:
+            card.description_ru = desc_ru_plain
+            card.description_html_ru = desc_ru_html
+        else:
+            card.description_ru = ""
+            card.description_html_ru = ""
+
+        meta_title, meta_description, meta_keywords = _build_meta_fields(
+            title_uk=card.title_uk,
+            title_ru=card.title_ru,
+            desc_uk=card.description_uk,
+            sku=card.sku,
+            brand=card.brand,
+            keywords_uk=card.keywords_uk,
+            keywords_ru=card.keywords_ru,
+            price=card.price,
+            currency=card.currency,
+            settings=settings,
+        )
+        card.meta_title = meta_title
+        card.meta_description = meta_description
+        card.meta_keywords = meta_keywords
+        return card
 
     # ------------------------------------------------------------------
     # 2. Universal Unknown DOM Mapper (0-Token SQLite Cache + AI/Heuristic)
@@ -890,3 +1549,436 @@ class GeminiCardEngine:
                 fixes["Одиниця виміру"] = "шт."
 
         return fixes
+
+    # ------------------------------------------------------------------
+    # 4. Smart Marketplace Rubric / Category Picker (Gemini 10s + RapidFuzz)
+    # ------------------------------------------------------------------
+    async def pick_best_rubric(
+        self,
+        card: dict[str, Any],
+        options: list[str],
+        marketplace: str = "zakupka",
+    ) -> dict[str, Any]:
+        """
+        Selects the best-matching rubric/category label from live marketplace dropdown/tree options.
+        Uses Gemini (fast 10s timeout) with deterministic RapidFuzz + semantic keyword scoring fallback.
+        Returns `{"best_index": int, "best_label": str, "confidence": float}`.
+        """
+        clean_opts = [str(o).strip() for o in (options or []) if str(o).strip()]
+        if not clean_opts:
+            return {"best_index": -1, "best_label": "", "confidence": 0.0}
+        if len(clean_opts) == 1:
+            return {"best_index": 0, "best_label": clean_opts[0], "confidence": 0.9}
+
+        title_uk = str(card.get("title_uk") or card.get("raw_title") or "").strip()
+        title_ru = str(card.get("title_ru") or "").strip()
+        cat_hint = str(card.get("category_hint") or card.get("raw_category") or "").strip()
+        folder_group = str(card.get("folder_group") or "").strip()
+        desc_short = str(card.get("description_uk") or card.get("raw_description") or "")[:300]
+        specs = card.get("specs") or card.get("raw_specs") or {}
+
+        # Try Gemini first with fast 10s timeout
+        numbered = "\n".join(f"{i}: {opt}" for i, opt in enumerate(clean_opts[:80]))
+        prompt = (
+            f"Ти експерт із категоризації товарів на маркетплейсі {marketplace.upper()}.\n"
+            f"Товар:\n"
+            f"- Назва (UK): {title_uk}\n"
+            f"- Назва (RU): {title_ru}\n"
+            f"- Група/категорія: {folder_group} | {cat_hint}\n"
+            f"- Опис: {desc_short}\n"
+            f"- Характеристики: {json.dumps(specs, ensure_ascii=False)[:350]}\n\n"
+            f"Обери ОДИН найкращий індекс рубрики зі списку:\n{numbered}\n\n"
+            'Поверни ТІЛЬКИ JSON: {"best_index": <ціле число>, "confidence": <число від 0.0 до 1.0>}'
+        )
+        ai_res = await self._request_json_with_rotation(prompt, timeout_sec=10.0)
+        if isinstance(ai_res, dict) and ai_res.get("best_index") is not None:
+            try:
+                idx = int(ai_res["best_index"])
+                if 0 <= idx < len(clean_opts):
+                    conf = float(ai_res.get("confidence", 0.85))
+                    conf = max(0.0, min(1.0, conf))
+                    return {
+                        "best_index": idx,
+                        "best_label": clean_opts[idx],
+                        "confidence": round(conf, 3),
+                    }
+            except (ValueError, TypeError):
+                pass
+
+        # Deterministic RapidFuzz + Semantic Keyword Scoring Fallback (0 tokens)
+        return self._heuristic_pick_best_rubric(card, clean_opts)
+
+    @staticmethod
+    def _heuristic_pick_best_rubric(
+        card: dict[str, Any],
+        options: list[str],
+    ) -> dict[str, Any]:
+        title_uk = str(card.get("title_uk") or card.get("raw_title") or "")
+        title_ru = str(card.get("title_ru") or "") or _translate_uk_to_ru(title_uk)
+        cat_hint = str(card.get("category_hint") or card.get("raw_category") or "")
+        folder_group = str(card.get("folder_group") or "")
+        kws = card.get("keywords_uk") or []
+        kws_ru = card.get("keywords_ru") or []
+
+        card_blob = " ".join(
+            [title_uk, title_ru, cat_hint, folder_group, " ".join(str(k) for k in kws[:8]), " ".join(str(k) for k in kws_ru[:8])]
+        ).lower()
+        query_cat = " ".join(x for x in (folder_group, cat_hint, title_uk, title_ru) if x).lower()
+        card_tokens = {t for t in re.findall(r"[a-zа-яіїєґ0-9]{3,}", card_blob)}
+
+        # Domain semantic keyword boosts: (card triggers -> option boosters)
+        semantic_domains: tuple[tuple[tuple[str, ...], tuple[tuple[str, float], ...]], ...] = (
+            (
+                ("nfc", "rfid", "відгук", "отзыв", "qr-код", "qr код", "візитк", "визитк", "табличк"),
+                (
+                    ("nfc", 42.0),
+                    ("rfid", 36.0),
+                    ("смарт-карт", 34.0),
+                    ("смарт карт", 34.0),
+                    ("безконтакт", 28.0),
+                    ("бесконтакт", 28.0),
+                    ("табличк", 30.0),
+                    ("візитк", 26.0),
+                    ("визитк", 26.0),
+                    ("вивіск", 22.0),
+                    ("вывеск", 22.0),
+                    ("інформац", 18.0),
+                    ("информац", 18.0),
+                    ("стенд", 18.0),
+                    ("підставк", 16.0),
+                    ("подставк", 16.0),
+                    ("реклам", 24.0),
+                    ("pos", 20.0),
+                    ("поліграф", 20.0),
+                    ("полиграф", 20.0),
+                    ("бізнес", 14.0),
+                    ("бизнес", 14.0),
+                    ("сувенір", 14.0),
+                    ("сувенир", 14.0),
+                    ("картк", 18.0),
+                    ("карточк", 18.0),
+                    ("пластиков", 14.0),
+                    ("акрил", 14.0),
+                    ("маркетинг", 18.0),
+                ),
+            ),
+            (
+                ("навушник", "наушник", "гарнітур", "гарнитур", "tws", "airpods"),
+                (
+                    ("навушник", 40.0),
+                    ("наушник", 40.0),
+                    ("гарнітур", 35.0),
+                    ("гарнитур", 35.0),
+                    ("аудіо", 20.0),
+                    ("аудио", 20.0),
+                ),
+            ),
+            (
+                ("павербанк", "повербанк", "powerbank", "power bank", "акумулятор"),
+                (
+                    ("павербанк", 40.0),
+                    ("повербанк", 40.0),
+                    ("power bank", 40.0),
+                    ("акумулятор", 28.0),
+                    ("аккумулятор", 28.0),
+                    ("батаре", 24.0),
+                    ("зарядн", 20.0),
+                ),
+            ),
+            (
+                ("кабель", "зарядк", "адаптер", "перехідник", "type-c"),
+                (
+                    ("кабел", 35.0),
+                    ("зарядн", 32.0),
+                    ("адаптер", 28.0),
+                    ("перехідник", 28.0),
+                    ("переходник", 28.0),
+                    ("аксесуар", 18.0),
+                    ("аксессуар", 18.0),
+                ),
+            ),
+        )
+
+        active_boosts: list[tuple[str, float]] = []
+        for triggers, boosters in semantic_domains:
+            if any(t in card_blob for t in triggers):
+                active_boosts.extend(boosters)
+
+        best_idx = 0
+        best_score = -1.0
+        for idx, opt in enumerate(options):
+            opt_low = opt.lower()
+            opt_tokens = {t for t in re.findall(r"[a-zа-яіїєґ0-9]{3,}", opt_low)}
+
+            s_cat = fuzz.token_set_ratio(query_cat, opt_low)
+            s_title_uk = fuzz.partial_ratio(title_uk.lower(), opt_low) if title_uk else 0.0
+            s_title_ru = fuzz.partial_ratio(title_ru.lower(), opt_low) if title_ru else 0.0
+            base = max(s_cat * 0.72, s_title_uk * 0.65, s_title_ru * 0.65)
+
+            # Direct stem overlap bonus
+            overlap = 0
+            for ot in opt_tokens:
+                stem = ot[:5] if len(ot) >= 5 else ot
+                if any(ct.startswith(stem) or ot == ct for ct in card_tokens):
+                    overlap += 1
+            overlap_bonus = min(25.0, overlap * 9.0)
+
+            # Semantic domain boost
+            sem_bonus = 0.0
+            for kw, pts in active_boosts:
+                if kw in opt_low:
+                    sem_bonus = max(sem_bonus, pts) if sem_bonus == 0.0 else sem_bonus + pts * 0.45
+            sem_bonus = min(55.0, sem_bonus)
+
+            total = base + overlap_bonus + sem_bonus
+            if total > best_score:
+                best_score = total
+                best_idx = idx
+
+        confidence = round(min(0.95, max(0.15, best_score / 100.0)), 3)
+        return {
+            "best_index": best_idx,
+            "best_label": options[best_idx],
+            "confidence": confidence,
+        }
+
+    # ------------------------------------------------------------------
+    # 5. Dynamic Marketplace Characteristics Resolver (Exact/Fuzzy + Gemini)
+    # ------------------------------------------------------------------
+    async def resolve_form_characteristics(
+        self,
+        card: dict[str, Any],
+        fields: list[dict[str, Any]],
+        marketplace: str = "zakupka",
+    ) -> dict[str, str]:
+        """
+        Maps `card` specs & attributes to dynamic marketplace form characteristics:
+        `[{"id": "...", "label": "Матеріал", "type": "select|input|checkbox", "options": [...]}]`.
+        Runs deterministic exact/synonym/fuzzy matching first, then Gemini for remaining unfilled fields.
+        Returns `{field_id_or_label: chosen_value}`.
+        """
+        if not fields:
+            return {}
+
+        title_uk = str(card.get("title_uk") or card.get("raw_title") or "")
+        title_ru = str(card.get("title_ru") or "")
+        desc_uk = str(card.get("description_uk") or card.get("raw_description") or "")
+        brand = str(card.get("brand") or "").strip()
+        country = str(card.get("country") or "").strip()
+        condition = str(card.get("condition") or "new").strip().lower()
+        packaging = str(card.get("packaging_type") or "").strip()
+        dims = card.get("dimensions") or {}
+        if isinstance(dims, ProductDimensions):
+            dims = dims.model_dump()
+
+        # Assemble enriched spec dictionary from card.specs + card metadata
+        enriched_specs: dict[str, str] = {}
+        for k, v in (card.get("specs") or card.get("raw_specs") or {}).items():
+            if k and v is not None and str(v).strip():
+                enriched_specs[str(k).strip()] = str(v).strip()
+
+        if brand and not any(resolve_synonym_group(k) == "brand" for k in enriched_specs):
+            enriched_specs["Бренд"] = brand
+        if country and not any(resolve_synonym_group(k) == "country" for k in enriched_specs):
+            enriched_specs["Країна-виробник"] = country
+        if not any(resolve_synonym_group(k) == "condition" for k in enriched_specs):
+            enriched_specs["Стан"] = "Новий" if condition != "used" else "Вживаний"
+        if packaging:
+            enriched_specs.setdefault("Упаковка", packaging)
+            enriched_specs.setdefault("Тип упаковки", packaging)
+
+        # Infer material / shape / color / technology from specs & text if not explicitly keyed
+        text_blob = " ".join([title_uk, title_ru, desc_uk, " ".join(f"{k} {v}" for k, v in enriched_specs.items())])
+        low_blob = text_blob.lower()
+
+        if not any(resolve_synonym_group(k) == "material" for k in enriched_specs):
+            if "акрил" in low_blob:
+                enriched_specs["Матеріал"] = "Акрил"
+            elif "пвх" in low_blob or "pvc" in low_blob:
+                enriched_specs["Матеріал"] = "ПВХ-пластик"
+            elif "пластик" in low_blob:
+                enriched_specs["Матеріал"] = "Пластик"
+            elif "метал" in low_blob or "алюмін" in low_blob:
+                enriched_specs["Матеріал"] = "Метал"
+            elif "силікон" in low_blob:
+                enriched_specs["Матеріал"] = "Силікон"
+            elif "дерев" in low_blob:
+                enriched_specs["Матеріал"] = "Дерево"
+
+        if not any(resolve_synonym_group(k) == "color" for k in enriched_specs):
+            for pat, canonical_color in _COLOR_PATTERNS:
+                if pat.search(text_blob):
+                    enriched_specs["Колір"] = canonical_color
+                    break
+
+        if "форма" not in " ".join(k.lower() for k in enriched_specs):
+            if "квадрат" in low_blob:
+                enriched_specs["Форма"] = "Квадратна"
+            elif "прямокут" in low_blob or "прямоуг" in low_blob:
+                enriched_specs["Форма"] = "Прямокутна"
+            elif "кругл" in low_blob:
+                enriched_specs["Форма"] = "Кругла"
+
+        if isinstance(dims, dict):
+            if dims.get("length_cm") is not None:
+                enriched_specs.setdefault("Довжина", f"{dims['length_cm']} см")
+            if dims.get("width_cm") is not None:
+                enriched_specs.setdefault("Ширина", f"{dims['width_cm']} см")
+            if dims.get("height_cm") is not None:
+                enriched_specs.setdefault("Висота", f"{dims['height_cm']} см")
+                enriched_specs.setdefault("Товщина", f"{dims['height_cm']} см")
+            if dims.get("weight_kg") is not None:
+                enriched_specs.setdefault("Вага", f"{dims['weight_kg']} кг")
+
+        # Normalize incoming field descriptors into CategoryFieldOption
+        page_fields: list[CategoryFieldOption] = []
+        field_meta_by_key: dict[str, dict[str, Any]] = {}
+        key_order: list[str] = []
+
+        for f in fields:
+            if not isinstance(f, dict):
+                continue
+            fid = str(f.get("id") or "").strip()
+            flabel = str(f.get("label") or f.get("name") or fid).strip()
+            fkey = fid or flabel
+            if not fkey or not flabel:
+                continue
+            raw_type = str(f.get("type") or f.get("field_type") or "text").strip().lower()
+            if raw_type in ("input", "textarea"):
+                mapped_type = "text"
+            elif raw_type in ("select", "radio"):
+                mapped_type = "select"
+            elif raw_type in ("combobox", "autocomplete"):
+                mapped_type = "combobox"
+            elif raw_type == "checkbox":
+                mapped_type = "checkbox"
+            elif raw_type == "number":
+                mapped_type = "number"
+            else:
+                mapped_type = "text"
+
+            opts_raw = f.get("options") if f.get("options") is not None else f.get("allowed_options")
+            opts = [str(o).strip() for o in (opts_raw or []) if str(o).strip()]
+
+            cfo = CategoryFieldOption(
+                field_id=fkey,
+                label=flabel,
+                selector=fkey,
+                field_type=mapped_type,  # type: ignore[arg-type]
+                required=bool(f.get("required", False)),
+                allowed_options=opts,
+            )
+            page_fields.append(cfo)
+            field_meta_by_key[fkey] = {"label": flabel, "type": raw_type, "options": opts}
+            key_order.append(fkey)
+
+        result: dict[str, str] = {}
+
+        # Pass 1: Zero-token deterministic exact / synonym / fuzzy matcher
+        matched_pairs = match_specs_to_category_fields(
+            enriched_specs, page_fields, brand=brand, country=country
+        )
+        for cfo, val in matched_pairs:
+            if val and cfo.field_id:
+                result[cfo.field_id] = val
+
+        # Pass 1b: Direct option substring check against full text_blob for still-unfilled select/checkbox fields
+        for cfo in page_fields:
+            if cfo.field_id in result:
+                continue
+            lbl_low = normalize_label(cfo.label)
+            if cfo.allowed_options:
+                # Try matching any spec value whose text contains an option or matches option semantically
+                for sv in enriched_specs.values():
+                    m_opt = match_value_to_allowed_options(sv, cfo.allowed_options)
+                    if m_opt:
+                        # Only accept if the option actually makes sense for this label or is in the spec
+                        if (
+                            resolve_synonym_group(cfo.label) is not None
+                            or m_opt.lower() in sv.lower()
+                        ):
+                            result[cfo.field_id] = m_opt
+                            break
+                if cfo.field_id in result:
+                    continue
+                # Check direct keyword presence in card text for explicit options (e.g. "Акрил", "ПВХ", "Квадратна", "NFC")
+                for opt in cfo.allowed_options:
+                    ol = opt.strip().lower()
+                    if len(ol) >= 3 and re.search(rf"(?<![a-zа-яіїєґ]){re.escape(ol)}(?![a-zа-яіїєґ])", low_blob):
+                        if any(
+                            h in lbl_low
+                            for h in ("матеріал", "материал", "форм", "колір", "цвет", "тип", "вид", "признач", "технолог", "інтерфейс", "кріплен", "креплени")
+                        ):
+                            result[cfo.field_id] = opt.strip()
+                            break
+            elif cfo.field_type == "checkbox":
+                if ("nfc" in lbl_low and "nfc" in low_blob) or ("qr" in lbl_low and "qr" in low_blob):
+                    result[cfo.field_id] = "true"
+            elif cfo.field_type in ("text", "number"):
+                # Numeric dimension direct hits
+                if isinstance(dims, dict):
+                    if ("довжин" in lbl_low or "длин" in lbl_low) and dims.get("length_cm") is not None:
+                        result[cfo.field_id] = str(dims["length_cm"])
+                    elif "ширин" in lbl_low and dims.get("width_cm") is not None:
+                        result[cfo.field_id] = str(dims["width_cm"])
+                    elif ("висот" in lbl_low or "высот" in lbl_low or "товщин" in lbl_low or "толщин" in lbl_low) and dims.get("height_cm") is not None:
+                        result[cfo.field_id] = str(dims["height_cm"])
+                    elif ("ваг" in lbl_low or "вес" in lbl_low) and dims.get("weight_kg") is not None:
+                        result[cfo.field_id] = str(dims["weight_kg"])
+                if cfo.field_id not in result:
+                    if "гарант" in lbl_low:
+                        result[cfo.field_id] = "12" if cfo.field_type == "number" else "12 місяців"
+                    elif "артикул" in lbl_low or "код" in lbl_low or "mpn" in lbl_low:
+                        code_val = str(card.get("mpn") or card.get("sku") or "").strip()
+                        if code_val:
+                            result[cfo.field_id] = code_val
+
+        # Pass 2: Gemini AI resolution for remaining unfilled fields (fast 10s timeout)
+        unfilled_descriptors: list[dict[str, Any]] = []
+        for fkey in key_order:
+            if fkey in result:
+                continue
+            meta = field_meta_by_key[fkey]
+            unfilled_descriptors.append(
+                {
+                    "key": fkey,
+                    "label": meta["label"],
+                    "type": meta["type"],
+                    "options": meta["options"][:25],
+                }
+            )
+
+        if unfilled_descriptors:
+            prompt = (
+                f"Ти асистент заповнення характеристик товару на маркетплейсі {marketplace.upper()}.\n"
+                f"Товар: {title_uk}\n"
+                f"Бренд: {brand}, Країна: {country}\n"
+                f"Опис: {desc_uk[:500]}\n"
+                f"Характеристики товару: {json.dumps(enriched_specs, ensure_ascii=False)}\n"
+                f"Габарити: {json.dumps(dims, ensure_ascii=False)}\n\n"
+                f"Незаповнені поля форми:\n{json.dumps(unfilled_descriptors[:30], ensure_ascii=False)}\n\n"
+                "Поверни JSON формату {\"<key поля>\": \"<значення>\"}.\n"
+                "Правила: якщо у поля є непорожній список options — обирай ТІЛЬКИ точне значення з options. "
+                "Для checkbox повертай \"true\" або \"false\". Якщо значення неможливо визначити — пропусти поле."
+            )
+            ai_vals = await self._request_json_with_rotation(prompt, timeout_sec=10.0)
+            if isinstance(ai_vals, dict):
+                label_to_key = {m["label"]: k for k, m in field_meta_by_key.items()}
+                for raw_k, raw_v in ai_vals.items():
+                    if raw_v is None or not str(raw_v).strip():
+                        continue
+                    fkey = raw_k if raw_k in field_meta_by_key else label_to_key.get(raw_k)
+                    if not fkey or fkey in result:
+                        continue
+                    meta = field_meta_by_key[fkey]
+                    val_str = str(raw_v).strip()
+                    if meta["options"]:
+                        coerced = match_value_to_allowed_options(val_str, meta["options"])
+                        if coerced:
+                            result[fkey] = coerced
+                    elif meta["type"] == "checkbox":
+                        result[fkey] = "true" if val_str.lower() in ("true", "1", "yes", "так", "да") else "false"
+                    else:
+                        result[fkey] = val_str
+
+        return result

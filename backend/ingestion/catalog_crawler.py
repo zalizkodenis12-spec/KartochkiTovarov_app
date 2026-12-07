@@ -25,7 +25,7 @@ from backend.ingestion.donor_scraper import (
     validate_url_ssrf,
 )
 from backend.ingestion.file_parsers import parse_tabular_bytes
-from backend.models import RawProductInput
+from backend.models import ProductDimensions, RawProductInput, WholesaleTier
 
 _BROWSER_HEADERS = {
     "User-Agent": (
@@ -98,6 +98,209 @@ def _resolve_images(raw_imgs: Any, base_url: str) -> list[str]:
     return out
 
 
+def _to_cm(val: float, unit: str) -> float:
+    u = (unit or "см").strip().lower().rstrip(".")
+    if u in ("мм", "mm"):
+        return round(val / 10.0, 4)
+    if u in ("м", "m"):
+        return round(val * 100.0, 4)
+    return round(val, 4)
+
+
+def _to_kg(val: float, unit: str) -> float:
+    u = (unit or "г").strip().lower().rstrip(".")
+    if u in ("кг", "kg"):
+        return round(val, 4)
+    return round(val / 1000.0, 4)
+
+
+def _num_from_str(s: str) -> float:
+    return float(s.replace(",", ".").strip())
+
+
+def extract_dimensions_from_text(
+    raw_specs: dict[str, str] | None = None,
+    raw_description: str = "",
+    raw_title: str = "",
+) -> ProductDimensions | None:
+    """Extracts physical dimensions (cm) & weight (kg) from specs, description, and title."""
+    length_cm: float | None = None
+    width_cm: float | None = None
+    height_cm: float | None = None
+    weight_kg: float | None = None
+
+    specs_parts = [f"{k}: {v}" for k, v in (raw_specs or {}).items() if k or v]
+    corpus = "\n".join([*specs_parts, raw_description or "", raw_title or ""])
+
+    # 1. 3D dimensions: e.g. "12 × 12 × 0.3 см" or "86 x 54 x 1 мм"
+    m3 = re.search(
+        r"(\d+(?:[.,]\d+)?)\s*[×xх*]\s*(\d+(?:[.,]\d+)?)\s*[×xх*]\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)(?![a-zа-яіїєґ])",
+        corpus,
+        re.IGNORECASE,
+    )
+    if m3:
+        unit = m3.group(4)
+        length_cm = _to_cm(_num_from_str(m3.group(1)), unit)
+        width_cm = _to_cm(_num_from_str(m3.group(2)), unit)
+        height_cm = _to_cm(_num_from_str(m3.group(3)), unit)
+
+    # 2. 2D dimensions: e.g. "12 × 12 см", "9 x 5.5 см", "86 × 54 мм"
+    if length_cm is None or width_cm is None:
+        m2 = re.search(
+            r"(\d+(?:[.,]\d+)?)\s*[×xх*]\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)(?![a-zа-яіїєґ])",
+            corpus,
+            re.IGNORECASE,
+        )
+        if m2:
+            unit = m2.group(3)
+            length_cm = _to_cm(_num_from_str(m2.group(1)), unit)
+            width_cm = _to_cm(_num_from_str(m2.group(2)), unit)
+
+    # 3. Diameter (round items): e.g. "діаметр 9 см", "диаметр 90 мм"
+    if length_cm is None or width_cm is None:
+        md = re.search(
+            r"(?:діаметр\w*|диаметр\w*|diameter|ø)\s*:?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm)(?![a-zа-яіїєґ])",
+            corpus,
+            re.IGNORECASE,
+        )
+        if md:
+            d_cm = _to_cm(_num_from_str(md.group(1)), md.group(2))
+            length_cm = length_cm if length_cm is not None else d_cm
+            width_cm = width_cm if width_cm is not None else d_cm
+
+    # 4. Thickness / Height: e.g. "товщиною 3 мм", "товщина 1 мм", "висота 15 см"
+    if height_cm is None:
+        mh = re.search(
+            r"(?:товщин\w*|толщин\w*|висот\w*|высот\w*|height|thickness)\s*:?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm)(?![a-zа-яіїєґ])",
+            corpus,
+            re.IGNORECASE,
+        )
+        if mh:
+            height_cm = _to_cm(_num_from_str(mh.group(1)), mh.group(2))
+
+    # 5. Explicit Length / Width if still missing
+    if length_cm is None:
+        ml = re.search(
+            r"(?:довжин\w*|длин\w*|length)\s*:?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)(?![a-zа-яіїєґ])",
+            corpus,
+            re.IGNORECASE,
+        )
+        if ml:
+            length_cm = _to_cm(_num_from_str(ml.group(1)), ml.group(2))
+    if width_cm is None:
+        mw = re.search(
+            r"(?:ширин\w*|width)\s*:?\s*(\d+(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)(?![a-zа-яіїєґ])",
+            corpus,
+            re.IGNORECASE,
+        )
+        if mw:
+            width_cm = _to_cm(_num_from_str(mw.group(1)), mw.group(2))
+
+    # 6. Weight: e.g. "вага 50 г", "вес 0.2 кг", "маса 120 гр"
+    mwt = re.search(
+        r"(?:ваг\w*|вес\w*|мас\w*|weight)\s*:?\s*(\d+(?:[.,]\d+)?)\s*(кг|kg|гр\.?|г|g)(?![a-zа-яіїєґ])",
+        corpus,
+        re.IGNORECASE,
+    )
+    if mwt:
+        weight_kg = _to_kg(_num_from_str(mwt.group(1)), mwt.group(2))
+    elif raw_specs:
+        for k, v in raw_specs.items():
+            kl = k.lower()
+            if any(tok in kl for tok in ("ваг", "вес", "мас", "weight")):
+                mv = re.search(r"(\d+(?:[.,]\d+)?)\s*(кг|kg|гр\.?|г|g)?", str(v), re.IGNORECASE)
+                if mv:
+                    unit = mv.group(2) or ("кг" if ("кг" in kl or "kg" in kl) else "г")
+                    weight_kg = _to_kg(_num_from_str(mv.group(1)), unit)
+                    break
+
+    if all(v is None for v in (length_cm, width_cm, height_cm, weight_kg)):
+        return None
+    return ProductDimensions(
+        length_cm=length_cm,
+        width_cm=width_cm,
+        height_cm=height_cm,
+        weight_kg=weight_kg,
+    )
+
+
+def _parse_min_qty_from_tier(tier: dict[str, Any]) -> int | None:
+    for key in ("min_qty", "minQty", "min", "from", "qty"):
+        val = tier.get(key)
+        if val is not None and not isinstance(val, bool):
+            try:
+                iv = int(float(val))
+                if iv > 0:
+                    return iv
+            except (ValueError, TypeError):
+                pass
+    label = str(tier.get("label") or tier.get("range") or tier.get("title") or "").strip()
+    if label:
+        m = re.search(r"(\d+)", label)
+        if m:
+            try:
+                iv = int(m.group(1))
+                if iv > 0:
+                    return iv
+            except ValueError:
+                pass
+    return None
+
+
+def _parse_wholesale_tiers(
+    tier_list: Any,
+    base_price: float | None = None,
+) -> tuple[float | None, list[WholesaleTier]]:
+    """
+    Parses a list of pricing tiers (e.g. `PRICING_TIERS` entries like
+    `[{label: "1–19 шт", price: 250}, {label: "20–99 шт", price: 200}, {label: "100+ шт", price: 150}]`)
+    into `(resolved_base_price, list[WholesaleTier])`.
+    Extracts all tiers after the base tier where `min_qty > 1` and `price < base_price`.
+    """
+    if not isinstance(tier_list, list) or not tier_list:
+        return base_price, []
+
+    resolved_base = base_price
+    if resolved_base is None:
+        for entry in tier_list:
+            if isinstance(entry, dict):
+                p = _parse_float(entry.get("price"))
+                if p is not None:
+                    resolved_base = p
+                    break
+
+    by_qty: dict[int, float] = {}
+    for idx, entry in enumerate(tier_list):
+        if not isinstance(entry, dict):
+            continue
+        p = _parse_float(entry.get("price"))
+        if p is None or p <= 0:
+            continue
+        min_qty = _parse_min_qty_from_tier(entry)
+        if min_qty is None:
+            continue
+        # Skip the base retail tier (min_qty <= 1 or first tier when it sets base price)
+        if min_qty <= 1:
+            continue
+        if resolved_base is not None and p >= resolved_base:
+            continue
+        if min_qty not in by_qty or p < by_qty[min_qty]:
+            by_qty[min_qty] = float(p)
+
+    tiers = [WholesaleTier(min_qty=q, price=by_qty[q]) for q in sorted(by_qty.keys())]
+    return resolved_base, tiers
+
+
+def _infer_folder_group(title: str, category: str, explicit: str = "") -> str:
+    if explicit and explicit.strip():
+        return _clean_text(explicit)
+    if "nfc" in (title or "").lower():
+        return "NFC картки"
+    if category and category.strip():
+        return _clean_text(category)
+    return ""
+
+
 def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput | None:
     title = _clean_text(
         str(
@@ -159,6 +362,37 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
                 if k and v:
                     specs[k] = v
 
+    raw_tiers = obj.get("wholesale_prices") or obj.get("wholesalePrices") or obj.get("pricing_tiers") or obj.get("tiers")
+    price, wholesale_tiers = _parse_wholesale_tiers(raw_tiers, base_price=price)
+
+    dims_obj = obj.get("dimensions")
+    if isinstance(dims_obj, ProductDimensions):
+        dimensions: ProductDimensions | None = dims_obj
+    elif isinstance(dims_obj, dict):
+        dimensions = ProductDimensions(**dims_obj)
+    else:
+        dimensions = extract_dimensions_from_text(specs, desc, title)
+
+    in_stock = True
+    if "inStock" in obj:
+        in_stock = bool(obj["inStock"])
+    elif "in_stock" in obj:
+        in_stock = bool(obj["in_stock"])
+
+    availability_status = str(obj.get("availability_status") or "").strip()
+    if not availability_status:
+        availability_status = "in_stock" if in_stock else "out_of_stock"
+
+    mpn = _clean_text(str(obj.get("mpn") or "")) or sku
+    gtin = _clean_text(str(obj.get("gtin") or obj.get("ean") or obj.get("barcode") or ""))
+    packaging_type = _clean_text(str(obj.get("packaging_type") or ""))
+    folder_group = _infer_folder_group(
+        title=title,
+        category=category,
+        explicit=str(obj.get("folder_group") or obj.get("group") or ""),
+    )
+    product_type = str(obj.get("product_type") or "product").strip() or "product"
+
     return RawProductInput(
         raw_title=title,
         sku=sku,
@@ -170,6 +404,15 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
         country=country,
         raw_specs=specs,
         raw_images=images,
+        in_stock=in_stock,
+        wholesale_prices=wholesale_tiers,
+        product_type=product_type,
+        availability_status=availability_status,
+        dimensions=dimensions,
+        mpn=mpn,
+        gtin=gtin,
+        packaging_type=packaging_type,
+        folder_group=folder_group,
     )
 
 
@@ -337,12 +580,16 @@ def _extract_js_product_array(js_text: str, base_url: str) -> list[RawProductInp
         if not isinstance(entry, dict):
             continue
         obj = dict(entry)
-        # Resolve pricingType -> first tier retail price if explicit price missing
-        if not obj.get("price") and obj.get("pricingType") and pricing_tiers:
+        # Resolve pricingType -> retail price + ALL wholesale tiers from PRICING_TIERS
+        if obj.get("pricingType") and pricing_tiers:
             tier_list = pricing_tiers.get(str(obj["pricingType"]))
-            if isinstance(tier_list, list) and tier_list and isinstance(tier_list[0], dict):
-                if tier_list[0].get("price") is not None:
-                    obj["price"] = tier_list[0]["price"]
+            if isinstance(tier_list, list) and tier_list:
+                base_p = _parse_float(obj.get("price"))
+                resolved_base, resolved_tiers = _parse_wholesale_tiers(tier_list, base_price=base_p)
+                if not obj.get("price") and resolved_base is not None:
+                    obj["price"] = resolved_base
+                if resolved_tiers and not obj.get("wholesale_prices"):
+                    obj["wholesale_prices"] = [t.model_dump() for t in resolved_tiers]
         # Use folder as clean SKU if sku/article missing
         if not obj.get("sku") and not obj.get("article") and obj.get("folder"):
             obj["sku"] = str(obj["folder"]).upper()
@@ -350,6 +597,8 @@ def _extract_js_product_array(js_text: str, base_url: str) -> list[RawProductInp
         if item:
             if "inStock" in obj:
                 item.in_stock = bool(obj["inStock"])
+                if not item.in_stock:
+                    item.availability_status = "out_of_stock"
             out.append(item)
     return out
 
@@ -453,6 +702,9 @@ def _extract_onpage_cards(soup: BeautifulSoup, base_url: str) -> list[RawProduct
                 raw_description=desc,
                 raw_specs=specs,
                 raw_images=imgs,
+                dimensions=extract_dimensions_from_text(specs, desc, title),
+                mpn=sku,
+                folder_group=_infer_folder_group(title, ""),
             )
         )
     return items

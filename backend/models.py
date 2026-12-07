@@ -94,6 +94,20 @@ class FieldFillSettings(BaseModel):
     target_admin_url: str = ""
 
 
+class WholesaleTier(BaseModel):
+    """Wholesale price tier (e.g. from 20 pcs -> 200 UAH)."""
+    min_qty: int
+    price: float
+
+
+class ProductDimensions(BaseModel):
+    """Physical dimensions (cm) and weight (kg) for marketplace logistics forms."""
+    length_cm: float | None = None
+    width_cm: float | None = None
+    height_cm: float | None = None
+    weight_kg: float | None = None
+
+
 class RawProductInput(BaseModel):
     """Normalized raw product record coming out of ANY ingestion source."""
     raw_title: str
@@ -108,6 +122,14 @@ class RawProductInput(BaseModel):
     raw_specs: dict[str, str] = Field(default_factory=dict)
     raw_images: list[str] = Field(default_factory=list)
     in_stock: bool = True
+    wholesale_prices: list[WholesaleTier] = Field(default_factory=list)
+    product_type: str = "product"  # "product" | "service"
+    availability_status: str = "in_stock"  # "in_stock" | "on_order" | "out_of_stock"
+    dimensions: ProductDimensions | None = None
+    mpn: str = ""
+    gtin: str = ""
+    packaging_type: str = ""
+    folder_group: str = ""
 
 
 class GeneratedCardData(BaseModel):
@@ -117,6 +139,7 @@ class GeneratedCardData(BaseModel):
     description_uk: str = ""
     description_html_uk: str = ""
     description_ru: str = ""
+    description_html_ru: str = ""
     bullets_uk: list[str] = Field(default_factory=list)
     brand: str = ""
     country: str = ""
@@ -133,6 +156,19 @@ class GeneratedCardData(BaseModel):
     remote_images: list[str] = Field(default_factory=list)
     condition: Literal["new", "used"] = "new"
     generation_source: str = "gemini"
+    wholesale_prices: list[WholesaleTier] = Field(default_factory=list)
+    product_type: str = "product"
+    availability_status: str = "in_stock"
+    dimensions: ProductDimensions = Field(default_factory=ProductDimensions)
+    mpn: str = ""
+    gtin: str = ""
+    packaging_type: str = ""
+    folder_group: str = ""
+    meta_title: str = ""
+    meta_description: str = ""
+    meta_keywords: str = ""
+    instruction_text: str = ""
+    related_query: str = ""
 
 
 class CategoryFieldOption(BaseModel):

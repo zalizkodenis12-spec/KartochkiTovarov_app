@@ -20,8 +20,68 @@ if TYPE_CHECKING:
 
 from .config import DEFAULT_CDP_URL, DEFAULT_HOST, DEFAULT_PORT, EXPORTS_DIR
 from .db import Database
-from .models import AutofillResult, FieldFillSettings, GeneratedCardData, RawProductInput
+from .models import (
+    AutofillResult,
+    FieldFillSettings,
+    GeneratedCardData,
+    ProductDimensions,
+    RawProductInput,
+    WholesaleTier,
+)
 from .runner_hub import runner_hub
+
+
+def build_raw_product_from_db_item(item: dict[str, Any]) -> RawProductInput:
+    """Reconstructs a full RawProductInput from a hydrated SQLite product row without losing extended fields."""
+    raw_tiers = item.get("wholesale_prices") or []
+    tiers: list[WholesaleTier] = []
+    for t in raw_tiers:
+        if isinstance(t, WholesaleTier):
+            tiers.append(t)
+        elif isinstance(t, dict) and t.get("min_qty") is not None and t.get("price") is not None:
+            try:
+                tiers.append(WholesaleTier(min_qty=int(t["min_qty"]), price=float(t["price"])))
+            except (ValueError, TypeError):
+                pass
+
+    raw_dims = item.get("dimensions")
+    dims: ProductDimensions | None = None
+    if isinstance(raw_dims, ProductDimensions):
+        dims = raw_dims
+    elif isinstance(raw_dims, dict) and any(v is not None for v in raw_dims.values()):
+        try:
+            dims = ProductDimensions(**raw_dims)
+        except Exception:
+            dims = None
+
+    in_stock = item.get("in_stock")
+    in_stock_bool = True if in_stock is None else bool(in_stock)
+    avail = str(item.get("availability_status") or "").strip() or (
+        "in_stock" if in_stock_bool else "out_of_stock"
+    )
+
+    return RawProductInput(
+        raw_title=item.get("raw_title") or "",
+        sku=item.get("sku") or "",
+        donor_url=item.get("donor_url") or "",
+        raw_price=item.get("raw_price"),
+        currency=item.get("currency") or "UAH",
+        raw_category=item.get("raw_category") or "",
+        raw_description=item.get("raw_description") or "",
+        brand=item.get("brand") or "",
+        country=item.get("country") or "",
+        raw_specs=item.get("raw_specs") or {},
+        raw_images=item.get("raw_images") or [],
+        in_stock=in_stock_bool,
+        wholesale_prices=tiers,
+        product_type=str(item.get("product_type") or "product"),
+        availability_status=avail,
+        dimensions=dims,
+        mpn=str(item.get("mpn") or ""),
+        gtin=str(item.get("gtin") or ""),
+        packaging_type=str(item.get("packaging_type") or ""),
+        folder_group=str(item.get("folder_group") or ""),
+    )
 
 
 class BatchOrchestrator:
@@ -107,7 +167,7 @@ class BatchOrchestrator:
 
             if use_browser and remote_runner is not None:
                 default_mp_urls = {
-                    "zakupka": "https://my.zakupka.com/cabinet/products/create/",
+                    "zakupka": "https://zakupka.com/cabinet/tovary-foto/new/",
                     "prom": "https://my.prom.ua/cms/product/create",
                     "bigl": "https://my.prom.ua/cms/product/create",
                     "rozetka": "https://seller.rozetka.com.ua/main/goods/add",
@@ -226,19 +286,7 @@ class BatchOrchestrator:
                 raw_label = item.get("raw_title") or item.get("donor_url") or f"Товар #{seq}"
 
                 try:
-                    raw_input = RawProductInput(
-                        raw_title=item.get("raw_title") or "",
-                        sku=item.get("sku") or "",
-                        donor_url=item.get("donor_url") or "",
-                        raw_price=item.get("raw_price"),
-                        currency=item.get("currency") or "UAH",
-                        raw_category=item.get("raw_category") or "",
-                        raw_description=item.get("raw_description") or "",
-                        brand=item.get("brand") or "",
-                        country=item.get("country") or "",
-                        raw_specs=item.get("raw_specs") or {},
-                        raw_images=item.get("raw_images") or [],
-                    )
+                    raw_input = build_raw_product_from_db_item(item)
 
                     # 1. Scrape donor URL if provided and missing details
                     if raw_input.donor_url and (

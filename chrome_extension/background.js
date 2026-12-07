@@ -1,17 +1,17 @@
 /**
- * CartoApp Chrome Extension — Manifest V3 Background Service Worker.
- * Connects directly to CartoApp WebSocket (/ws/runner) and executes live
- * product card autofill right inside the user's own Chrome tabs (with their
- * existing marketplace logins & cookies — zero .bat, zero Python, zero CDP).
+ * CartoApp Chrome Extension v2.0.0 — Manifest V3 Background Service Worker.
+ * Connects directly to CartoApp WebSocket (/ws/runner) and executes live,
+ * strictly-isolated, self-healing product card autofill inside the user's Chrome.
  */
 
 const MARKETPLACE_DEFAULT_URLS = {
-  zakupka: 'https://zakupka.com/cabinet/tovary-foto/',
+  zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
   prom: 'https://my.prom.ua/cms/product/create',
   bigl: 'https://my.prom.ua/cms/product/create',
   rozetka: 'https://seller.rozetka.com.ua/main/goods/add',
   olx: 'https://www.olx.ua/d/uk/adding/',
   horoshop: 'https://admin.horoshop.ua/',
+  opencart: 'https://demo.opencart.com/admin/',
 };
 
 let ws = null;
@@ -20,10 +20,33 @@ let heartbeatTimer = null;
 let reconnectTimer = null;
 let activeConfig = null; // { serverHttpUrl, runnerToken, displayName, hwid }
 let workingTabId = null;
+let lastKnownNewFormUrl = '';
+let lastMarketplace = '';
 let lastError = '';
+let lastJobSummary = '';
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function stripHash(url) {
+  return String(url || '').split('#')[0];
+}
+
+function normalizeUrlNoHash(url) {
+  return stripHash(url).replace(/\/+$/, '').toLowerCase();
+}
+
+function sameOrigin(urlA, urlB) {
+  try {
+    return new URL(urlA).origin.toLowerCase() === new URL(urlB).origin.toLowerCase();
+  } catch (_e) {
+    return false;
+  }
+}
+
+function looksLikeCreateFormUrl(url) {
+  return /\/(new|add|create|adding|product\/create|goods\/add|tovary-foto\/new)(\/|\?|$)/i.test(stripHash(url));
 }
 
 function toWsUrl(httpUrl) {
@@ -49,7 +72,7 @@ async function loadSavedConfig() {
   if (data.runnerToken && data.serverHttpUrl) {
     const hwid = await getOrCreateHwid();
     activeConfig = {
-      serverHttpUrl: data.serverHttpUrl,
+      serverHttpUrl: String(data.serverHttpUrl).replace(/\/+$/, ''),
       runnerToken: data.runnerToken,
       displayName: data.displayName || '',
       hwid,
@@ -147,7 +170,7 @@ async function connectWebSocket(forceReconnect = false) {
     }
     if (mtype === 'launch_chrome') {
       const jobId = msg.job_id;
-      const startUrl = String(msg.start_url || 'https://zakupka.com/cabinet/tovary-foto/');
+      const startUrl = String(msg.start_url || MARKETPLACE_DEFAULT_URLS.zakupka);
       const res = await handleLaunchTab(startUrl);
       sendJson({ type: 'job_result', job_id: jobId, result: res });
       return;
@@ -163,8 +186,12 @@ async function connectWebSocket(forceReconnect = false) {
           marketplace: msg.marketplace || '',
           error: String(err && err.message ? err.message : err),
           filled_fields: [],
+          validation_errors_seen: [],
+          validation_errors_fixed: [],
         };
       }
+      const titleShort = String((msg.card && msg.card.title_uk) || 'Товар').slice(0, 22);
+      lastJobSummary = res.success ? `✓ ${titleShort}` : `✗ ${titleShort}`;
       sendJson({ type: 'job_result', job_id: jobId, result: res });
     }
   };
@@ -195,17 +222,38 @@ function sendHeartbeat() {
   sendJson({
     type: 'heartbeat',
     cdp_connected: true,
-    browser_info: 'Chrome-розширення CartoApp (Ваш Chrome)',
+    browser_info: 'Chrome-розширення CartoApp v2.0 (Ваш Chrome)',
   });
 }
 
-async function waitForTabComplete(tabId, timeoutMs = 25000) {
+async function waitForTabComplete(tabId, timeoutMs = 25000, expectReload = false) {
   const start = Date.now();
+  if (expectReload) {
+    // Give Chrome a short moment to transition tab status into 'loading'
+    let sawLoading = false;
+    const waitLoadEnd = Date.now() + 2000;
+    while (Date.now() < waitLoadEnd) {
+      try {
+        const t = await chrome.tabs.get(tabId);
+        if (t && t.status === 'loading') {
+          sawLoading = true;
+          break;
+        }
+      } catch (_e) {
+        throw new Error('Вкладку було закрито під час перезавантаження.');
+      }
+      await sleep(120);
+    }
+    if (!sawLoading) {
+      await sleep(350);
+    }
+  }
+
   while (Date.now() - start < timeoutMs) {
     try {
       const tab = await chrome.tabs.get(tabId);
       if (tab && tab.status === 'complete' && tab.url && !tab.url.startsWith('about:')) {
-        await sleep(600);
+        await sleep(700);
         return tab;
       }
     } catch (_e) {
@@ -216,8 +264,14 @@ async function waitForTabComplete(tabId, timeoutMs = 25000) {
   return await chrome.tabs.get(tabId);
 }
 
-async function ensureSellerTab(targetUrl) {
+/**
+ * Ensures the seller tab is open and optionally forces a 100% fresh clean load
+ * of `targetUrl` so two cards NEVER mix on the same open form.
+ */
+async function ensureSellerTab(targetUrl, options = {}) {
+  const forceFresh = Boolean(options.forceFresh);
   let tab = null;
+
   if (workingTabId !== null) {
     try {
       tab = await chrome.tabs.get(workingTabId);
@@ -229,23 +283,45 @@ async function ensureSellerTab(targetUrl) {
 
   if (tab) {
     await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    const currentBase = normalizeUrlNoHash(tab.url || '');
+    const targetBase = normalizeUrlNoHash(targetUrl || '');
+
+    if (forceFresh) {
+      if (currentBase === targetBase) {
+        // Same base URL (e.g. previous card stayed on /new/ or /new/#saved):
+        // Strip any hash via update, then force hard reload so DOM & file inputs reset completely!
+        if (tab.url && tab.url.includes('#')) {
+          await chrome.tabs.update(tab.id, { url: stripHash(targetUrl), active: true });
+          await sleep(150);
+        } else {
+          await chrome.tabs.update(tab.id, { active: true });
+        }
+        await chrome.tabs.reload(tab.id, { bypassCache: true });
+        return await waitForTabComplete(tab.id, 25000, true);
+      } else {
+        await chrome.tabs.update(tab.id, { url: targetUrl, active: true });
+        return await waitForTabComplete(tab.id, 25000, true);
+      }
+    }
+
+    // Non-forced (used by launch_chrome button)
     const updateOpts = { active: true };
-    if (targetUrl && (!tab.url || !tab.url.toLowerCase().includes(targetUrl.toLowerCase().replace(/\/+$/, '')))) {
+    if (targetUrl && (!tab.url || !currentBase.includes(targetBase))) {
       updateOpts.url = targetUrl;
     }
     tab = await chrome.tabs.update(tab.id, updateOpts);
-  } else {
-    tab = await chrome.tabs.create({ url: targetUrl, active: true });
-    workingTabId = tab.id;
-    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    return await waitForTabComplete(tab.id, 25000, Boolean(updateOpts.url));
   }
 
-  return await waitForTabComplete(tab.id);
+  tab = await chrome.tabs.create({ url: targetUrl, active: true });
+  workingTabId = tab.id;
+  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  return await waitForTabComplete(tab.id, 25000, false);
 }
 
 async function handleLaunchTab(startUrl) {
   try {
-    const tab = await ensureSellerTab(startUrl);
+    const tab = await ensureSellerTab(startUrl, { forceFresh: false });
     return {
       ok: true,
       message: `Вкладку маркетплейсу відкрито прямо у вашому Chrome (${tab.url || startUrl})!`,
@@ -270,7 +346,7 @@ function arrayBufferToBase64(buffer) {
 }
 
 async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
-  const limit = Math.max(1, Math.min(8, Number(maxPhotos) || 4));
+  const limit = Math.max(1, Math.min(10, Number(maxPhotos) || 4));
   const candidates = [];
   if (Array.isArray(imageUrls)) {
     for (const u of imageUrls) if (u) candidates.push({ url: u, withToken: true });
@@ -293,11 +369,12 @@ async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
       const resp = await fetch(item.url, { headers });
       if (!resp.ok) continue;
       const blob = await resp.blob();
-      if (!blob || blob.size < 500 || blob.size > 12 * 1024 * 1024) continue;
+      if (!blob || blob.size < 400 || blob.size > 12 * 1024 * 1024) continue;
       const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
       const buf = await blob.arrayBuffer();
+      const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
       out.push({
-        name: `photo_${out.length + 1}.${mime.includes('png') ? 'png' : 'jpg'}`,
+        name: `photo_${out.length + 1}.${ext}`,
         mime,
         b64: arrayBufferToBase64(buf),
       });
@@ -306,6 +383,38 @@ async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
     }
   }
   return out;
+}
+
+async function postRunnerApi(path, body, timeoutMs = 18000) {
+  if (!activeConfig) {
+    await loadSavedConfig();
+  }
+  if (!activeConfig || !activeConfig.serverHttpUrl || !activeConfig.runnerToken) {
+    return { ok: false, error: 'Не налаштовано підключення до сервера CartoApp.' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const url = `${activeConfig.serverHttpUrl.replace(/\/+$/, '')}${path}`;
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Runner-Token': activeConfig.runnerToken,
+      },
+      body: JSON.stringify(body || {}),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      return { ok: false, error: `HTTP ${resp.status}` };
+    }
+    const data = await resp.json();
+    return Object.assign({ ok: true }, data);
+  } catch (err) {
+    clearTimeout(timer);
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
 }
 
 async function runEngineInTab(tabId, payload) {
@@ -331,12 +440,24 @@ async function handleAutofillJob(job) {
   const card = job.card || {};
   const settings = job.settings || {};
   const marketplace = String(job.marketplace || 'universal').toLowerCase();
-  const targetUrl =
-    String(settings.target_admin_url || '').trim() ||
-    MARKETPLACE_DEFAULT_URLS[marketplace] ||
-    'https://zakupka.com/cabinet/tovary-foto/';
 
-  let tab = await ensureSellerTab(targetUrl);
+  const configuredTarget = String(settings.target_admin_url || '').trim();
+  const defaultMpUrl = MARKETPLACE_DEFAULT_URLS[marketplace] || MARKETPLACE_DEFAULT_URLS.zakupka;
+
+  // Strict per-card fresh form URL selection:
+  // If we previously discovered the exact /new/ form URL for this marketplace & origin,
+  // navigate directly to it when targetUrl is a list page or unset.
+  let targetUrl = configuredTarget || defaultMpUrl;
+  if (
+    lastMarketplace === marketplace &&
+    lastKnownNewFormUrl &&
+    (!configuredTarget || (!looksLikeCreateFormUrl(configuredTarget) && sameOrigin(configuredTarget, lastKnownNewFormUrl)))
+  ) {
+    targetUrl = lastKnownNewFormUrl;
+  }
+
+  // ALWAYS force a fresh clean load of the create-product page for EVERY new card!
+  let tab = await ensureSellerTab(targetUrl, { forceFresh: true });
 
   // Step 1: Check login state (wait up to 90s if seller needs to sign in once)
   for (let waitAttempt = 0; waitAttempt < 45; waitAttempt++) {
@@ -352,22 +473,35 @@ async function handleAutofillJob(job) {
     }
 
     if (prep && prep.form_ready) {
+      if (tab.url && (looksLikeCreateFormUrl(tab.url) || !lastKnownNewFormUrl)) {
+        lastKnownNewFormUrl = stripHash(tab.url);
+        lastMarketplace = marketplace;
+      }
       break;
     }
 
-    // Step 2: If landed on product list (e.g. /cabinet/tovary-foto/), navigate to "Add product" form!
+    // Step 2: If landed on product list (e.g. /cabinet/tovary-foto/), navigate to "Add product" form
     if (prep && prep.add_button_href) {
       await chrome.tabs.update(tab.id, { url: prep.add_button_href, active: true });
-      tab = await waitForTabComplete(tab.id);
+      tab = await waitForTabComplete(tab.id, 25000, true);
+      if (tab.url) {
+        lastKnownNewFormUrl = stripHash(tab.url);
+        lastMarketplace = marketplace;
+      }
       break;
     }
     if (prep && prep.clicked_add_button) {
-      // Wait for SPA modal OR page navigation up to 8s
       for (let mWait = 0; mWait < 12; mWait++) {
         await sleep(700);
-        tab = await waitForTabComplete(tab.id, 10000);
+        tab = await waitForTabComplete(tab.id, 10000, false);
         const check = await runEngineInTab(tab.id, { phase: 'inspect', card, settings, marketplace });
-        if (check && check.form_ready) break;
+        if (check && check.form_ready) {
+          if (tab.url && looksLikeCreateFormUrl(tab.url)) {
+            lastKnownNewFormUrl = stripHash(tab.url);
+            lastMarketplace = marketplace;
+          }
+          break;
+        }
       }
       break;
     }
@@ -384,9 +518,10 @@ async function handleAutofillJob(job) {
     );
   }
 
-  // Step 4: Execute live visual autofill inside the user's visible tab!
+  // Step 4: Execute full-form & self-healing visual autofill inside the clean tab!
   const fillRes = await runEngineInTab(tab.id, {
     phase: 'fill',
+    job_id: job.job_id || '',
     card,
     settings,
     marketplace,
@@ -398,7 +533,7 @@ async function handleAutofillJob(job) {
   return fillRes;
 }
 
-// Message listener (from site_bridge.js & popup.js)
+// Message listener (from site_bridge.js, popup.js, AND injected autofill_engine.js)
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
@@ -408,7 +543,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       const changed =
         !activeConfig ||
         activeConfig.runnerToken !== msg.runnerToken ||
-        activeConfig.serverHttpUrl !== msg.serverHttpUrl;
+        activeConfig.serverHttpUrl !== String(msg.serverHttpUrl || 'https://cartoapp.onrender.com').replace(/\/+$/, '');
       activeConfig = {
         serverHttpUrl: String(msg.serverHttpUrl || 'https://cartoapp.onrender.com').replace(/\/+$/, ''),
         runnerToken: String(msg.runnerToken),
@@ -427,8 +562,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         serverHttpUrl: activeConfig.serverHttpUrl,
         displayName: activeConfig.displayName,
-        browserInfo: 'Chrome-розширення CartoApp (Ваш Chrome)',
+        browserInfo: 'Chrome-розширення CartoApp v2.0 (Ваш Chrome)',
         lastError,
+        lastJobSummary,
       });
     })();
     return true;
@@ -444,8 +580,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         serverHttpUrl: (activeConfig && activeConfig.serverHttpUrl) || '',
         displayName: (activeConfig && activeConfig.displayName) || '',
-        browserInfo: 'Chrome-розширення CartoApp (Ваш Chrome)',
+        browserInfo: 'Chrome-розширення CartoApp v2.0 (Ваш Chrome)',
         lastError,
+        lastJobSummary,
       });
     })();
     return true;
@@ -456,6 +593,40 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       await loadSavedConfig();
       await connectWebSocket(true);
       sendResponse({ ok: true, connected: wsConnected });
+    })();
+    return true;
+  }
+
+  // AI Proxy: Smart Category / Rubric picker for autofill_engine.js
+  if (msg.type === 'PICK_CATEGORY') {
+    (async () => {
+      const resp = await postRunnerApi(
+        '/api/runner/pick-category',
+        {
+          card: msg.card || {},
+          options: Array.isArray(msg.options) ? msg.options : [],
+          marketplace: String(msg.marketplace || 'universal'),
+        },
+        15000
+      );
+      sendResponse(resp);
+    })();
+    return true;
+  }
+
+  // AI Proxy: Smart Dynamic Characteristics filler for autofill_engine.js
+  if (msg.type === 'FILL_CHARACTERISTICS') {
+    (async () => {
+      const resp = await postRunnerApi(
+        '/api/runner/fill-characteristics',
+        {
+          card: msg.card || {},
+          fields: Array.isArray(msg.fields) ? msg.fields : [],
+          marketplace: String(msg.marketplace || 'universal'),
+        },
+        22000
+      );
+      sendResponse(resp);
     })();
     return true;
   }

@@ -33,7 +33,7 @@ from .config import (
 )
 from .db import Database
 from .models import FieldFillSettings, GeneratedCardData, RawProductInput
-from .orchestrator import BatchOrchestrator
+from .orchestrator import BatchOrchestrator, build_raw_product_from_db_item
 from .runner_hub import build_windows_runner_zip, runner_hub
 from .security import (
     create_session_token,
@@ -104,6 +104,16 @@ class AddApiKeyRequest(BaseModel):
 class ChangeMasterCodeRequest(BaseModel):
     current_code: str
     new_code: str
+
+class RunnerPickCategoryRequest(BaseModel):
+    card: dict[str, Any] = Field(default_factory=dict)
+    options: list[str] = Field(default_factory=list)
+    marketplace: str = "zakupka"
+
+class RunnerFillCharacteristicsRequest(BaseModel):
+    card: dict[str, Any] = Field(default_factory=dict)
+    fields: list[dict[str, Any]] = Field(default_factory=list)
+    marketplace: str = "zakupka"
 
 
 def _get_real_client_ip(request: Request) -> str:
@@ -501,19 +511,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         settings = FieldFillSettings(**(batch.get("settings") or {}))
         engine = GeminiCardEngine(db)
 
-        raw_input = RawProductInput(
-            raw_title=item.get("raw_title") or "",
-            sku=item.get("sku") or "",
-            donor_url=item.get("donor_url") or "",
-            raw_price=item.get("raw_price"),
-            currency=item.get("currency") or "UAH",
-            raw_category=item.get("raw_category") or "",
-            raw_description=item.get("raw_description") or "",
-            brand=item.get("brand") or "",
-            country=item.get("country") or "",
-            raw_specs=item.get("raw_specs") or {},
-            raw_images=item.get("raw_images") or [],
-        )
+        raw_input = build_raw_product_from_db_item(item)
         try:
             if raw_input.donor_url and (not raw_input.raw_specs or raw_input.raw_title.startswith("http")):
                 try:
@@ -695,6 +693,44 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             raise HTTPException(status_code=401, detail=err)
         safe_file = _resolve_safe_media_path(path)
         return FileResponse(str(safe_file), media_type="image/jpeg")
+
+    @app.post("/api/runner/pick-category")
+    async def api_runner_pick_category(
+        body: RunnerPickCategoryRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        from .ai.gemini_engine import GeminiCardEngine
+
+        engine = GeminiCardEngine(db)
+        res = await engine.pick_best_rubric(
+            card=body.card,
+            options=body.options,
+            marketplace=body.marketplace,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/runner/fill-characteristics")
+    async def api_runner_fill_characteristics(
+        body: RunnerFillCharacteristicsRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        from .ai.gemini_engine import GeminiCardEngine
+
+        engine = GeminiCardEngine(db)
+        values = await engine.resolve_form_characteristics(
+            card=body.card,
+            fields=body.fields,
+            marketplace=body.marketplace,
+        )
+        return {"ok": True, "values": values}
 
     # ------------------------------------------------------------------
     # Browser CDP, Sandbox Polygon & Windows Connector Download

@@ -131,6 +131,7 @@ class Database:
                     country TEXT NOT NULL DEFAULT '',
                     raw_specs_json TEXT NOT NULL DEFAULT '{}',
                     raw_images_json TEXT NOT NULL DEFAULT '[]',
+                    raw_extra_json TEXT NOT NULL DEFAULT '{}',
                     generated_json TEXT NOT NULL DEFAULT '{}',
                     autofill_result_json TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL DEFAULT 'queued',
@@ -169,6 +170,11 @@ class Database:
             if "bound_runner_hwid" not in cols:
                 conn.execute(
                     "ALTER TABLE licenses ADD COLUMN bound_runner_hwid TEXT NOT NULL DEFAULT ''"
+                )
+            prod_cols = {r["name"] for r in conn.execute("PRAGMA table_info(products)").fetchall()}
+            if "raw_extra_json" not in prod_cols:
+                conn.execute(
+                    "ALTER TABLE products ADD COLUMN raw_extra_json TEXT NOT NULL DEFAULT '{}'"
                 )
 
     def _ensure_default_owner(self) -> None:
@@ -508,13 +514,24 @@ class Database:
             )
             batch_id = int(cur.lastrowid)
             if items:
+                _EXTRA_RAW_KEYS = (
+                    "wholesale_prices",
+                    "product_type",
+                    "availability_status",
+                    "dimensions",
+                    "mpn",
+                    "gtin",
+                    "packaging_type",
+                    "folder_group",
+                    "in_stock",
+                )
                 conn.executemany(
                     """
                     INSERT INTO products (
                         batch_id, seq_num, raw_title, sku, donor_url, raw_price,
                         currency, raw_category, raw_description, brand, country,
-                        raw_specs_json, raw_images_json, status, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
+                        raw_specs_json, raw_images_json, raw_extra_json, status, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)
                     """,
                     [
                         (
@@ -531,6 +548,10 @@ class Database:
                             str(it.get("country", "")),
                             json.dumps(it.get("raw_specs") or {}, ensure_ascii=False),
                             json.dumps(it.get("raw_images") or [], ensure_ascii=False),
+                            json.dumps(
+                                {k: it[k] for k in _EXTRA_RAW_KEYS if k in it and it[k] is not None},
+                                ensure_ascii=False,
+                            ),
                             now,
                         )
                         for idx, it in enumerate(items)
@@ -728,6 +749,18 @@ class Database:
     def _hydrate_product(self, d: dict[str, Any]) -> dict[str, Any]:
         d["raw_specs"] = json.loads(d.pop("raw_specs_json", "{}") or "{}")
         d["raw_images"] = json.loads(d.pop("raw_images_json", "[]") or "[]")
+        raw_extra = json.loads(d.pop("raw_extra_json", "{}") or "{}")
+        if isinstance(raw_extra, dict):
+            d["wholesale_prices"] = raw_extra.get("wholesale_prices") or []
+            d["product_type"] = raw_extra.get("product_type") or "product"
+            d["availability_status"] = raw_extra.get("availability_status") or "in_stock"
+            d["dimensions"] = raw_extra.get("dimensions")
+            d["mpn"] = raw_extra.get("mpn") or ""
+            d["gtin"] = raw_extra.get("gtin") or ""
+            d["packaging_type"] = raw_extra.get("packaging_type") or ""
+            d["folder_group"] = raw_extra.get("folder_group") or ""
+            if "in_stock" in raw_extra:
+                d["in_stock"] = bool(raw_extra["in_stock"])
         d["generated"] = json.loads(d.pop("generated_json", "{}") or "{}")
         d["autofill_result"] = json.loads(d.pop("autofill_result_json", "{}") or "{}")
         return d
