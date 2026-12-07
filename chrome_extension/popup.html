@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8" />
+  <title>CartoApp Chrome Bridge</title>
+  <style>
+    body {
+      margin: 0;
+      width: 300px;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .head img { width: 32px; height: 32px; border-radius: 8px; }
+    .head h1 { margin: 0; font-size: 16px; font-weight: 800; color: #0080ff; }
+    .card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 12px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+    .row { display: flex; justify-content: space-between; margin-bottom: 6px; }
+    .row:last-child { margin-bottom: 0; }
+    .pill {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .pill--ok { background: #dcfce7; color: #166534; }
+    .pill--wait { background: #fef3c7; color: #92400e; }
+    .btn {
+      width: 100%;
+      padding: 10px 14px;
+      border: none;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+    .btn--primary { background: #0080ff; color: #fff; }
+    .btn--ghost { background: #e2e8f0; color: #0f172a; margin-bottom: 0; }
+    .hint { font-size: 11px; color: #64748b; margin-top: 8px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <img src="icon48.png" alt="CartoApp" />
+    <h1>CartoApp</h1>
+  </div>
+  <div class="card">
+    <div class="row">
+      <span>Статус моста</span>
+      <span id="statusPill" class="pill pill--wait">Перевірка...</span>
+    </div>
+    <div class="row">
+      <span>Сервер</span>
+      <span id="serverText" style="color:#475569;font-size:12px;">—</span>
+    </div>
+  </div>
+  <button id="openSiteBtn" class="btn btn--primary">ВІДКРИТИ CARTOAPP</button>
+  <button id="reconnectBtn" class="btn btn--ghost">ПЕРЕПІДКЛЮЧИТИ</button>
+  <div id="hintText" class="hint">Відкрийте cartoapp.onrender.com і увійдіть — підключення відбудеться автоматично.</div>
+  <script src="popup.js"></script>
+</body>
+</html>

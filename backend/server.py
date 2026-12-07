@@ -735,7 +735,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         if os.getenv("VERCEL") or os.getenv("RENDER"):
             return {
                 "ok": False,
-                "message": "Фоновий агент на вашому ПК ще не підключений. Запустіть 1 раз «Встановити_Автозапуск_Агента.bat» на Windows — і сайт відкриватиме ваш Chrome автоматично.",
+                "message": "Chrome-розширення CartoApp ще не підключено. Встановіть його у Chrome (Блок 03 нижче) і оновіть сторінку — сайт керуватиме вашим Chrome напряму без .bat.",
                 "cdp_url": DEFAULT_CDP_URL,
             }
         from .automation.cdp_manager import launch_seller_chrome
@@ -836,6 +836,29 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         lid = None if user["role"] == "owner" else int(user["id"])
         return {"ok": True, "runners": runner_hub.list_connected(license_id=lid)}
+
+    @app.get("/api/runner/download-extension")
+    async def api_download_chrome_extension(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> Response:
+        import zipfile
+        from .config import BASE_DIR
+
+        ext_dir = BASE_DIR / "chrome_extension"
+        if not ext_dir.is_dir():
+            raise HTTPException(status_code=404, detail="Папка Chrome-розширення не знайдена на сервері.")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fpath in sorted(ext_dir.rglob("*")):
+                if fpath.is_file():
+                    zf.write(fpath, f"CartoApp_Chrome_Extension/{fpath.relative_to(ext_dir).as_posix()}")
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": 'attachment; filename="CartoApp_Chrome_Extension.zip"'
+            },
+        )
 
     @app.get("/api/runner/download-zip")
     async def api_download_runner_zip(

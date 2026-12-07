@@ -273,8 +273,39 @@
     renderUserRoleUI();
     renderHeaderChromeStatus();
     renderRunnerTokenUI();
+    syncChromeExtensionRunner();
     startPolling();
   }
+
+  let _extSyncDone = false;
+  function syncChromeExtensionRunner() {
+    const tok = state.user && state.user.runner_token;
+    if (!tok) return;
+    try {
+      window.postMessage(
+        {
+          source: 'CARTOAPP_WEB',
+          type: 'SYNC_RUNNER',
+          serverHttpUrl: window.location.origin,
+          runnerToken: tok,
+          displayName: (state.user && state.user.display_name) || '',
+        },
+        '*'
+      );
+    } catch (_e) {}
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || !ev.data || ev.data.source !== 'CARTOAPP_EXT') return;
+    if (ev.data.type === 'EXT_STATUS') {
+      if (!ev.data.connected && state.user && state.user.runner_token) {
+        syncChromeExtensionRunner();
+      } else if (ev.data.connected && !_extSyncDone) {
+        _extSyncDone = true;
+        refreshBrowserAndRunners();
+      }
+    }
+  });
 
   function renderUserRoleUI() {
     const u = state.user || {};
@@ -2073,6 +2104,19 @@
           btn.textContent = origTxt;
         }
       });
+    });
+
+    $('#downloadChromeExtBtn')?.addEventListener('click', async () => {
+      const btn = $('#downloadChromeExtBtn');
+      if (btn) btn.disabled = true;
+      try {
+        await api.downloadChromeExtensionZip();
+        showToast('Chrome-розширення CartoApp завантажено! Розпакуйте та додайте у chrome://extensions', 'ok');
+      } catch (err) {
+        showToast(err.message || 'Не вдалося завантажити розширення', 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     });
 
     $('#downloadRunnerZipBtn')?.addEventListener('click', async () => {

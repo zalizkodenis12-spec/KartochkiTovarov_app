@@ -159,7 +159,7 @@ class BatchOrchestrator:
                 except ImportError:
                     self.db.add_batch_log(
                         batch_id,
-                        "Playwright недоступний на цьому сервері (Vercel). Для браузерного режиму підключіть Windows-конектор або запустіть сервер локально.",
+                        "Chrome-розширення CartoApp ще не підключено! Встановіть розширення (вкладка «Браузер & Клієнт» → Блок 03), оновіть сторінку і натисніть СТАРТ.",
                         "error",
                     )
                     self.db.update_batch_status(batch_id, "paused")

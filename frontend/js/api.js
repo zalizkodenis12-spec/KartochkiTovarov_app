@@ -327,6 +327,9 @@
     downloadRunnerZip() {
       return downloadWithAuth('/api/runner/download-zip', 'DWS_Cards_Runner_Win.zip');
     },
+    downloadChromeExtensionZip() {
+      return downloadWithAuth('/api/runner/download-extension', 'CartoApp_Chrome_Extension.zip');
+    },
 
     // Finance
     getFinanceSummary() {
