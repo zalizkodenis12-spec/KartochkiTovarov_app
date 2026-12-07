@@ -12,6 +12,7 @@ import os
 import platform
 import random
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -21,6 +22,21 @@ from typing import Any
 import httpx
 import websockets
 from playwright.async_api import async_playwright
+
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+except Exception:
+    pass
+
+MARKETPLACE_DEFAULT_URLS: dict[str, str] = {
+    "zakupka": "https://my.zakupka.com/cabinet/products/create/",
+    "prom": "https://my.prom.ua/cms/product/create",
+    "bigl": "https://my.prom.ua/cms/product/create",
+    "rozetka": "https://seller.rozetka.com.ua/main/goods/add",
+    "olx": "https://www.olx.ua/d/uk/adding/",
+    "horoshop": "https://admin.horoshop.ua/",
+}
 
 
 def find_local_chrome() -> str | None:
@@ -221,17 +237,71 @@ async def execute_cdp_autofill_job(
     max_d = float(settings.get("human_delay_max_sec", 2.5))
     filled: list[str] = []
 
+    target_url = (
+        str(settings.get("target_admin_url") or "").strip()
+        or MARKETPLACE_DEFAULT_URLS.get(marketplace, "")
+    )
+
+    # Auto-launch visible Seller Chrome if not already running on CDP port
+    ok_cdp, _ = await check_local_cdp(cdp_url)
+    if not ok_cdp:
+        print(f"[CHROME] Робочий Chrome ще не відкрито — запускаю автоматично ({target_url or 'https://my.zakupka.com'})...")
+        launch_res = launch_local_chrome_cdp(start_url=target_url or "https://my.zakupka.com")
+        if not launch_res.get("ok"):
+            return {
+                "success": False,
+                "marketplace": marketplace,
+                "error": launch_res.get("message", "Не вдалося запустити Chrome."),
+                "filled_fields": [],
+            }
+        for _ in range(24):
+            await asyncio.sleep(0.5)
+            ok_cdp, _ = await check_local_cdp(cdp_url)
+            if ok_cdp:
+                break
+        if not ok_cdp:
+            return {
+                "success": False,
+                "marketplace": marketplace,
+                "error": "Chrome відкрився, але порт CDP 9222 не відповів за 12 сек.",
+                "filled_fields": [],
+            }
+
     with tempfile.TemporaryDirectory(prefix="dws_card_imgs_") as tmp_str:
         local_imgs = await download_temp_images(image_urls, runner_token, Path(tmp_str))
         async with async_playwright() as p:
             browser = await p.chromium.connect_over_cdp(cdp_url)
             context = browser.contexts[0] if browser.contexts else await browser.new_context()
             page = context.pages[0] if context.pages else await context.new_page()
+            try:
+                await page.bring_to_front()
+            except Exception:
+                pass
 
-            target_url = str(settings.get("target_admin_url") or "").strip()
             if target_url:
-                await page.goto(target_url, wait_until="domcontentloaded")
-                await asyncio.sleep(random.uniform(min_d, max_d))
+                cur_url = (page.url or "").lower()
+                if target_url.lower() not in cur_url:
+                    await page.goto(target_url, wait_until="domcontentloaded")
+                    await asyncio.sleep(random.uniform(min_d, max_d))
+
+            # If redirected to a login screen, wait up to 90s for the seller to sign in once
+            try:
+                has_pw = await page.locator('input[type="password"]').count() > 0
+                is_auth_url = any(tok in (page.url or "").lower() for tok in ("/login", "/signin", "/auth", "passport"))
+                if has_pw or is_auth_url:
+                    print("[ВХІД] Потрібен вхід у кабінет маркетплейсу — увійдіть у відкритому Chrome, бот чекає до 90 сек...")
+                    for _ in range(45):
+                        await asyncio.sleep(2.0)
+                        has_pw = await page.locator('input[type="password"]').count() > 0
+                        is_auth_url = any(tok in (page.url or "").lower() for tok in ("/login", "/signin", "/auth", "passport"))
+                        if not has_pw and not is_auth_url:
+                            print("[ВХІД] Авторизацію виявлено! Переходжу до форми товару...")
+                            if target_url and target_url.lower() not in (page.url or "").lower():
+                                await page.goto(target_url, wait_until="domcontentloaded")
+                                await asyncio.sleep(random.uniform(min_d, max_d))
+                            break
+            except Exception:
+                pass
 
             # Category select first (triggers dynamic category characteristics on Rozetka/Zakupka/Prom)
             if settings.get("fill_category", True) and (card.get("category_hint") or card.get("category_id")):

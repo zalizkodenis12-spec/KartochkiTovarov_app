@@ -19,7 +19,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -1018,6 +1018,13 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     # ------------------------------------------------------------------
     # Static Frontend SPA Mounting
     # ------------------------------------------------------------------
+    if os.getenv("VERCEL"):
+        primary_url = os.getenv("CARTOAPP_PRIMARY_URL", "https://cartoapp.onrender.com").rstrip("/")
+
+        @app.get("/", include_in_schema=False)
+        async def vercel_redirect_to_render() -> RedirectResponse:
+            return RedirectResponse(url=primary_url, status_code=302)
+
     if FRONTEND_DIR.exists():
         app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
     else:
