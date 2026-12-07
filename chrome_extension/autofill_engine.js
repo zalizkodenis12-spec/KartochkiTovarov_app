@@ -1,6 +1,7 @@
 /**
- * CartoApp Visual Live Autofill Engine — injected directly into the user's active
- * Chrome marketplace tab (Zakupka.com, Prom.ua, Rozetka, Bigl.ua, OLX, Хорошоп, OpenCart).
+ * CartoApp Visual Live Autofill Engine v1.1 — injected directly into the user's
+ * active Chrome marketplace tab (Zakupka.com, Prom.ua, Rozetka, Bigl.ua, OLX, Хорошоп).
+ * Supports standard forms, React/Vue SPA modals, and same-origin iframes.
  */
 (function () {
   'use strict';
@@ -9,10 +10,40 @@
     return new Promise((r) => setTimeout(r, ms));
   }
 
+  function getAllDocs() {
+    const docs = [document];
+    try {
+      const iframes = Array.from(document.querySelectorAll('iframe'));
+      for (const ifr of iframes) {
+        try {
+          const d = ifr.contentDocument || (ifr.contentWindow && ifr.contentWindow.document);
+          if (d && d.body && !docs.includes(d)) {
+            docs.push(d);
+          }
+        } catch (_e) {
+          // Cross-origin iframe
+        }
+      }
+    } catch (_e) {}
+    return docs;
+  }
+
+  function queryAllDeep(selector) {
+    const out = [];
+    for (const doc of getAllDocs()) {
+      try {
+        const list = doc.querySelectorAll(selector);
+        for (const el of list) out.push(el);
+      } catch (_e) {}
+    }
+    return out;
+  }
+
   function isVisible(el) {
-    if (!el || !(el instanceof HTMLElement)) return false;
-    const style = window.getComputedStyle(el);
-    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
+    if (!el || !el.ownerDocument) return false;
+    const win = el.ownerDocument.defaultView || window;
+    const style = win.getComputedStyle(el);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
       return false;
     }
     const rect = el.getBoundingClientRect();
@@ -30,7 +61,7 @@
         bottom: '20px',
         zIndex: '2147483647',
         minWidth: '300px',
-        maxWidth: '400px',
+        maxWidth: '420px',
         background: '#0f172a',
         color: '#ffffff',
         borderRadius: '16px',
@@ -73,51 +104,71 @@
 
   function setNativeValue(el, value) {
     const valStr = String(value ?? '');
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     const proto =
       el.tagName === 'TEXTAREA'
-        ? window.HTMLTextAreaElement.prototype
+        ? win.HTMLTextAreaElement.prototype
         : el.tagName === 'SELECT'
-        ? window.HTMLSelectElement.prototype
-        : window.HTMLInputElement.prototype;
+        ? win.HTMLSelectElement.prototype
+        : win.HTMLInputElement.prototype;
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
     if (desc && typeof desc.set === 'function') {
       desc.set.call(el, valStr);
     } else {
       el.value = valStr;
     }
-    el.dispatchEvent(new Event('focus', { bubbles: true }));
-    el.dispatchEvent(new Event('input', { bubbles: true }));
-    el.dispatchEvent(new Event('change', { bubbles: true }));
-    el.dispatchEvent(new Event('blur', { bubbles: true }));
+    el.dispatchEvent(new win.Event('focus', { bubbles: true }));
+    el.dispatchEvent(new win.Event('input', { bubbles: true }));
+    el.dispatchEvent(new win.Event('change', { bubbles: true }));
+    el.dispatchEvent(new win.Event('blur', { bubbles: true }));
   }
 
   function getFieldContext(el) {
+    const doc = el.ownerDocument || document;
     const parts = [
       el.getAttribute('name') || '',
       el.getAttribute('id') || '',
       el.getAttribute('placeholder') || '',
       el.getAttribute('aria-label') || '',
       el.getAttribute('data-testid') || '',
+      el.getAttribute('data-name') || '',
+      el.getAttribute('title') || '',
     ];
     if (el.id) {
-      const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
-      if (lbl) parts.push(lbl.innerText || '');
+      try {
+        const lbl = doc.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+        if (lbl) parts.push(lbl.innerText || '');
+      } catch (_e) {}
     }
     const parentLabel = el.closest('label');
     if (parentLabel) parts.push(parentLabel.innerText || '');
-    const row = el.closest('tr, .form-group, .field, .row, .b-input, [class*="field"], [class*="row"]');
+
+    // Check immediate previous sibling label/span/div (very common in Zakupka / React forms)
+    const prev = el.previousElementSibling;
+    if (prev && (prev.innerText || '').length <= 80) {
+      parts.push(prev.innerText || '');
+    }
+    if (el.parentElement && el.parentElement.previousElementSibling) {
+      const pprev = el.parentElement.previousElementSibling;
+      if ((pprev.innerText || '').length <= 80) parts.push(pprev.innerText || '');
+    }
+
+    const row = el.closest('tr, .form-group, .field, .row, .b-input, [class*="field"], [class*="row"], [class*="item"], [class*="input"]');
     if (row) {
-      const lblEl = row.querySelector('label, th, .label, [class*="label"], [class*="title"]');
+      const lblEl = row.querySelector('label, th, .label, [class*="label"], [class*="title"], [class*="caption"]');
       if (lblEl && lblEl !== el) parts.push((lblEl.innerText || '').slice(0, 100));
     }
-    return parts.join(' ').toLowerCase();
+    return parts.join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function getVisibleTextInputs() {
+    return queryAllDeep(
+      'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]):not([type="search"])'
+    ).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
   }
 
   function findBestInput(matchFn, excludeFn) {
-    const inputs = Array.from(
-      document.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]):not([type="search"])')
-    ).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
-
+    const inputs = getVisibleTextInputs();
     for (const el of inputs) {
       const ctx = getFieldContext(el);
       if (excludeFn && excludeFn(ctx, el)) continue;
@@ -165,9 +216,38 @@
     return new File([arr], photoObj.name || 'photo.jpg', { type: photoObj.mime || 'image/jpeg' });
   }
 
-  async function inspectPage(card) {
+  function hasProductFormOpen() {
+    const titleEl = findBestInput(
+      (ctx) => /(name_uk|title_uk|product.?name|товар|назв|наимен|заголов|\bname\b|\btitle\b)/.test(ctx),
+      (ctx) => /(search|пошук|поиск|розділ|раздел|brand|бренд|виробник|email|phone|тел|sku|артикул|login|парол)/.test(ctx)
+    );
+    const priceEl = findBestInput(
+      (ctx) => /(price|цін|цен|вартіст|стоимост)/.test(ctx),
+      (ctx) => /(search|пошук|поиск|old|стар|discount|зниж|скид)/.test(ctx)
+    );
+    const textareas = queryAllDeep('textarea').filter((el) => isVisible(el) && !el.disabled);
+    const fileInputs = queryAllDeep('input[type="file"]').filter((el) => !el.disabled);
+    return Boolean(titleEl || (priceEl && (textareas.length > 0 || fileInputs.length > 0)));
+  }
+
+  function buildDomDiagnostic() {
+    const inputs = getVisibleTextInputs()
+      .slice(0, 10)
+      .map((el) => `[${el.tagName} name="${el.name || ''}" ph="${(el.placeholder || '').slice(0, 30)}" ctx="${getFieldContext(el).slice(0, 45)}"]`);
+    const iframes = Array.from(document.querySelectorAll('iframe'))
+      .filter(isVisible)
+      .slice(0, 4)
+      .map((f) => `[IFRAME src="${(f.src || '').slice(0, 60)}" id="${f.id || ''}"]`);
+    const btns = queryAllDeep('a, button, [role="button"]')
+      .filter((el) => isVisible(el) && /додат|добав|створ|созда|товар/i.test(el.innerText || ''))
+      .slice(0, 6)
+      .map((el) => `[${el.tagName} "${(el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 32)}" href="${el.href || ''}"]`);
+    return `URL=${window.location.href} | INPUTS=${inputs.join('; ') || 'none'} | IFRAMES=${iframes.join('; ') || 'none'} | ADD_BTNS=${btns.join('; ') || 'none'}`;
+  }
+
+  async function inspectPage() {
     const urlL = (window.location.href || '').toLowerCase();
-    const hasPassword = Array.from(document.querySelectorAll('input[type="password"]')).some(isVisible);
+    const hasPassword = queryAllDeep('input[type="password"]').some(isVisible);
     const isAuthUrl = /\/(login|signin|auth|registration\/login|passport)/.test(urlL);
 
     if (hasPassword || isAuthUrl) {
@@ -179,52 +259,63 @@
       return { needs_login: true };
     }
 
-    // Check if we already see a product creation form (title or price input)
-    const hasTitle = Boolean(
-      findBestInput(
-        (ctx) => /(name_uk|title_uk|product.?name|товар|назв|наимен|заголов|\bname\b|\btitle\b)/.test(ctx),
-        (ctx) => /(search|пошук|поиск|brand|бренд|виробник|email|phone|тел|sku|артикул|login|парол)/.test(ctx)
-      )
-    );
-    if (hasTitle) {
-      return { needs_login: false, form_ready: true };
+    if (hasProductFormOpen()) {
+      return { needs_login: false, form_ready: true, current_url: window.location.href };
     }
 
-    // Landed on product list page (e.g. zakupka.com/cabinet/tovary-foto/) -> find "Додати товар"
-    const clickables = Array.from(document.querySelectorAll('a, button, [role="button"]')).filter(isVisible);
+    // Find "Додати товар" / "Добавить товар" — explicitly EXCLUDE help videos ("Як додати товар")!
+    const clickables = queryAllDeep('a, button, [role="button"], [class*="step"], [class*="card"], [class*="btn"]').filter(isVisible);
+    const excludeRx = /(як\s+додати|как\s+добавить|відео|видео|youtube|інструкц|инструкц)/i;
     const addPatterns = [
+      /^\+?\s*додати\s+товар$/i,
+      /^\+?\s*добавить\s+товар$/i,
+      /додати\s+новий\s+товар/i,
+      /добавить\s+новый\s+товар/i,
       /додати\s+товар/i,
       /добавить\s+товар/i,
       /додати\s+позиці/i,
-      /добавить\s+позиц/i,
       /створити\s+товар/i,
-      /создать\s+товар/i,
-      /новий\s+товар/i,
-      /новый\s+товар/i,
     ];
+
+    // Prefer genuine <a> / <button> elements first, then step cards
+    const sortedClickables = [
+      ...clickables.filter((el) => el.tagName === 'A' || el.tagName === 'BUTTON'),
+      ...clickables.filter((el) => el.tagName !== 'A' && el.tagName !== 'BUTTON'),
+    ];
+
     for (const rx of addPatterns) {
-      const btn = clickables.find((el) => rx.test((el.innerText || el.textContent || '').trim()));
+      const btn = sortedClickables.find((el) => {
+        const txt = (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
+        if (!txt || txt.length > 60 || excludeRx.test(txt)) return false;
+        return rx.test(txt);
+      });
       if (btn) {
-        showHud('Відкриваю форму нового товару...', `Натискаю «${(btn.innerText || '').trim().slice(0, 40)}»`, 'info');
-        if (btn.tagName === 'A' && btn.href && !btn.href.startsWith('javascript:')) {
+        const labelTxt = (btn.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+        showHud('Відкриваю форму нового товару...', `Натискаю «${labelTxt}»`, 'info');
+        if (btn.tagName === 'A' && btn.href && !btn.href.startsWith('javascript:') && btn.href !== window.location.href && !btn.href.endsWith('#')) {
           return { needs_login: false, add_button_href: btn.href };
         }
         highlightEl(btn);
         btn.click();
-        return { needs_login: false, clicked_add_button: true };
+        return { needs_login: false, clicked_add_button: true, clicked_label: labelTxt };
       }
     }
 
     // Fallback link href matching /add or /create inside cabinet
     const hrefBtn = clickables.find(
-      (el) => el.tagName === 'A' && el.href && /\/(add|create|new)[\/?]?$/i.test(el.href) && el.href.includes(window.location.host)
+      (el) =>
+        el.tagName === 'A' &&
+        el.href &&
+        /\/(add|create|new)[\/?]?$/i.test(el.href) &&
+        el.href.includes(window.location.host) &&
+        !excludeRx.test(el.innerText || '')
     );
     if (hrefBtn) {
       showHud('Переходжу на форму створення товару...', hrefBtn.href, 'info');
       return { needs_login: false, add_button_href: hrefBtn.href };
     }
 
-    return { needs_login: false, form_ready: false };
+    return { needs_login: false, form_ready: false, dom_diag: buildDomDiagnostic() };
   }
 
   async function fillCardForm(payload) {
@@ -233,13 +324,19 @@
     const photos = Array.isArray(payload.photos) ? payload.photos : [];
     const filled = [];
     const warnings = [];
-    const stepDelay = Math.max(250, Math.min(1200, (Number(settings.human_delay_min_sec) || 0.6) * 450));
+    const stepDelay = Math.max(250, Math.min(1000, (Number(settings.human_delay_min_sec) || 0.6) * 400));
 
-    showHud(card.title_uk || 'Товар', 'Починаю заповнення полів форми...', 'info');
+    showHud(card.title_uk || 'Товар', 'Очікую завантаження полів форми...', 'info');
 
-    // 1. Category select (triggers dynamic category characteristics on marketplaces)
+    // Poll up to 8 seconds for SPA modal / iframe form fields to finish mounting
+    for (let i = 0; i < 20; i++) {
+      if (hasProductFormOpen()) break;
+      await sleep(400);
+    }
+
+    // 1. Category select
     if (settings.fill_category !== false && (card.category_hint || card.category_id)) {
-      const catSelects = Array.from(document.querySelectorAll('select')).filter(isVisible);
+      const catSelects = queryAllDeep('select').filter(isVisible);
       const catSel = catSelects.find((el) => /(categor|rubric|group|категор|рубрик|груп)/i.test(getFieldContext(el)));
       if (catSel && selectBestOption(catSel, card.category_hint || card.category_id)) {
         filled.push('category');
@@ -252,7 +349,7 @@
     if (settings.fill_title !== false && card.title_uk) {
       const titleEl = findBestInput(
         (ctx) => /(name_uk|title_uk|product.?name|товар|назв|наимен|заголов|\bname\b|\btitle\b)/.test(ctx),
-        (ctx) => /(search|пошук|поиск|brand|бренд|виробник|производ|email|phone|тел|sku|артикул|login|парол|_ru\b|рус|росій)/.test(ctx)
+        (ctx) => /(search|пошук|поиск|розділ|раздел|brand|бренд|виробник|производ|email|phone|тел|sku|артикул|login|парол|_ru\b|рус|росій)/.test(ctx)
       );
       if (titleEl) {
         highlightEl(titleEl);
@@ -267,7 +364,7 @@
     if (settings.fill_sku !== false && card.sku) {
       const skuEl = findBestInput(
         (ctx) => /(sku|article|artikul|артикул|код\s*товар|\bcode\b)/.test(ctx),
-        (ctx) => /(zip|пошт|promo|промо|sms|телефон|phone)/.test(ctx)
+        (ctx) => /(zip|пошт|promo|промо|sms|телефон|phone|пошук|поиск)/.test(ctx)
       );
       if (skuEl) {
         highlightEl(skuEl);
@@ -282,7 +379,7 @@
     if (settings.fill_specs !== false && card.brand) {
       const brandEl = findBestInput(
         (ctx) => /(brand|vendor|manufacturer|бренд|виробник|производ|торгов)/.test(ctx),
-        (ctx) => /(country|країн|стран)/.test(ctx)
+        (ctx) => /(country|країн|стран|пошук|поиск)/.test(ctx)
       );
       if (brandEl) {
         highlightEl(brandEl);
@@ -296,7 +393,7 @@
     if (settings.fill_price !== false && card.price !== null && card.price !== undefined) {
       const priceEl = findBestInput(
         (ctx) => /(price|цін|цен|вартіст|стоимост)/.test(ctx),
-        (ctx) => /(old|стар|discount|зниж|скид|опт|wholesale|from|від|до\b|max|min)/.test(ctx)
+        (ctx) => /(old|стар|discount|зниж|скид|опт|wholesale|from|від|до\b|max|min|пошук|поиск)/.test(ctx)
       );
       if (priceEl) {
         highlightEl(priceEl);
@@ -312,7 +409,7 @@
       const kwStr = Array.isArray(card.keywords_uk) ? card.keywords_uk.join(', ') : String(card.keywords_uk);
       const kwEl =
         findBestInput((ctx) => /(keyword|пошуков|поисков|ключ|тег|\btags?\b)/.test(ctx)) ||
-        Array.from(document.querySelectorAll('textarea')).find(
+        queryAllDeep('textarea').find(
           (el) => isVisible(el) && /(keyword|пошуков|поисков|ключ|тег|\btags?\b)/.test(getFieldContext(el))
         );
       if (kwEl) {
@@ -329,8 +426,7 @@
       const descHtml = card.description_html_uk || `<p>${descPlain.replace(/\n+/g, '</p><p>')}</p>`;
       let descDone = false;
 
-      // 7a. TinyMCE / CKEditor iframes (common on Zakupka.com, Prom.ua, OpenCart)
-      const iframes = Array.from(document.querySelectorAll('iframe')).filter(isVisible);
+      const iframes = queryAllDeep('iframe').filter(isVisible);
       for (const ifr of iframes) {
         try {
           const doc = ifr.contentDocument || (ifr.contentWindow && ifr.contentWindow.document);
@@ -344,14 +440,11 @@
             await sleep(stepDelay);
             break;
           }
-        } catch (_e) {
-          // Cross-origin iframe
-        }
+        } catch (_e) {}
       }
 
-      // 7b. Contenteditable div (Quill / CKEditor 5 / ProseMirror)
       if (!descDone) {
-        const ce = Array.from(document.querySelectorAll('[contenteditable="true"]')).find(isVisible);
+        const ce = queryAllDeep('[contenteditable="true"]').find(isVisible);
         if (ce) {
           highlightEl(ce);
           ce.focus();
@@ -365,9 +458,8 @@
         }
       }
 
-      // 7c. Standard textarea
       if (!descDone) {
-        const tas = Array.from(document.querySelectorAll('textarea')).filter((el) => isVisible(el) && !el.disabled);
+        const tas = queryAllDeep('textarea').filter((el) => isVisible(el) && !el.disabled);
         const descTa =
           tas.find((el) => /(desc|опис|текст|text|content|body)/i.test(getFieldContext(el))) ||
           tas.find((el) => !/(keyword|ключ|тег)/i.test(getFieldContext(el)));
@@ -388,7 +480,7 @@
       if (card.country && !specMap['Країна виробник']) {
         specMap['Країна виробник'] = String(card.country);
       }
-      const allControls = Array.from(document.querySelectorAll('input:not([type="hidden"]):not([type="file"]), select')).filter(
+      const allControls = queryAllDeep('input:not([type="hidden"]):not([type="file"]), select').filter(
         (el) => isVisible(el) && !el.disabled
       );
       for (const [k, v] of Object.entries(specMap)) {
@@ -412,7 +504,7 @@
 
     // 9. Photos upload via DataTransfer into <input type="file">
     if (settings.fill_photos !== false && photos.length > 0) {
-      const fileInputs = Array.from(document.querySelectorAll('input[type="file"]')).filter((el) => !el.disabled);
+      const fileInputs = queryAllDeep('input[type="file"]').filter((el) => !el.disabled);
       const photoInput =
         fileInputs.find((el) => /(image|photo|img|pic|foto|gallery|media)/i.test((el.accept || '') + ' ' + getFieldContext(el))) ||
         fileInputs[0];
@@ -439,11 +531,11 @@
     // 10. Save / Draft / Publish
     const saveMode = String(settings.save_mode || 'draft');
     if (saveMode !== 'fill_only_no_submit' && filled.length > 0) {
-      const buttons = Array.from(document.querySelectorAll('button, input[type="submit"], a.btn, [role="button"]')).filter(isVisible);
+      const buttons = queryAllDeep('button, input[type="submit"], a.btn, [role="button"]').filter(isVisible);
       const savePatterns =
         saveMode === 'draft'
           ? [/чернетк/i, /черновик/i, /зберегти/i, /сохранить/i]
-          : [/опублікувати/i, /опубликовать/i, /зберегти/i, /сохранить/i, /додати/i, /добавить/i];
+          : [/опублікувати/i, /опубликовать/i, /зберегти/i, /сохранить/i, /додати\s+товар/i, /добавить\s+товар/i];
 
       let submitBtn = null;
       for (const rx of savePatterns) {
@@ -457,11 +549,12 @@
         highlightEl(submitBtn);
         showHud(card.title_uk, `✓ Зберігаю картку (${saveMode})...`, 'ok');
         submitBtn.click();
-        await sleep(stepDelay + 600);
+        await sleep(stepDelay + 900);
       }
     }
 
     const ok = filled.length > 0;
+    const diag = ok ? '' : buildDomDiagnostic();
     showHud(
       card.title_uk || 'Товар',
       ok ? `Готово! Заповнено: ${filled.join(', ')}` : 'Не знайдено полів форми товару на цій сторінці.',
@@ -477,14 +570,14 @@
       validation_errors_fixed: [],
       error: ok
         ? ''
-        : `Не знайдено полів форми товару на сторінці (${window.location.href}). Відкрийте сторінку «Додати товар» у кабінеті.`,
+        : `Не знайдено полів форми товару. Діагностика DOM: ${diag}`,
     };
   }
 
   window.__cartoAppRunAutofill = async function (payload) {
     try {
       if (payload && payload.phase === 'inspect') {
-        return await inspectPage(payload.card || {});
+        return await inspectPage();
       }
       return await fillCardForm(payload || {});
     } catch (err) {

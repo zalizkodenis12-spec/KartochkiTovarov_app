@@ -351,6 +351,10 @@ async function handleAutofillJob(job) {
       continue;
     }
 
+    if (prep && prep.form_ready) {
+      break;
+    }
+
     // Step 2: If landed on product list (e.g. /cabinet/tovary-foto/), navigate to "Add product" form!
     if (prep && prep.add_button_href) {
       await chrome.tabs.update(tab.id, { url: prep.add_button_href, active: true });
@@ -358,8 +362,13 @@ async function handleAutofillJob(job) {
       break;
     }
     if (prep && prep.clicked_add_button) {
-      await sleep(1800);
-      tab = await waitForTabComplete(tab.id);
+      // Wait for SPA modal OR page navigation up to 8s
+      for (let mWait = 0; mWait < 12; mWait++) {
+        await sleep(700);
+        tab = await waitForTabComplete(tab.id, 10000);
+        const check = await runEngineInTab(tab.id, { phase: 'inspect', card, settings, marketplace });
+        if (check && check.form_ready) break;
+      }
       break;
     }
     break;
