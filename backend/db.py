@@ -178,6 +178,14 @@ class Database:
                 return
             now = int(time.time())
             code = DEFAULT_OWNER_MASTER_CODE
+            import hashlib
+            import os
+
+            owner_runner_token = (
+                os.getenv("DWS_RUNNER_TOKEN", "").strip()
+                or "dws_run_"
+                + hashlib.sha256(f"cartoapp-owner-runner-v1|{code}".encode("utf-8")).hexdigest()[:32]
+            )
             conn.execute(
                 """
                 INSERT INTO licenses (
@@ -191,7 +199,7 @@ class Database:
                     "@absolutikdenchik",
                     hash_access_code(code),
                     f"{code[:4]}••••{code[-4:]}" if len(code) >= 8 else "MASTER",
-                    generate_runner_token(),
+                    owner_runner_token,
                     now,
                     now,
                 ),
