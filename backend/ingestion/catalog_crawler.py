@@ -173,45 +173,184 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
     )
 
 
+def _extract_balanced_js_literal(js_text: str, start_idx: int) -> str | None:
+    """Extracts a balanced `[...]` or `{...}` JS literal starting at `start_idx`, respecting strings & comments."""
+    if start_idx < 0 or start_idx >= len(js_text):
+        return None
+    open_ch = js_text[start_idx]
+    close_ch = "]" if open_ch == "[" else ("}" if open_ch == "{" else "")
+    if not close_ch:
+        return None
+
+    depth = 0
+    in_str: str | None = None
+    i = start_idx
+    n = len(js_text)
+    while i < n:
+        ch = js_text[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        # Outside string: skip comments
+        if ch == "/" and i + 1 < n:
+            nxt = js_text[i + 1]
+            if nxt == "/":
+                nl = js_text.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end = js_text.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                continue
+        if ch in ('"', "'", "`"):
+            in_str = ch
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return js_text[start_idx : i + 1]
+        i += 1
+    return None
+
+
+def _js_literal_to_python(js_literal: str) -> Any:
+    """Safely converts a JS object/array literal (with comments, unquoted keys, trailing commas) into Python."""
+    try:
+        return json.loads(js_literal)
+    except Exception:
+        pass
+
+    # Token-aware transform: copy string literals untouched, clean comments/keys outside strings
+    out: list[str] = []
+    i = 0
+    n = len(js_literal)
+    while i < n:
+        ch = js_literal[i]
+        # String literal
+        if ch in ('"', "'", "`"):
+            quote = ch
+            j = i + 1
+            buf: list[str] = []
+            while j < n:
+                c = js_literal[j]
+                if c == "\\" and j + 1 < n:
+                    nxt = js_literal[j + 1]
+                    if quote == "'" and nxt == "'":
+                        buf.append("'")
+                    elif nxt == '"':
+                        buf.append('\\"')
+                    else:
+                        buf.append("\\" + nxt)
+                    j += 2
+                    continue
+                if c == quote:
+                    j += 1
+                    break
+                if c == '"':
+                    buf.append('\\"')
+                elif c == "\n":
+                    buf.append("\\n")
+                elif c == "\r":
+                    pass
+                else:
+                    buf.append(c)
+                j += 1
+            out.append('"' + "".join(buf) + '"')
+            i = j
+            continue
+        # Line comment
+        if ch == "/" and i + 1 < n and js_literal[i + 1] == "/":
+            nl = js_literal.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        # Block comment
+        if ch == "/" and i + 1 < n and js_literal[i + 1] == "*":
+            end = js_literal.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            continue
+        # Unquoted identifier key followed by ':'
+        if ch.isalpha() or ch in ("_", "$"):
+            j = i + 1
+            while j < n and (js_literal[j].isalnum() or js_literal[j] in ("_", "$")):
+                j += 1
+            ident = js_literal[i:j]
+            k = j
+            while k < n and js_literal[k] in (" ", "\t", "\r", "\n"):
+                k += 1
+            if k < n and js_literal[k] == ":":
+                out.append(f'"{ident}"')
+                i = j
+                continue
+            out.append(ident)
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+
+    cleaned = "".join(out)
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+    try:
+        return json.loads(cleaned)
+    except Exception:
+        return None
+
+
 def _extract_js_product_array(js_text: str, base_url: str) -> list[RawProductInput]:
     """
     Extracts product arrays from custom JS catalog files like `const PRODUCTS = [...]`
-    or `window.products = [...]` (including unquoted JS keys and single quotes).
+    or `window.products = [...]`, and automatically resolves `PRICING_TIERS` references.
     """
+    # Optional PRICING_TIERS lookup
+    pricing_tiers: dict[str, Any] = {}
+    pm = re.search(r"(?:const|let|var|window\.)\s*PRICING_TIERS\s*=\s*\{", js_text)
+    if pm:
+        brace_idx = js_text.find("{", pm.start())
+        tier_lit = _extract_balanced_js_literal(js_text, brace_idx)
+        if tier_lit:
+            parsed_tiers = _js_literal_to_python(tier_lit)
+            if isinstance(parsed_tiers, dict):
+                pricing_tiers = parsed_tiers
+
     m = re.search(
-        r"(?:const|let|var|window\.)\s*(?:PRODUCTS|products|CATALOG|catalog|ITEMS|items)\s*=\s*(\[[\s\S]*?\])\s*;",
+        r"(?:const|let|var|window\.)\s*(?:PRODUCTS|products|CATALOG|catalog|ITEMS|items)\s*=\s*\[",
         js_text,
     )
     if not m:
         return []
-    raw_arr = m.group(1)
+    bracket_idx = js_text.find("[", m.start())
+    raw_arr = _extract_balanced_js_literal(js_text, bracket_idx)
+    if not raw_arr:
+        return []
 
-    # Attempt 1: strict JSON
-    parsed: Any = None
-    try:
-        parsed = json.loads(raw_arr)
-    except Exception:
-        # Attempt 2: normalize JS object literal (strip comments, trailing commas, quote keys)
-        cleaned = re.sub(r"//[^\n]*", "", raw_arr)
-        cleaned = re.sub(r"/\*[\s\S]*?\*/", "", cleaned)
-        cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
-        cleaned = re.sub(r"(?m)(?<=[{,\s])([A-Za-z_][A-Za-z0-9_]*)\s*:", r'"\1":', cleaned)
-        # Replace single-quoted string literals safely when no double quotes inside
-        cleaned = re.sub(r"'([^'\"\\\n]*)'", r'"\1"', cleaned)
-        try:
-            parsed = json.loads(cleaned)
-        except Exception:
-            parsed = None
-
+    parsed = _js_literal_to_python(raw_arr)
     if not isinstance(parsed, list):
         return []
 
     out: list[RawProductInput] = []
     for entry in parsed:
-        if isinstance(entry, dict):
-            item = _dict_to_raw_product(entry, base_url)
-            if item:
-                out.append(item)
+        if not isinstance(entry, dict):
+            continue
+        obj = dict(entry)
+        # Resolve pricingType -> first tier retail price if explicit price missing
+        if not obj.get("price") and obj.get("pricingType") and pricing_tiers:
+            tier_list = pricing_tiers.get(str(obj["pricingType"]))
+            if isinstance(tier_list, list) and tier_list and isinstance(tier_list[0], dict):
+                if tier_list[0].get("price") is not None:
+                    obj["price"] = tier_list[0]["price"]
+        # Use folder as clean SKU if sku/article missing
+        if not obj.get("sku") and not obj.get("article") and obj.get("folder"):
+            obj["sku"] = str(obj["folder"]).upper()
+        item = _dict_to_raw_product(obj, base_url)
+        if item:
+            if "inStock" in obj:
+                item.in_stock = bool(obj["inStock"])
+            out.append(item)
     return out
 
 
