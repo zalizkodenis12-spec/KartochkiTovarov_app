@@ -16,7 +16,28 @@
   'use strict';
 
   function sleep(ms) {
-    return new Promise((r) => setTimeout(r, ms));
+    return new Promise((resolve, reject) => {
+      if (window.__cartoAppCancelled) {
+        reject(new Error('CANCELLED_BY_USER'));
+        return;
+      }
+      const step = 100;
+      let elapsed = 0;
+      function tick() {
+        if (window.__cartoAppCancelled) {
+          reject(new Error('CANCELLED_BY_USER'));
+          return;
+        }
+        if (elapsed >= ms) {
+          resolve();
+          return;
+        }
+        const wait = Math.min(step, ms - elapsed);
+        elapsed += wait;
+        setTimeout(tick, wait);
+      }
+      tick();
+    });
   }
 
   function escapeHtml(str) {
@@ -467,7 +488,7 @@
   async function openTabIfAvailable(patterns, plan, isPaidOnlyTab) {
     const tabEl = findTabElement(patterns);
     if (!tabEl) return { opened: false, reason: 'not_found' };
-    if (isPaidOnlyTab && plan === 'free' && isTabLocked(tabEl)) {
+    if (isPaidOnlyTab && plan === 'free') {
       return { opened: false, reason: 'locked_free_plan' };
     }
     clickLikeHuman(tabEl);
@@ -667,6 +688,21 @@
     }
     if (!ruEl && allTitleInputs.length >= 2) {
       ruEl = allTitleInputs.find((el) => el !== ukEl);
+    }
+
+    // Fallback for forms (e.g. Zakupka) where title inputs have generic names/placeholders or sit inside a shared panel
+    if (!ukEl) {
+      const fallbackCandidates = getVisibleTextInputs().filter((el) => {
+        if (coreElements.has(el) || el.type === 'number') return false;
+        const own = `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
+        if (/(search|пошук|поиск|price|цін|цен|sku|артикул|код|code|mpn|gtin|length|width|height|weight|вага|довжин|ширин|висот|email|phone|тел|url|http)/i.test(own)) {
+          return false;
+        }
+        const rect = el.getBoundingClientRect();
+        return rect.width >= 180;
+      });
+      if (fallbackCandidates.length >= 1) ukEl = fallbackCandidates[0];
+      if (!ruEl && fallbackCandidates.length >= 2) ruEl = fallbackCandidates[1];
     }
 
     if (ukEl && titleUk) {
@@ -1694,6 +1730,11 @@
     const initNoHash = initialUrl.split('#')[0];
     const currNoHash = currentUrl.split('#')[0];
 
+    // Never treat tariff/paywall/login/error redirects as a successful save!
+    if (/\/(tariffs?|pricing|payment|billing|login|signin|auth|error)(\/|\?|$)/i.test(currNoHash)) {
+      return false;
+    }
+
     // 1. Real navigation away from /new, /create, /add, /adding
     if (
       initNoHash !== currNoHash &&
@@ -2047,10 +2088,11 @@
     const ok = saveMode === 'fill_only_no_submit' ? filled.length > 0 : saveConfirmed;
     let errorMsg = '';
     if (!ok) {
+      const diagShort = buildDomDiagnostic().slice(0, 320);
       if (validationErrorsSeen.length > 0) {
-        errorMsg = `Форма не збереглась після ${saveAttempts} спроб. Помилки валідації: ${validationErrorsSeen.join(' | ')}`;
+        errorMsg = `Форма не збереглась після ${saveAttempts} спроб. Помилки валідації: ${validationErrorsSeen.join(' | ')} [Заповнено: ${filled.join(', ')}]`;
       } else {
-        errorMsg = `Форма не збереглась після ${saveAttempts} спроб (URL залишився на формі створення, підтвердження збереження не отримано).`;
+        errorMsg = `Форма не збереглась після ${saveAttempts} спроб [Заповнено: ${filled.join(', ')}]. ${diagShort}`;
       }
     }
 
@@ -2075,18 +2117,24 @@
   }
 
   window.__cartoAppRunAutofill = async function (payload) {
+    window.__cartoAppCancelled = false;
     try {
       if (payload && payload.phase === 'inspect') {
         return await inspectPage();
       }
       return await fillCardForm(payload || {});
     } catch (err) {
+      const msg = String(err && err.message ? err.message : err);
+      if (msg === 'CANCELLED_BY_USER') {
+        showHud('CartoApp', 'Пауза — зупинено миттєво.', 'warn');
+      }
       return {
         success: false,
+        cancelled: msg === 'CANCELLED_BY_USER',
         filled_fields: [],
         validation_errors_seen: [],
         validation_errors_fixed: [],
-        error: String(err && err.message ? err.message : err),
+        error: msg,
       };
     }
   };

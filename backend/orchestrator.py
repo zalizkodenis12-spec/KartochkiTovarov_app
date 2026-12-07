@@ -116,16 +116,22 @@ class BatchOrchestrator:
 
     async def pause_batch(self, batch_id: int) -> bool:
         self._stop_flags[batch_id] = "pause"
+        batch = self.db.get_batch(batch_id)
+        if batch:
+            await runner_hub.cancel_active_jobs(int(batch["license_id"]))
         if not self.is_running(batch_id):
             self.db.update_batch_status(batch_id, "paused")
-        self.db.add_batch_log(batch_id, "Запит на паузу прийнято (завершуємо поточну картку).", "warning")
+        self.db.add_batch_log(batch_id, "Пауза — миттєво зупинено поточну дію в браузері.", "warning")
         return True
 
     async def stop_batch(self, batch_id: int) -> bool:
         self._stop_flags[batch_id] = "stop"
+        batch = self.db.get_batch(batch_id)
+        if batch:
+            await runner_hub.cancel_active_jobs(int(batch["license_id"]))
         if not self.is_running(batch_id):
             self.db.update_batch_status(batch_id, "stopped")
-        self.db.add_batch_log(batch_id, "Запит на зупинку партії прийнято.", "warning")
+        self.db.add_batch_log(batch_id, "Стоп — миттєво зупинено виконання партії.", "warning")
         return True
 
     async def stop_all_for_license(self, license_id: int) -> None:
@@ -422,6 +428,23 @@ class BatchOrchestrator:
                     if use_browser and settings.between_cards_delay_sec > 0:
                         jitter = random.uniform(0.75, 1.2)
                         await asyncio.sleep(min(settings.between_cards_delay_sec * jitter, 30.0))
+
+                except asyncio.CancelledError:
+                    # Immediate pause/stop mid-card: return item cleanly to queue (not error!)
+                    self.db.update_product_progress(
+                        product_id=pid,
+                        batch_id=batch_id,
+                        status="queued",
+                        error_message="",
+                    )
+                    flag_now = self._stop_flags.get(batch_id, "pause")
+                    self.db.update_batch_status(batch_id, "stopped" if flag_now == "stop" else "paused")
+                    self.db.add_batch_log(
+                        batch_id,
+                        f"[#{seq}] Зупинено користувачем — картку повернено в чергу.",
+                        "warning",
+                    )
+                    return
 
                 except Exception as item_exc:
                     err_txt = str(item_exc)

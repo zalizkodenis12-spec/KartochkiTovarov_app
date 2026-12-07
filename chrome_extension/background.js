@@ -168,6 +168,26 @@ async function connectWebSocket(forceReconnect = false) {
       cleanupSocket();
       return;
     }
+    if (mtype === 'cancel_job') {
+      lastJobSummary = '⏸ Пауза';
+      if (workingTabId !== null) {
+        chrome.scripting
+          .executeScript({
+            target: { tabId: workingTabId },
+            func: () => {
+              window.__cartoAppCancelled = true;
+              const hud = document.getElementById('__cartoapp_live_hud');
+              if (hud) {
+                hud.style.borderColor = '#f59e0b';
+                const sub = hud.querySelector('div:last-child');
+                if (sub) sub.textContent = 'Пауза — зупинено миттєво.';
+              }
+            },
+          })
+          .catch(() => {});
+      }
+      return;
+    }
     if (mtype === 'launch_chrome') {
       const jobId = msg.job_id;
       const startUrl = String(msg.start_url || MARKETPLACE_DEFAULT_URLS.zakupka);
@@ -287,21 +307,22 @@ async function ensureSellerTab(targetUrl, options = {}) {
     const targetBase = normalizeUrlNoHash(targetUrl || '');
 
     if (forceFresh) {
-      if (currentBase === targetBase) {
-        // Same base URL (e.g. previous card stayed on /new/ or /new/#saved):
-        // Strip any hash via update, then force hard reload so DOM & file inputs reset completely!
-        if (tab.url && tab.url.includes('#')) {
-          await chrome.tabs.update(tab.id, { url: stripHash(targetUrl), active: true });
-          await sleep(150);
-        } else {
-          await chrome.tabs.update(tab.id, { active: true });
-        }
-        await chrome.tabs.reload(tab.id, { bypassCache: true });
-        return await waitForTabComplete(tab.id, 25000, true);
-      } else {
-        await chrome.tabs.update(tab.id, { url: targetUrl, active: true });
-        return await waitForTabComplete(tab.id, 25000, true);
-      }
+      // ALWAYS open a brand-new clean tab and close the old dirty tab so `window.onbeforeunload`
+      // or server-cached file inputs can NEVER block reload or mix photos between two products!
+      const oldTabId = tab.id;
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: oldTabId },
+          func: () => {
+            window.onbeforeunload = null;
+          },
+        });
+      } catch (_e) {}
+      const newTab = await chrome.tabs.create({ url: targetUrl, active: true, windowId: tab.windowId });
+      workingTabId = newTab.id;
+      await chrome.windows.update(newTab.windowId, { focused: true }).catch(() => {});
+      chrome.tabs.remove(oldTabId).catch(() => {});
+      return await waitForTabComplete(newTab.id, 25000, false);
     }
 
     // Non-forced (used by launch_chrome button)

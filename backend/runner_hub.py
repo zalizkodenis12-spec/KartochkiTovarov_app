@@ -181,6 +181,20 @@ class RunnerHub:
         finally:
             runner.pending_jobs.pop(job_id, None)
 
+    async def cancel_active_jobs(self, license_id: int) -> None:
+        """Immediately aborts any in-flight autofill job on the connected Chrome extension/runner."""
+        runner = self._runners.get(license_id)
+        if not runner:
+            return
+        try:
+            await runner.websocket.send_json({"type": "cancel_job"})
+        except Exception:
+            pass
+        for job_id, fut in list(runner.pending_jobs.items()):
+            if not fut.done():
+                fut.cancel()
+            runner.pending_jobs.pop(job_id, None)
+
 
 def build_windows_runner_zip(server_base_url: str, runner_token: str, display_name: str) -> bytes:
     """
