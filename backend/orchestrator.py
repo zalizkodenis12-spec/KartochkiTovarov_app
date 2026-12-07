@@ -348,6 +348,10 @@ class BatchOrchestrator:
                             autofill_dict = af_res.model_dump()
                             if not af_res.success:
                                 raise RuntimeError(af_res.error or "Не вдалося заповнити форму в браузері.")
+                        else:
+                            raise RuntimeError(
+                                "Windows-конектор відключився! Запустіть «Запустити_Chrome_Міст.bat» на ПК і натисніть СТАРТ."
+                            )
 
                     self.db.update_product_progress(
                         product_id=pid,
