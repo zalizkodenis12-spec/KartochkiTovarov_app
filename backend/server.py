@@ -115,6 +115,11 @@ class RunnerFillCharacteristicsRequest(BaseModel):
     fields: list[dict[str, Any]] = Field(default_factory=list)
     marketplace: str = "zakupka"
 
+class RunnerTranslateRequest(BaseModel):
+    text: str
+    target_lang: str
+    is_html: bool = False
+
 
 def _get_real_client_ip(request: Request) -> str:
     """Extracts the real client IP behind Render/Cloudflare/Vercel proxies."""
@@ -731,6 +736,26 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             marketplace=body.marketplace,
         )
         return {"ok": True, "values": values}
+
+    @app.post("/api/runner/translate")
+    async def api_runner_translate(
+        body: RunnerTranslateRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        from .ai.gemini_engine import GeminiCardEngine, normalize_lang_code
+
+        engine = GeminiCardEngine(db)
+        norm_lang = normalize_lang_code(body.target_lang)
+        translated = await engine.translate_text(
+            text=body.text,
+            target_lang=norm_lang,
+            is_html=body.is_html,
+        )
+        return {"ok": True, "translated": translated, "target_lang": norm_lang}
 
     # ------------------------------------------------------------------
     # Browser CDP, Sandbox Polygon & Windows Connector Download

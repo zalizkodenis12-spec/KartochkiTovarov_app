@@ -524,6 +524,8 @@ class Database:
                     "packaging_type",
                     "folder_group",
                     "in_stock",
+                    "stock_quantity",
+                    "min_order_qty",
                 )
                 conn.executemany(
                     """
@@ -759,8 +761,14 @@ class Database:
             d["gtin"] = raw_extra.get("gtin") or ""
             d["packaging_type"] = raw_extra.get("packaging_type") or ""
             d["folder_group"] = raw_extra.get("folder_group") or ""
+            d["stock_quantity"] = raw_extra.get("stock_quantity")
+            raw_min_qty = raw_extra.get("min_order_qty")
+            d["min_order_qty"] = int(raw_min_qty) if raw_min_qty and int(raw_min_qty) >= 1 else 1
             if "in_stock" in raw_extra:
                 d["in_stock"] = bool(raw_extra["in_stock"])
+        else:
+            d["stock_quantity"] = None
+            d["min_order_qty"] = 1
         d["generated"] = json.loads(d.pop("generated_json", "{}") or "{}")
         d["autofill_result"] = json.loads(d.pop("autofill_result_json", "{}") or "{}")
         return d

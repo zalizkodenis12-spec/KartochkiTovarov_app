@@ -60,6 +60,26 @@ def build_raw_product_from_db_item(item: dict[str, Any]) -> RawProductInput:
         "in_stock" if in_stock_bool else "out_of_stock"
     )
 
+    raw_stock_qty = item.get("stock_quantity")
+    stock_qty: int | None = None
+    if raw_stock_qty is not None and not isinstance(raw_stock_qty, bool):
+        try:
+            iv = int(raw_stock_qty)
+            if iv >= 0:
+                stock_qty = iv
+        except (ValueError, TypeError):
+            stock_qty = None
+
+    raw_min_qty = item.get("min_order_qty")
+    min_order_qty = 1
+    if raw_min_qty is not None and not isinstance(raw_min_qty, bool):
+        try:
+            mv = int(raw_min_qty)
+            if mv >= 1:
+                min_order_qty = mv
+        except (ValueError, TypeError):
+            min_order_qty = 1
+
     return RawProductInput(
         raw_title=item.get("raw_title") or "",
         sku=item.get("sku") or "",
@@ -73,6 +93,8 @@ def build_raw_product_from_db_item(item: dict[str, Any]) -> RawProductInput:
         raw_specs=item.get("raw_specs") or {},
         raw_images=item.get("raw_images") or [],
         in_stock=in_stock_bool,
+        stock_quantity=stock_qty,
+        min_order_qty=min_order_qty,
         wholesale_prices=tiers,
         product_type=str(item.get("product_type") or "product"),
         availability_status=avail,
@@ -366,46 +388,120 @@ class BatchOrchestrator:
                         self.db.update_product_progress(
                             pid, batch_id, "filling", generated=card.model_dump()
                         )
-                        active_remote = runner_hub.get_runner(license_id)
-                        if active_remote is not None:
+                        try:
+                            active_remote = runner_hub.get_runner(license_id)
+                            if active_remote is not None:
+                                self.db.add_batch_log(
+                                    batch_id,
+                                    f"[#{seq}/{batch['total_items']}] Заповнюю картку в Chrome: {card.title_uk}...",
+                                    "info",
+                                )
+                                img_dl_urls = [
+                                    f"{self.server_base_url}/api/runner/media?path={quote(p)}"
+                                    for p in card.local_images
+                                ]
+                                autofill_dict = await runner_hub.dispatch_autofill(
+                                    license_id=license_id,
+                                    card_payload=card.model_dump(),
+                                    marketplace=marketplace,
+                                    settings_payload=settings.model_dump(),
+                                    image_download_urls=img_dl_urls,
+                                )
+                                if not autofill_dict.get("success"):
+                                    err_txt = str(
+                                        autofill_dict.get("error")
+                                        or "Помилка заповнення у Windows-конекторі."
+                                    )
+                                    self.db.update_product_progress(
+                                        product_id=pid,
+                                        batch_id=batch_id,
+                                        status="error",
+                                        generated=card.model_dump(),
+                                        autofill_result=autofill_dict,
+                                        error_message=err_txt,
+                                    )
+                                    self.db.add_batch_log(
+                                        batch_id,
+                                        f"[#{seq}] Помилка ({raw_label}): {err_txt}",
+                                        "error",
+                                    )
+                                    self.db.update_batch_status(batch_id, "paused")
+                                    self.db.add_batch_log(
+                                        batch_id,
+                                        f"Автопауза: картку #{seq} не вдалося зберегти після 3 спроб — партію зупинено на незавершеному товарі, щоб не затирати форму.",
+                                        "warning",
+                                    )
+                                    return
+                            elif page is not None:
+                                from .automation.adapters import autofill_product_on_page
+
+                                af_res: AutofillResult = await autofill_product_on_page(
+                                    page=page,
+                                    card=card,
+                                    marketplace=marketplace,
+                                    settings=settings,
+                                    gemini_engine=gemini_engine,
+                                    db=self.db,
+                                )
+                                autofill_dict = af_res.model_dump()
+                                if not af_res.success:
+                                    err_txt = str(
+                                        af_res.error or "Не вдалося заповнити форму в браузері."
+                                    )
+                                    self.db.update_product_progress(
+                                        product_id=pid,
+                                        batch_id=batch_id,
+                                        status="error",
+                                        generated=card.model_dump(),
+                                        autofill_result=autofill_dict,
+                                        error_message=err_txt,
+                                    )
+                                    self.db.add_batch_log(
+                                        batch_id,
+                                        f"[#{seq}] Помилка ({raw_label}): {err_txt}",
+                                        "error",
+                                    )
+                                    self.db.update_batch_status(batch_id, "paused")
+                                    self.db.add_batch_log(
+                                        batch_id,
+                                        f"Автопауза: картку #{seq} не вдалося зберегти після 3 спроб — партію зупинено на незавершеному товарі, щоб не затирати форму.",
+                                        "warning",
+                                    )
+                                    return
+                            else:
+                                raise RuntimeError(
+                                    "Windows-конектор відключився! Запустіть «Запустити_Chrome_Міст.bat» на ПК і натисніть СТАРТ."
+                                )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as browser_exc:
+                            err_txt = str(browser_exc)
+                            if not autofill_dict:
+                                autofill_dict = {
+                                    "success": False,
+                                    "marketplace": marketplace,
+                                    "error": err_txt,
+                                }
+                            self.db.update_product_progress(
+                                product_id=pid,
+                                batch_id=batch_id,
+                                status="error",
+                                generated=card.model_dump(),
+                                autofill_result=autofill_dict,
+                                error_message=err_txt,
+                            )
                             self.db.add_batch_log(
                                 batch_id,
-                                f"[#{seq}/{batch['total_items']}] Заповнюю картку в Chrome: {card.title_uk}...",
-                                "info",
+                                f"[#{seq}] Помилка ({raw_label}): {err_txt}",
+                                "error",
                             )
-                            img_dl_urls = [
-                                f"{self.server_base_url}/api/runner/media?path={quote(p)}"
-                                for p in card.local_images
-                            ]
-                            autofill_dict = await runner_hub.dispatch_autofill(
-                                license_id=license_id,
-                                card_payload=card.model_dump(),
-                                marketplace=marketplace,
-                                settings_payload=settings.model_dump(),
-                                image_download_urls=img_dl_urls,
+                            self.db.update_batch_status(batch_id, "paused")
+                            self.db.add_batch_log(
+                                batch_id,
+                                f"Автопауза: картку #{seq} не вдалося зберегти після 3 спроб — партію зупинено на незавершеному товарі, щоб не затирати форму.",
+                                "warning",
                             )
-                            if not autofill_dict.get("success"):
-                                raise RuntimeError(
-                                    autofill_dict.get("error") or "Помилка заповнення у Windows-конекторі."
-                                )
-                        elif page is not None:
-                            from .automation.adapters import autofill_product_on_page
-
-                            af_res: AutofillResult = await autofill_product_on_page(
-                                page=page,
-                                card=card,
-                                marketplace=marketplace,
-                                settings=settings,
-                                gemini_engine=gemini_engine,
-                                db=self.db,
-                            )
-                            autofill_dict = af_res.model_dump()
-                            if not af_res.success:
-                                raise RuntimeError(af_res.error or "Не вдалося заповнити форму в браузері.")
-                        else:
-                            raise RuntimeError(
-                                "Windows-конектор відключився! Запустіть «Запустити_Chrome_Міст.bat» на ПК і натисніть СТАРТ."
-                            )
+                            return
 
                     self.db.update_product_progress(
                         product_id=pid,

@@ -1,5 +1,5 @@
 /**
- * CartoApp Chrome Extension v2.0.0 — Manifest V3 Background Service Worker.
+ * CartoApp Chrome Extension v2.2.0 — Manifest V3 Background Service Worker.
  * Connects directly to CartoApp WebSocket (/ws/runner) and executes live,
  * strictly-isolated, self-healing product card autofill inside the user's Chrome.
  */
@@ -242,7 +242,7 @@ function sendHeartbeat() {
   sendJson({
     type: 'heartbeat',
     cdp_connected: true,
-    browser_info: 'Chrome-розширення CartoApp v2.0 (Ваш Chrome)',
+    browser_info: 'Chrome-розширення CartoApp v2.2 (Ваш Chrome)',
   });
 }
 
@@ -583,7 +583,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         serverHttpUrl: activeConfig.serverHttpUrl,
         displayName: activeConfig.displayName,
-        browserInfo: 'Chrome-розширення CartoApp v2.0 (Ваш Chrome)',
+        browserInfo: 'Chrome-розширення CartoApp v2.2 (Ваш Chrome)',
         lastError,
         lastJobSummary,
       });
@@ -601,7 +601,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         serverHttpUrl: (activeConfig && activeConfig.serverHttpUrl) || '',
         displayName: (activeConfig && activeConfig.displayName) || '',
-        browserInfo: 'Chrome-розширення CartoApp v2.0 (Ваш Chrome)',
+        browserInfo: 'Chrome-розширення CartoApp v2.2 (Ваш Chrome)',
         lastError,
         lastJobSummary,
       });
@@ -648,6 +648,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         22000
       );
       sendResponse(resp);
+    })();
+    return true;
+  }
+
+  // AI Proxy: Universal Translator Bridge for autofill_engine.js
+  if (msg.type === 'TRANSLATE_TEXT') {
+    (async () => {
+      const resp = await postRunnerApi(
+        '/api/runner/translate',
+        {
+          text: String(msg.text || ''),
+          target_lang: String(msg.target_lang || 'ru'),
+          is_html: Boolean(msg.is_html),
+        },
+        18000
+      );
+      sendResponse({
+        ok: Boolean(resp && resp.ok !== false),
+        translated: resp && typeof resp.translated === 'string' ? resp.translated : '',
+        error: resp && resp.error ? resp.error : '',
+      });
     })();
     return true;
   }

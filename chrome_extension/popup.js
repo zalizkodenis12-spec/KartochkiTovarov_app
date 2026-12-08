@@ -8,7 +8,8 @@
   try {
     const manifest = chrome.runtime.getManifest();
     if (manifest && manifest.version && versionBadge) {
-      versionBadge.textContent = 'v' + manifest.version;
+      const parts = String(manifest.version).split('.');
+      versionBadge.textContent = 'v' + (parts.length >= 2 ? parts[0] + '.' + parts[1] : manifest.version);
     }
   } catch (_e) {}
 

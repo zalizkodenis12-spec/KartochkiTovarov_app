@@ -291,6 +291,127 @@ def _parse_wholesale_tiers(
     return resolved_base, tiers
 
 
+def _parse_int_optional(val: Any) -> int | None:
+    """Parses an explicit non-negative integer stock count; returns None if absent or non-numeric."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val if val >= 0 else None
+    if isinstance(val, float):
+        return int(val) if val >= 0 and val.is_integer() else None
+    s = str(val).replace("\u00a0", " ").strip()
+    if not s:
+        return None
+    m = re.match(r"^(\d+)(?:\s*(?:шт\.?|pcs\.?|од\.?|ед\.?))?$", s, re.IGNORECASE)
+    if not m:
+        return None
+    try:
+        iv = int(m.group(1))
+        return iv if iv >= 0 else None
+    except ValueError:
+        return None
+
+
+def _parse_min_order_qty(val: Any) -> int:
+    iv = _parse_int_optional(val)
+    return iv if (iv is not None and iv >= 1) else 1
+
+
+def _normalize_availability_text(raw_val: str) -> tuple[bool, str] | None:
+    s = (raw_val or "").strip().lower()
+    if not s:
+        return None
+    if any(tok in s for tok in ("під замовлення", "под заказ", "on_order", "on order", "preorder", "pre-order")):
+        return True, "on_order"
+    if any(
+        tok in s
+        for tok in (
+            "немає в наявності",
+            "нет в наличии",
+            "out_of_stock",
+            "out of stock",
+            "outofstock",
+            "unavailable",
+            "sold out",
+            "закінчивс",
+            "закончилс",
+            "немає",
+            "відсутн",
+            "отсутств",
+        )
+    ):
+        return False, "out_of_stock"
+    if any(tok in s for tok in ("в наявності", "в наличии", "in_stock", "in stock", "instock", "available")):
+        return True, "in_stock"
+    return None
+
+
+def _resolve_availability(obj: dict[str, Any]) -> tuple[bool, str]:
+    """Maps explicit availability strings and inStock/in_stock flags into (in_stock, availability_status)."""
+    for key in ("availability_status", "availability", "stockStatus", "stock_status", "status"):
+        raw_v = obj.get(key)
+        if isinstance(raw_v, str) and raw_v.strip():
+            mapped = _normalize_availability_text(raw_v)
+            if mapped is not None:
+                return mapped
+
+    # Check schema.org offers.availability too
+    offers = obj.get("offers")
+    if isinstance(offers, dict) and isinstance(offers.get("availability"), str):
+        mapped = _normalize_availability_text(offers["availability"])
+        if mapped is not None:
+            return mapped
+
+    for bkey in ("inStock", "in_stock", "available"):
+        if bkey in obj and obj[bkey] is not None:
+            v = obj[bkey]
+            if isinstance(v, bool):
+                return (True, "in_stock") if v else (False, "out_of_stock")
+            if isinstance(v, (int, float)):
+                return (True, "in_stock") if v > 0 else (False, "out_of_stock")
+            if isinstance(v, str):
+                mapped = _normalize_availability_text(v)
+                if mapped is not None:
+                    return mapped
+                vl = v.strip().lower()
+                if vl in ("false", "0", "no", "ні", "нет"):
+                    return False, "out_of_stock"
+                if vl in ("true", "1", "yes", "так", "да"):
+                    return True, "in_stock"
+
+    return True, "in_stock"
+
+
+_PACKAGING_HINT_RE = re.compile(r"(упаковк\w*|коробк\w*|пакет\w*|блістер\w*|блистер\w*)", re.IGNORECASE)
+
+
+def extract_packaging_from_text(
+    raw_specs: dict[str, str] | None = None,
+    raw_description: str = "",
+    explicit: str = "",
+) -> str:
+    """Returns packaging type ONLY if explicitly provided or mentioned in specs/description; otherwise ''."""
+    if explicit and explicit.strip():
+        return _clean_text(explicit)
+    if raw_specs:
+        for k, v in raw_specs.items():
+            kl = str(k or "").lower()
+            vs = _clean_text(str(v or ""))
+            if not vs:
+                continue
+            if any(tok in kl for tok in ("упаковк", "пакуван", "packaging", "тара")):
+                return vs
+            if _PACKAGING_HINT_RE.search(vs):
+                return vs[:100]
+    if raw_description and _PACKAGING_HINT_RE.search(raw_description):
+        for clause in re.split(r"[.;\n]+", raw_description):
+            if _PACKAGING_HINT_RE.search(clause):
+                cleaned = _clean_text(clause)
+                if cleaned:
+                    return cleaned[:100]
+    return ""
+
+
 def _infer_folder_group(title: str, category: str, explicit: str = "") -> str:
     if explicit and explicit.strip():
         return _clean_text(explicit)
@@ -315,8 +436,16 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
     if not title or len(title) < 2:
         return None
 
+    # STRICT NO-FAKE-DATA: only populate SKU from explicit SKU/article/vendorCode/code fields (never id/folder)
     sku = _clean_text(
-        str(obj.get("sku") or obj.get("article") or obj.get("code") or obj.get("vendorCode") or obj.get("id") or "")
+        str(
+            obj.get("sku")
+            or obj.get("article")
+            or obj.get("articul")
+            or obj.get("vendorCode")
+            or obj.get("code")
+            or ""
+        )
     )
     price = _parse_float(
         obj.get("price")
@@ -373,19 +502,31 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
     else:
         dimensions = extract_dimensions_from_text(specs, desc, title)
 
-    in_stock = True
-    if "inStock" in obj:
-        in_stock = bool(obj["inStock"])
-    elif "in_stock" in obj:
-        in_stock = bool(obj["in_stock"])
+    in_stock, availability_status = _resolve_availability(obj)
 
-    availability_status = str(obj.get("availability_status") or "").strip()
-    if not availability_status:
-        availability_status = "in_stock" if in_stock else "out_of_stock"
+    # STRICT NO-FAKE-DATA: only populate numeric stock_quantity when explicitly present
+    stock_quantity: int | None = None
+    for skey in ("stock_quantity", "stock", "quantity", "qty", "count", "remains", "zalishok"):
+        if skey in obj:
+            parsed_qty = _parse_int_optional(obj.get(skey))
+            if parsed_qty is not None:
+                stock_quantity = parsed_qty
+                break
 
-    mpn = _clean_text(str(obj.get("mpn") or "")) or sku
-    gtin = _clean_text(str(obj.get("gtin") or obj.get("ean") or obj.get("barcode") or ""))
-    packaging_type = _clean_text(str(obj.get("packaging_type") or ""))
+    min_order_qty = 1
+    for mkey in ("min_order_qty", "minOrderQty", "min_order", "minQty"):
+        if mkey in obj and obj.get(mkey) is not None:
+            min_order_qty = _parse_min_order_qty(obj.get(mkey))
+            break
+
+    # STRICT NO-FAKE-DATA: NEVER copy sku into mpn; only explicit fields
+    mpn = _clean_text(str(obj.get("mpn") or obj.get("manufacturerCode") or obj.get("partNumber") or ""))
+    gtin = _clean_text(str(obj.get("gtin") or obj.get("ean") or obj.get("barcode") or obj.get("upc") or ""))
+    packaging_type = extract_packaging_from_text(
+        specs,
+        desc,
+        explicit=str(obj.get("packaging_type") or obj.get("packaging") or ""),
+    )
     folder_group = _infer_folder_group(
         title=title,
         category=category,
@@ -405,6 +546,8 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
         raw_specs=specs,
         raw_images=images,
         in_stock=in_stock,
+        stock_quantity=stock_quantity,
+        min_order_qty=min_order_qty,
         wholesale_prices=wholesale_tiers,
         product_type=product_type,
         availability_status=availability_status,
@@ -590,15 +733,9 @@ def _extract_js_product_array(js_text: str, base_url: str) -> list[RawProductInp
                     obj["price"] = resolved_base
                 if resolved_tiers and not obj.get("wholesale_prices"):
                     obj["wholesale_prices"] = [t.model_dump() for t in resolved_tiers]
-        # Use folder as clean SKU if sku/article missing
-        if not obj.get("sku") and not obj.get("article") and obj.get("folder"):
-            obj["sku"] = str(obj["folder"]).upper()
+        # STRICT NO-FAKE-DATA: do NOT synthesize sku from folder/id
         item = _dict_to_raw_product(obj, base_url)
         if item:
-            if "inStock" in obj:
-                item.in_stock = bool(obj["inStock"])
-                if not item.in_stock:
-                    item.availability_status = "out_of_stock"
             out.append(item)
     return out
 
@@ -673,6 +810,42 @@ def _extract_onpage_cards(soup: BeautifulSoup, base_url: str) -> list[RawProduct
         sku = _clean_text((sku_el.get("data-sku") or sku_el.get_text()) if sku_el else "")
         sku = re.sub(r"^(?:арт\.?|sku|код)\s*:?\s*", "", sku, flags=re.IGNORECASE).strip()
 
+        mpn_el = card.select_one("[itemprop='mpn'], [data-mpn]")
+        mpn = _clean_text((mpn_el.get("data-mpn") or mpn_el.get("content") or mpn_el.get_text()) if mpn_el else "")
+
+        gtin_el = card.select_one("[itemprop='gtin'], [itemprop='gtin13'], [data-gtin], [data-ean]")
+        gtin = _clean_text(
+            (gtin_el.get("data-gtin") or gtin_el.get("data-ean") or gtin_el.get("content") or gtin_el.get_text())
+            if gtin_el
+            else ""
+        )
+
+        stock_qty: int | None = None
+        qty_el = card.select_one("[data-stock], [data-qty], [data-quantity]")
+        if qty_el:
+            for attr in ("data-stock", "data-qty", "data-quantity"):
+                if qty_el.get(attr) is not None:
+                    stock_qty = _parse_int_optional(qty_el.get(attr))
+                    if stock_qty is not None:
+                        break
+
+        in_stock = True
+        availability_status = "in_stock"
+        avail_el = card.select_one(".availability, .stock-status, .in-stock, .out-of-stock, [data-in-stock], [itemprop='availability']")
+        if avail_el:
+            avail_raw = str(
+                avail_el.get("data-in-stock")
+                or avail_el.get("content")
+                or avail_el.get("href")
+                or avail_el.get_text()
+                or ""
+            )
+            mapped_avail = _normalize_availability_text(avail_raw)
+            if mapped_avail is not None:
+                in_stock, availability_status = mapped_avail
+            elif avail_raw.strip().lower() in ("false", "0"):
+                in_stock, availability_status = False, "out_of_stock"
+
         desc_el = card.select_one(".description, .product-desc, .card-desc, p")
         desc = _clean_text(desc_el.get_text() if desc_el else "")
 
@@ -702,8 +875,14 @@ def _extract_onpage_cards(soup: BeautifulSoup, base_url: str) -> list[RawProduct
                 raw_description=desc,
                 raw_specs=specs,
                 raw_images=imgs,
+                in_stock=in_stock,
+                stock_quantity=stock_qty,
+                min_order_qty=1,
+                availability_status=availability_status,
                 dimensions=extract_dimensions_from_text(specs, desc, title),
-                mpn=sku,
+                mpn=mpn,
+                gtin=gtin,
+                packaging_type=extract_packaging_from_text(specs, desc),
                 folder_group=_infer_folder_group(title, ""),
             )
         )
@@ -919,11 +1098,12 @@ async def crawl_site_catalog(
                 if single.raw_title:
                     discovered = [single]
 
-    # Deduplicate by normalized title + sku
+    # Deduplicate by normalized title + sku (or first image when sku is empty)
     unique_all: list[RawProductInput] = []
     seen_keys: set[str] = set()
     for p in discovered:
-        key = f"{p.raw_title.lower().strip()}|{p.sku.lower().strip()}"
+        first_img = p.raw_images[0].lower().strip() if p.raw_images else ""
+        key = f"{p.raw_title.lower().strip()}|{p.sku.lower().strip() or first_img}"
         if key not in seen_keys:
             seen_keys.add(key)
             unique_all.append(p)

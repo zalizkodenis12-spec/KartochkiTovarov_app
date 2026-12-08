@@ -1,15 +1,17 @@
 /**
- * CartoApp Visual Live Autofill Engine v2.0.0 — Full-Form & Self-Healing Automation.
+ * CartoApp Visual Live Autofill Engine v2.2.0 — Real-Form, Universal Translator & Rubric Tree Engine.
  * Deeply tailored for Zakupka.com AND works universally across Prom.ua, Rozetka,
  * Bigl.ua, OLX, Хорошоп, OpenCart, and custom seller cabinets.
  *
  * Features:
+ * - Universal Translator Bridge (TRANSLATE_TEXT) for strict RU validation & multilingual sites (EN/PL/DE/FR/ES/CS/RO)
+ * - Strict No-Fake-Data policy: empty SKU, MPN, GTIN, Stock, Packaging, and unknown optional specs remain untouched
  * - Account tariff/plan detection (Free vs Paid) + automatic paywall modal safety
- * - Full «Основне» coverage: Тип, Код товару, Bilingual UK+RU Title & Description,
- *   Price + Wholesale tiers, Автопідбір + AI Rubric Selection, AI Dynamic Characteristics,
- *   Folder / Group selection + inline creation, Availability, Single-upload Photos
- * - Full «Додаткове» tab: MPN, conditional GTIN, Dimensions (L/W/H/Weight), Packaging
- * - Paid-plan tabs: «Мета-теги», «Інструкції», «Супутні товари»
+ * - Full «Основне» coverage: Тип toggle/radio, Код товару isolation, Bilingual/Multilingual Title & Description
+ *   (including ☐ Опис російською мовою checkbox), Price + Zakupka 5-row Wholesale + Min Order Qty,
+ *   Deep Rubric Engine (Автопідбір + Search + Multi-Level Category Tree up to 5 levels) + ALL Category Filters,
+ *   Folder modal/select + creation, Segmented Availability, Single-upload Photos
+ * - Full «Додаткове» tab & Paid-plan tabs («Мета-теги», «Інструкції», «Супутні товари»)
  * - 3-attempt Active Error Detection & Self-Healing Save Verification Loop
  */
 (function () {
@@ -128,7 +130,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v2.0 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v2.2 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -242,7 +244,105 @@
     });
   }
 
-  function getFieldContext(el) {
+  const translationCache = new Map();
+
+  function hasUkrainianChars(s) {
+    return /[\u0456\u0457\u0454\u0491\u0406\u0407\u0404\u0490]/.test(String(s || ''));
+  }
+
+  function stripHtmlToPlain(html) {
+    return String(html || '')
+      .replace(/<\s*br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|h[1-6])>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  async function requestTranslation(text, targetLang, isHtml = false) {
+    const src = String(text || '').trim();
+    if (!src) return '';
+    const lang = String(targetLang || 'ru').toLowerCase().trim();
+    const cacheKey = `${lang}|${isHtml ? '1' : '0'}|${src}`;
+    if (translationCache.has(cacheKey)) {
+      return translationCache.get(cacheKey);
+    }
+    const resp = await askBackground({
+      type: 'TRANSLATE_TEXT',
+      text: src,
+      target_lang: lang,
+      is_html: Boolean(isHtml),
+    });
+    const out = resp && resp.ok !== false && typeof resp.translated === 'string' ? resp.translated.trim() : '';
+    if (out) {
+      translationCache.set(cacheKey, out);
+      return out;
+    }
+    return '';
+  }
+
+  async function ensureRussianText(primaryRu, fallbackUk, isHtml = false) {
+    const ruStr = String(primaryRu || '').trim();
+    const ukStr = String(fallbackUk || '').trim();
+    if (ruStr && !hasUkrainianChars(ruStr)) {
+      return ruStr;
+    }
+    const source = ruStr || ukStr;
+    if (!source) return '';
+    const translated = await requestTranslation(source, 'ru', isHtml);
+    if (translated) return translated;
+    return source;
+  }
+
+  function detectExtraLanguage(ctx, el) {
+    const dataLang = String((el && el.getAttribute && el.getAttribute('data-lang')) || '')
+      .toLowerCase()
+      .trim();
+    const supported = ['en', 'pl', 'de', 'fr', 'es', 'cs', 'ro'];
+    if (dataLang === 'cz') return 'cs';
+    if (supported.includes(dataLang)) return dataLang;
+
+    const s = String(ctx || '').toLowerCase();
+    if (/(\(\s*en\s*\)|_en\b|\[en\]|-en\b|\benglish\b|англ)/i.test(s)) return 'en';
+    if (/(\(\s*pl\s*\)|_pl\b|\[pl\]|-pl\b|\bpolski\b|польськ)/i.test(s)) return 'pl';
+    if (/(\(\s*de\s*\)|_de\b|\[de\]|-de\b|\bdeutsch\b|німецьк)/i.test(s)) return 'de';
+    if (/(\(\s*fr\s*\)|_fr\b|\[fr\]|-fr\b|\bfrançais\b|\bfrench\b|французьк)/i.test(s)) return 'fr';
+    if (/(\(\s*es\s*\)|_es\b|\[es\]|-es\b|\bespañol\b|\bspanish\b|іспанськ)/i.test(s)) return 'es';
+    if (/(\(\s*(cs|cz)\s*\)|_(cs|cz)\b|\[(cs|cz)\]|-(cs|cz)\b|\bčeština\b|\bczech\b|чеськ)/i.test(s)) return 'cs';
+    if (/(\(\s*ro\s*\)|_ro\b|\[ro\]|-ro\b|\bromână\b|\bromanian\b|румунськ)/i.test(s)) return 'ro';
+    return '';
+  }
+
+  function isSafeLabelSibling(node) {
+    if (!node || node.nodeType !== 1) return false;
+    const tag = node.tagName;
+    if (/^(H[1-6]|INPUT|SELECT|TEXTAREA|BUTTON|FORM|TABLE|UL|OL)$/.test(tag)) return false;
+    if (
+      node.classList &&
+      (node.classList.contains('field') ||
+        node.classList.contains('form-group') ||
+        node.classList.contains('panel') ||
+        node.classList.contains('card'))
+    ) {
+      return false;
+    }
+    if (node.querySelector && node.querySelector('input, select, textarea')) return false;
+    const txt = (node.innerText || node.textContent || '').trim();
+    return txt.length > 0 && txt.length <= 90;
+  }
+
+  function countFormControls(container) {
+    if (!container || !container.querySelectorAll) return 0;
+    return container.querySelectorAll(
+      'input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="submit"]):not([type="button"]), select, textarea'
+    ).length;
+  }
+
+  function getTightFieldContext(el) {
     const doc = el.ownerDocument || document;
     const parts = [
       el.getAttribute('name') || '',
@@ -264,39 +364,29 @@
     const parentLabel = el.closest && el.closest('label');
     if (parentLabel) parts.push(parentLabel.innerText || parentLabel.textContent || '');
 
-    function isSafeLabelSibling(node) {
-      if (!node || node.nodeType !== 1) return false;
-      const tag = node.tagName;
-      if (/^(H[1-6]|INPUT|SELECT|TEXTAREA|BUTTON|FORM|TABLE|UL|OL)$/.test(tag)) return false;
-      if (node.classList && (node.classList.contains('field') || node.classList.contains('form-group') || node.classList.contains('panel') || node.classList.contains('card'))) {
-        return false;
-      }
-      if (node.querySelector && node.querySelector('input, select, textarea')) return false;
-      const txt = (node.innerText || node.textContent || '').trim();
-      return txt.length > 0 && txt.length <= 90;
-    }
-
     const prev = el.previousElementSibling;
     if (isSafeLabelSibling(prev)) {
       parts.push(prev.innerText || prev.textContent || '');
     }
-    if (el.parentElement && el.parentElement.previousElementSibling) {
+    if (el.parentElement && countFormControls(el.parentElement) <= 1 && el.parentElement.previousElementSibling) {
       const pprev = el.parentElement.previousElementSibling;
       if (isSafeLabelSibling(pprev)) {
         parts.push(pprev.innerText || pprev.textContent || '');
       }
     }
 
-    const row =
-      el.closest &&
-      el.closest('tr, .form-group, .field, .b-input, [class*="field"]');
-    if (row) {
-      const lblEl = row.querySelector('label, th, .label, [class*="label"], [class*="caption"]');
+    const fieldBox = el.closest && el.closest('.field, .form-group, .b-input, [class*="field"], tr');
+    if (fieldBox && countFormControls(fieldBox) <= 1) {
+      const lblEl = fieldBox.querySelector('label, th, .label, [class*="label"], [class*="caption"]');
       if (lblEl && lblEl !== el && !lblEl.contains(el)) {
-        parts.push((lblEl.innerText || lblEl.textContent || '').slice(0, 120));
+        parts.push((lblEl.innerText || lblEl.textContent || '').slice(0, 100));
       }
     }
     return parts.join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function getFieldContext(el) {
+    return getTightFieldContext(el);
   }
 
   function getCleanFieldLabel(el) {
@@ -614,29 +704,35 @@
 
   function fillProductType(card, coreElements) {
     const wantService = String(card.product_type || '').toLowerCase() === 'service';
-    const targetRx = wantService ? /(послуг|услуг|service)/i : /(^|\b)(товар|product|goods)(\b|$)/i;
+    const targetRx = wantService ? /^\s*(послуга|услуга|service)\s*$/i : /^\s*(товар|product|goods)\s*$/i;
     const typeGroupRx = /(тип\s*(позиц|товар)?|product_type|item_type|kind|\btype\b)/i;
 
     // 1. Radio buttons
-    const radios = queryAllDeep('input[type="radio"]').filter((el) => !el.disabled && (isVisible(el) || (el.closest('label') && isVisible(el.closest('label')))));
+    const radios = queryAllDeep('input[type="radio"]').filter(
+      (el) => !el.disabled && (isVisible(el) || (el.closest('label') && isVisible(el.closest('label'))))
+    );
     for (const r of radios) {
       const ctx = getFieldContext(r);
       const val = String(r.value || '').toLowerCase();
-      const parentTxt = (r.closest('label') && r.closest('label').innerText) || '';
-      const isMatchGroup = typeGroupRx.test(ctx) || /(товар|послуг|услуг)/i.test(parentTxt);
-      if (isMatchGroup && (targetRx.test(parentTxt) || targetRx.test(val) || targetRx.test(ctx))) {
+      const parentTxt = ((r.closest('label') && r.closest('label').innerText) || '').trim();
+      const isMatchGroup = typeGroupRx.test(ctx) || /^(товар|послуга|услуга)$/i.test(parentTxt);
+      if (isMatchGroup && (targetRx.test(parentTxt) || targetRx.test(val) || (wantService ? /service|послуг|услуг/i : /product|товар/i).test(val))) {
         setRadioChecked(r);
         coreElements.add(r);
         return true;
       }
     }
 
-    // 2. Toggle buttons inside a container labeled Тип
-    const containers = queryAllDeep('.field, .form-group, [class*="type"], [class*="radio"], [class*="toggle"]').filter(isVisible);
+    // 2. Toggle buttons inside a container labeled Тип (e.g. Zakupka segmented buttons Товар | Послуга)
+    const containers = queryAllDeep('.field, .form-group, [class*="type"], [class*="radio"], [class*="toggle"], [class*="segmented"], [role="radiogroup"]').filter(isVisible);
     for (const box of containers) {
       const head = box.querySelector('label, .label, legend, [class*="label"]');
-      if (!head || !/тип(\s+позиц|\s+товар)?$/i.test((head.innerText || '').replace(/\*/g, '').trim())) continue;
-      const btns = Array.from(box.querySelectorAll('button, [role="radio"], label')).filter(isVisible);
+      const headOk = head && /^тип(\s+(позиції|позиции|товару|товара))?$/i.test((head.innerText || '').replace(/\*/g, '').trim());
+      const btns = Array.from(box.querySelectorAll('button, a, [role="radio"], [role="button"], label')).filter(isVisible);
+      const hasBothTypes =
+        btns.some((b) => /^\s*товар\s*$/i.test((b.innerText || '').trim())) &&
+        btns.some((b) => /^\s*(послуга|услуга)\s*$/i.test((b.innerText || '').trim()));
+      if (!headOk && !hasBothTypes) continue;
       const hit = btns.find((b) => targetRx.test((b.innerText || '').trim()));
       if (hit) {
         clickLikeHuman(hit);
@@ -665,46 +761,71 @@
 
   async function fillBilingualTitles(card, coreElements, filled) {
     const titleUk = String(card.title_uk || '').trim();
-    const titleRu = String(card.title_ru || card.title_uk || '').trim();
-    if (!titleUk && !titleRu) return;
+    const rawTitleRu = String(card.title_ru || '').trim();
+    if (!titleUk && !rawTitleRu) return;
 
     const excludeTitleRx =
-      /(search|пошук|поиск|розділ|раздел|brand|бренд|виробник|производ|email|phone|тел|sku|артикул|код|login|парол|\bmeta\b|meta[_-]?(title|desc|key)|мета[-\s]?(тег|заголов|опис|ключ)|seo|папк|folder|груп|group|упаков|характер|spec)/i;
-    const includeTitleRx = /(name_uk|title_uk|name_ru|title_ru|product.?name|назв|наимен|заголов|\bname\b|\btitle\b)/i;
+      /(search|пошук|поиск|розділ|раздел|brand|бренд|виробник|производ|email|phone|тел|\bsku\b|article|artikul|артикул|код\s*товар|код\s*позиц|\bcode\b|login|парол|\bmeta\b|meta[_-]?(title|desc|key)|мета[-\s]?(тег|заголов|опис|ключ)|seo|папк|folder|груп|group|упаков|характер|spec|price|цін|цен|націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн|min_order)/i;
+    const includeTitleRx =
+      /(name_uk|name_ua|title_uk|title_ua|name_ru|title_ru|product.?name|назв|наимен|заголов|(?:^|[\s_\-\[\(])(name|title|nazwa|titel|titre|t[ií]tulo|n[aá]zev|nume)(?:$|[\s_\-\]\)\d]))/i;
 
-    const allTitleInputs = getVisibleTextInputs().filter((el) => {
-      const ctx = getFieldContext(el);
-      return includeTitleRx.test(ctx) && !excludeTitleRx.test(ctx);
+    const ukTitleRx =
+      /(назва\s*\(\s*ua\s*\)|назва\s*\(\s*укр\s*\)|назва\s+товару\s*\(\s*(ua|укр)\s*\)|name_uk|name_ua|title_uk|title_ua|\[uk\]|\[ua\]|_uk\b|_ua\b|\(\s*ua\s*\)|\(\s*укр\s*\)|україн)/i;
+    const ruTitleRx =
+      /(назва\s*\(\s*ru\s*\)|назва\s*\(\s*рос\s*\)|название\s*\(\s*ru\s*\)|назва\s+товару\s*\(\s*(ru|рос)\s*\)|name_ru|title_ru|\[ru\]|_ru\b|\(\s*ru\s*\)|\(\s*рос\s*\)|\(\s*рус\s*\)|русск|російськ)/i;
+
+    const candidateInputs = getVisibleTextInputs().filter((el) => {
+      if (coreElements.has(el) || el.type === 'number') return false;
+      const ctx = getTightFieldContext(el);
+      if (excludeTitleRx.test(ctx)) return false;
+      return includeTitleRx.test(ctx);
     });
 
-    const ukRx = /(_uk\b|_ua\b|\[uk\]|\[ua\]|укр|\(ua\)|\(укр\)|україн)/i;
-    const ruRx = /(_ru\b|\[ru\]|рос|рус|\(ru\)|\(рос\)|\(рус\)|русск|російськ)/i;
-
-    let ukEl = allTitleInputs.find((el) => ukRx.test(getFieldContext(el)));
-    let ruEl = allTitleInputs.find((el) => ruRx.test(getFieldContext(el)) && el !== ukEl);
-
-    if (!ukEl && allTitleInputs.length >= 1) {
-      ukEl = allTitleInputs.find((el) => el !== ruEl) || allTitleInputs[0];
+    function getInputLangTag(el) {
+      const dl = String(el.getAttribute('data-lang') || '').toLowerCase().trim();
+      if (dl === 'uk' || dl === 'ua') return 'uk';
+      if (dl === 'ru') return 'ru';
+      const ctx = getTightFieldContext(el);
+      const extra = detectExtraLanguage(ctx, el);
+      if (extra) return extra;
+      const isUk = ukTitleRx.test(ctx);
+      const isRu = ruTitleRx.test(ctx);
+      if (isUk && !isRu) return 'uk';
+      if (isRu && !isUk) return 'ru';
+      return '';
     }
-    if (!ruEl && allTitleInputs.length >= 2) {
-      ruEl = allTitleInputs.find((el) => el !== ukEl);
+
+    let ukEl = candidateInputs.find((el) => getInputLangTag(el) === 'uk') || null;
+    let ruEl = candidateInputs.find((el) => el !== ukEl && getInputLangTag(el) === 'ru') || null;
+
+    // Generic untagged title field (e.g. OLX single-language title) -> only assign to ukEl if not RU or extra lang
+    if (!ukEl) {
+      ukEl = candidateInputs.find((el) => el !== ruEl && getInputLangTag(el) === '') || null;
     }
 
-    // Fallback for forms (e.g. Zakupka) where title inputs have generic names/placeholders or sit inside a shared panel
+    // Careful fallback for forms with unlabeled title inputs (strictly excluding SKU / Код товару / coreElements)
     if (!ukEl) {
       const fallbackCandidates = getVisibleTextInputs().filter((el) => {
         if (coreElements.has(el) || el.type === 'number') return false;
+        const tightCtx = getTightFieldContext(el);
+        if (excludeTitleRx.test(tightCtx)) return false;
+        const lang = getInputLangTag(el);
+        if (lang && lang !== 'uk') return false;
         const own = `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
-        if (/(search|пошук|поиск|price|цін|цен|sku|артикул|код|code|mpn|gtin|length|width|height|weight|вага|довжин|ширин|висот|email|phone|тел|url|http)/i.test(own)) {
+        if (/(search|пошук|поиск|price|цін|цен|sku|артикул|код|code|mpn|gtin|length|width|height|weight|вага|довжин|ширин|висот|email|phone|тел|url|http|markup|націнк|залишок|stock)/i.test(own)) {
           return false;
         }
         const rect = el.getBoundingClientRect();
         return rect.width >= 180;
       });
       if (fallbackCandidates.length >= 1) ukEl = fallbackCandidates[0];
-      if (!ruEl && fallbackCandidates.length >= 2) ruEl = fallbackCandidates[1];
+      if (!ruEl && fallbackCandidates.length >= 2) {
+        const second = fallbackCandidates[1];
+        if (getInputLangTag(second) !== 'uk') ruEl = second;
+      }
     }
 
+    // 1. Fill Ukrainian Title (NEVER put title_ru into ukEl!)
     if (ukEl && titleUk) {
       highlightEl(ukEl);
       setNativeValue(ukEl, titleUk);
@@ -713,37 +834,59 @@
       await sleep(180);
     }
 
-    if (ruEl && titleRu) {
-      highlightEl(ruEl);
-      setNativeValue(ruEl, titleRu);
-      coreElements.add(ruEl);
-      if (!filled.includes('title_ru')) filled.push('title_ru');
-      await sleep(180);
-      return;
+    // 2. Fill Russian Title (NEVER put Ukrainian characters into ruEl — auto-translate via TRANSLATE_TEXT!)
+    if (ruEl) {
+      const pureRuTitle = await ensureRussianText(rawTitleRu, titleUk, false);
+      if (pureRuTitle) {
+        highlightEl(ruEl);
+        setNativeValue(ruEl, pureRuTitle);
+        coreElements.add(ruEl);
+        if (!filled.includes('title_ru')) filled.push('title_ru');
+        await sleep(180);
+      }
     }
 
-    // Check if there is a language switcher (УКР/РОС or UA/RU) right next to the title input
-    if (ukEl && titleRu && !ruEl) {
+    // 3. Fill any additional language-tagged title fields (en, pl, de, fr, es, cs, ro) on multilingual sites
+    const extraTitleInputs = candidateInputs.filter((el) => el !== ukEl && el !== ruEl && !coreElements.has(el));
+    for (const el of extraTitleInputs) {
+      const lang = getInputLangTag(el);
+      if (!lang || lang === 'uk' || lang === 'ru') continue;
+      const translatedTitle = await requestTranslation(titleUk || rawTitleRu, lang, false);
+      if (translatedTitle) {
+        highlightEl(el);
+        setNativeValue(el, translatedTitle);
+        coreElements.add(el);
+        const tag = `title_${lang}`;
+        if (!filled.includes(tag)) filled.push(tag);
+        await sleep(160);
+      }
+    }
+
+    // 4. Language switcher tabs (УКР/РОС or UA/RU) right next to a single title input
+    if (ukEl && !ruEl) {
       const block = ukEl.closest('.field, .form-group, .panel, .card, [class*="name"], [class*="title"]');
       if (block) {
         const langBtns = Array.from(block.querySelectorAll('button, a, [role="tab"], span')).filter(isVisible);
         const ruTab = langBtns.find((b) => /^(рос|рус|ru|російською|на русском)$/i.test((b.innerText || '').trim()));
         const ukTab = langBtns.find((b) => /^(укр|ua|українською)$/i.test((b.innerText || '').trim()));
         if (ruTab) {
-          clickLikeHuman(ruTab);
-          await sleep(350);
-          const ruInputNow =
-            getVisibleTextInputs(block).find((el) => el !== ukEl && !excludeTitleRx.test(getFieldContext(el))) ||
-            (isVisible(ukEl) ? ukEl : null);
-          if (ruInputNow) {
-            highlightEl(ruInputNow);
-            setNativeValue(ruInputNow, titleRu);
-            coreElements.add(ruInputNow);
-            if (!filled.includes('title_ru')) filled.push('title_ru');
-          }
-          if (ukTab) {
-            clickLikeHuman(ukTab);
-            await sleep(200);
+          const pureRuTitle = await ensureRussianText(rawTitleRu, titleUk, false);
+          if (pureRuTitle) {
+            clickLikeHuman(ruTab);
+            await sleep(350);
+            const ruInputNow =
+              getVisibleTextInputs(block).find((el) => el !== ukEl && !coreElements.has(el) && !excludeTitleRx.test(getTightFieldContext(el))) ||
+              (isVisible(ukEl) ? ukEl : null);
+            if (ruInputNow) {
+              highlightEl(ruInputNow);
+              setNativeValue(ruInputNow, pureRuTitle);
+              coreElements.add(ruInputNow);
+              if (!filled.includes('title_ru')) filled.push('title_ru');
+            }
+            if (ukTab) {
+              clickLikeHuman(ukTab);
+              await sleep(200);
+            }
           }
         }
       }
@@ -760,7 +903,6 @@
           doc.body.innerHTML = htmlContent;
           doc.body.dispatchEvent(new Event('input', { bubbles: true }));
           doc.body.dispatchEvent(new Event('change', { bubbles: true }));
-          // Sync TinyMCE if available
           try {
             if (window.tinymce && typeof window.tinymce.triggerSave === 'function') {
               window.tinymce.triggerSave();
@@ -819,7 +961,7 @@
     for (const ta of tas) {
       const ctx = getFieldContext(ta);
       if (/(meta|мета|seo|keyword|ключ|тег|інструкц|инструкц)/i.test(ctx)) continue;
-      if (/(desc|опис|текст|text|content|body)/i.test(ctx) || results.length === 0) {
+      if (/(desc|опис|opis|beschreibung|popis|descriere|текст|text|content|body)/i.test(ctx) || results.length === 0) {
         results.push(ta);
       }
     }
@@ -832,19 +974,46 @@
       String(card.description_html_uk || '').trim() ||
       (descPlainUk ? `<p>${descPlainUk.replace(/\n+/g, '</p><p>')}</p>` : '');
 
-    const descPlainRu = String(card.description_ru || descPlainUk || '').trim();
-    const descHtmlRu =
+    const rawDescPlainRu = String(card.description_ru || '').trim();
+    const rawDescHtmlRu =
       String(card.description_html_ru || '').trim() ||
-      (card.description_ru ? `<p>${String(card.description_ru).replace(/\n+/g, '</p><p>')}</p>` : descHtmlUk);
+      (rawDescPlainRu ? `<p>${rawDescPlainRu.replace(/\n+/g, '</p><p>')}</p>` : '');
 
-    if (!descPlainUk && !descHtmlUk) return;
+    if (!descPlainUk && !descHtmlUk && !rawDescPlainRu && !rawDescHtmlRu) return;
+
+    async function getPureRussianDesc() {
+      const htmlRu = await ensureRussianText(rawDescHtmlRu, descHtmlUk || descPlainUk, true);
+      let plainRu = '';
+      if (rawDescPlainRu && !hasUkrainianChars(rawDescPlainRu)) {
+        plainRu = rawDescPlainRu;
+      } else if (htmlRu && !hasUkrainianChars(stripHtmlToPlain(htmlRu))) {
+        plainRu = stripHtmlToPlain(htmlRu);
+      } else {
+        plainRu = await ensureRussianText(rawDescPlainRu, descPlainUk || stripHtmlToPlain(descHtmlUk), false);
+      }
+      return {
+        html: htmlRu || (plainRu ? `<p>${plainRu.replace(/\n+/g, '</p><p>')}</p>` : ''),
+        plain: plainRu || stripHtmlToPlain(htmlRu),
+      };
+    }
 
     const editors = findDescriptionEditors(null);
-    const ruRx = /(_ru\b|\[ru\]|data-lang="ru"|рос|рус|російськ|на русском)/i;
-    const ukEditor = editors.find((el) => !ruRx.test(getFieldContext(el))) || editors[0];
-    let ruEditor = editors.find((el) => el !== ukEditor && ruRx.test(getFieldContext(el)));
+    const ruRx = /(_ru\b|\[ru\]|data-lang="ru"|\(\s*ru\s*\)|рос|рус|російськ|на русском)/i;
+    function getEditorLang(el) {
+      const dl = String(el.getAttribute('data-lang') || '').toLowerCase().trim();
+      if (dl === 'uk' || dl === 'ua') return 'uk';
+      if (dl === 'ru') return 'ru';
+      const ctx = getTightFieldContext(el);
+      const extra = detectExtraLanguage(ctx, el);
+      if (extra) return extra;
+      if (ruRx.test(ctx)) return 'ru';
+      return 'uk';
+    }
 
-    if (ukEditor) {
+    const ukEditor = editors.find((el) => getEditorLang(el) === 'uk') || editors[0];
+    let ruEditor = editors.find((el) => el !== ukEditor && getEditorLang(el) === 'ru');
+
+    if (ukEditor && (descHtmlUk || descPlainUk)) {
       if (setRichEditorContent(ukEditor, descHtmlUk, descPlainUk)) {
         coreElements.add(ukEditor);
         if (!filled.includes('description_uk')) filled.push('description_uk');
@@ -852,24 +1021,25 @@
       }
     }
 
-    // If RU editor is already visible, fill it directly
-    if (ruEditor && (descHtmlRu || descPlainRu)) {
-      if (setRichEditorContent(ruEditor, descHtmlRu, descPlainRu)) {
-        coreElements.add(ruEditor);
-        if (!filled.includes('description_ru')) filled.push('description_ru');
-        await sleep(200);
-        return;
+    // Fill Russian description if already visible
+    if (ruEditor) {
+      const pureRu = await getPureRussianDesc();
+      if (pureRu.html || pureRu.plain) {
+        if (setRichEditorContent(ruEditor, pureRu.html, pureRu.plain)) {
+          coreElements.add(ruEditor);
+          if (!filled.includes('description_ru')) filled.push('description_ru');
+          await sleep(200);
+        }
       }
-    }
-
-    // Otherwise look for "Опис російською" / "Описание на русском" / "Російською" / "RU" button near description block
-    if (descHtmlRu || descPlainRu) {
+    } else {
+      // Look for checkbox `☐ Опис (російською мовою)` OR button/tab to reveal RU description editor
       const descContainer =
         (ukEditor && ukEditor.closest('.panel, .card, .field, .form-group, [class*="desc"], [class*="editor"]')) || document;
+
+      const ruDescToggleRx =
+        /(опис\s*\(?\s*російськ|описание\s*\(?\s*на\s*русск|додати\s*опис\s*російськ|російською\s*мовою|на\s*русском|опис\s*\(\s*ru\s*\)|описание\s*\(\s*ru\s*\))/i;
       const ruBtnPatterns = [
-        /опис\s*російськ/i,
-        /описание\s*на\s*русск/i,
-        /додати\s*опис\s*російськ/i,
+        ruDescToggleRx,
         /російською/i,
         /на\s*русском/i,
         /^русский$/i,
@@ -878,47 +1048,122 @@
         /^ru$/i,
       ];
 
-      let ruToggleBtn = null;
-      const localBtns = queryAllDeep('button, a, [role="button"], [role="tab"], label', descContainer).filter(isVisible);
-      for (const rx of ruBtnPatterns) {
-        ruToggleBtn = localBtns.find((b) => rx.test((b.innerText || b.textContent || '').trim()));
-        if (ruToggleBtn) break;
-      }
-      if (!ruToggleBtn && descContainer !== document) {
-        // Fallback: search page-wide specifically for "Опис російською" / "Описание на русском"
-        const pageBtns = queryAllDeep('button, a, [role="button"]').filter(isVisible);
-        ruToggleBtn = pageBtns.find((b) =>
-          /(опис\s*російськ|описание\s*на\s*русск|додати\s*опис\s*російськ)/i.test((b.innerText || '').trim())
+      // 1) Checkboxes FIRST (exact real Zakupka pattern: `☐ Опис (російською мовою)`)
+      function findRuDescCheckbox(scope) {
+        const cbs = queryAllDeep('input[type="checkbox"]', scope).filter(
+          (cb) => !cb.disabled && (isVisible(cb) || (cb.closest('label') && isVisible(cb.closest('label'))))
+        );
+        return (
+          cbs.find((cb) => {
+            const lblText = ((cb.closest('label') && cb.closest('label').innerText) || '').trim();
+            const parentText = ((cb.parentElement && cb.parentElement.innerText) || '').slice(0, 120);
+            const combined = `${getTightFieldContext(cb)} ${lblText} ${parentText}`;
+            return ruDescToggleRx.test(combined);
+          }) || null
         );
       }
 
-      if (ruToggleBtn) {
-        clickLikeHuman(ruToggleBtn);
-        await sleep(450);
+      let ruCb = findRuDescCheckbox(descContainer) || (descContainer !== document ? findRuDescCheckbox(document) : null);
+
+      let triggered = false;
+      if (ruCb) {
+        setCheckboxState(ruCb, true);
+        coreElements.add(ruCb);
+        triggered = true;
+      } else {
+        // 2) Fallback: clickable label (pointing to checkbox), button, link, or tab
+        let ruToggleBtn = null;
+        const localBtns = queryAllDeep('button, a, [role="button"], [role="tab"], label', descContainer).filter(isVisible);
+        for (const rx of ruBtnPatterns) {
+          ruToggleBtn = localBtns.find((b) => rx.test((b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim()));
+          if (ruToggleBtn) break;
+        }
+        if (!ruToggleBtn && descContainer !== document) {
+          const pageBtns = queryAllDeep('button, a, [role="button"], label').filter(isVisible);
+          ruToggleBtn = pageBtns.find((b) =>
+            ruDescToggleRx.test((b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim())
+          );
+        }
+
+        if (ruToggleBtn) {
+          // If it's a <label> tied to a checkbox, check the checkbox directly
+          let linkedCb = ruToggleBtn.tagName === 'LABEL' ? ruToggleBtn.querySelector('input[type="checkbox"]') : null;
+          if (!linkedCb && ruToggleBtn.tagName === 'LABEL' && ruToggleBtn.htmlFor) {
+            try {
+              const targetEl = (ruToggleBtn.ownerDocument || document).getElementById(ruToggleBtn.htmlFor);
+              if (targetEl && targetEl.type === 'checkbox') linkedCb = targetEl;
+            } catch (_e) {}
+          }
+          if (linkedCb) {
+            setCheckboxState(linkedCb, true);
+            coreElements.add(linkedCb);
+          } else {
+            clickLikeHuman(ruToggleBtn);
+          }
+          triggered = true;
+        }
+      }
+
+      if (triggered) {
+        // Wait 750ms for Zakupka's second rich-text editor (TinyMCE/CKEditor/contenteditable/textarea) to mount
+        await sleep(750);
         const usedSet = new Set(ukEditor ? [ukEditor] : []);
         const newEditors = findDescriptionEditors(usedSet);
-        ruEditor = newEditors.find((el) => ruRx.test(getFieldContext(el))) || newEditors[0];
+        ruEditor = newEditors.find((el) => getEditorLang(el) === 'ru') || newEditors[0];
         if (ruEditor) {
-          if (setRichEditorContent(ruEditor, descHtmlRu, descPlainRu)) {
-            coreElements.add(ruEditor);
-            if (!filled.includes('description_ru')) filled.push('description_ru');
-            await sleep(200);
+          const pureRu = await getPureRussianDesc();
+          if (pureRu.html || pureRu.plain) {
+            if (setRichEditorContent(ruEditor, pureRu.html, pureRu.plain)) {
+              coreElements.add(ruEditor);
+              if (!filled.includes('description_ru')) filled.push('description_ru');
+              await sleep(200);
+            }
           }
+        }
+      }
+    }
+
+    // Fill any additional language-tagged description editors (en, pl, de, fr, es, cs, ro)
+    const remainingEditors = findDescriptionEditors(coreElements);
+    for (const ed of remainingEditors) {
+      const lang = getEditorLang(ed);
+      if (!lang || lang === 'uk' || lang === 'ru') continue;
+      const isRich = ed.tagName !== 'TEXTAREA' || /html/i.test(getFieldContext(ed));
+      const translated = await requestTranslation(
+        isRich ? descHtmlUk || descPlainUk : descPlainUk || stripHtmlToPlain(descHtmlUk),
+        lang,
+        isRich
+      );
+      if (translated) {
+        const htmlVal = isRich ? translated : `<p>${translated.replace(/\n+/g, '</p><p>')}</p>`;
+        const plainVal = isRich ? stripHtmlToPlain(translated) : translated;
+        if (setRichEditorContent(ed, htmlVal, plainVal)) {
+          coreElements.add(ed);
+          const tag = `description_${lang}`;
+          if (!filled.includes(tag)) filled.push(tag);
+          await sleep(180);
         }
       }
     }
   }
 
   async function fillPriceAndWholesale(card, coreElements, filled) {
+    // Protect Націнка (markup) so we NEVER touch it
+    const markupEl = findBestInput((ctx) => /(націнк|наценк|markup|margin)/i.test(ctx));
+    if (markupEl) coreElements.add(markupEl);
+
+    let mainPriceEl = null;
     if (card.price !== null && card.price !== undefined && String(card.price).trim() !== '') {
-      const priceEl = findBestInput(
+      mainPriceEl = findBestInput(
         (ctx) => /(price|цін|цен|вартіст|стоимост)/i.test(ctx),
-        (ctx) => /(old|стар|discount|зниж|скид|опт|wholesale|from|від|от\b|до\b|max|min|пошук|поиск|кільк|колич|qty|шт)/i.test(ctx)
+        (ctx, el) =>
+          coreElements.has(el) ||
+          /(old|стар|discount|зниж|скид|опт|wholesale|from|від|от\b|до\b|max|min|пошук|поиск|кільк|колич|qty|шт|націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн)/i.test(ctx)
       );
-      if (priceEl) {
-        highlightEl(priceEl);
-        setNativeValue(priceEl, String(card.price));
-        coreElements.add(priceEl);
+      if (mainPriceEl) {
+        highlightEl(mainPriceEl);
+        setNativeValue(mainPriceEl, String(card.price));
+        coreElements.add(mainPriceEl);
         if (!filled.includes('price')) filled.push('price');
         await sleep(200);
       }
@@ -926,46 +1171,81 @@
 
     // Wholesale tiers: card.wholesale_prices = [{ min_qty, price }, ...]
     if (Array.isArray(card.wholesale_prices) && card.wholesale_prices.length > 0) {
+      const inputsBeforeWs = new Set(getVisibleTextInputs());
       const checkboxes = queryAllDeep('input[type="checkbox"]').filter(
         (el) => !el.disabled && (isVisible(el) || (el.closest('label') && isVisible(el.closest('label'))))
       );
-      const wsCheck = checkboxes.find((cb) => /(оптов|wholesale)/i.test(getFieldContext(cb)));
+      const wsCheck = checkboxes.find((cb) => {
+        const lblTxt = ((cb.closest('label') && cb.closest('label').innerText) || '').trim();
+        return /(оптов|wholesale)/i.test(`${getFieldContext(cb)} ${lblTxt}`);
+      });
       if (wsCheck) {
         setCheckboxState(wsCheck, true);
         coreElements.add(wsCheck);
-        await sleep(500);
+        await sleep(550);
       } else {
-        // Fallback: clickable label/button "Оптові ціни"
         const wsToggle = queryAllDeep('label, button, a').find(
           (el) => isVisible(el) && /(оптові\s*ціни|оптовые\s*цены)/i.test((el.innerText || '').trim())
         );
         if (wsToggle) {
           clickLikeHuman(wsToggle);
-          await sleep(500);
+          await sleep(550);
         }
       }
 
       // Locate wholesale section container (strictly container elements, never input/label/button!)
       const wsContainer =
-        queryAllDeep('[data-wholesale], div[id*="wholesale"], div[class*="wholesale"], section[id*="wholesale"], fieldset[id*="wholesale"], div[id*="opt_price"]').find(
+        queryAllDeep('[data-wholesale], div[id*="wholesale"], div[class*="wholesale"], section[id*="wholesale"], fieldset[id*="wholesale"], div[id*="opt_price"], div[class*="opt-price"]').find(
           (el) => isVisible(el) && !/^(INPUT|LABEL|BUTTON|A)$/.test(el.tagName)
         ) ||
         (wsCheck && wsCheck.closest('.panel, .card, .field, [class*="price"]')) ||
         document;
 
-      function getWholesaleRows() {
-        const rows = queryAllDeep('.wholesale-row, [data-wholesale-row], .opt-row, tr', wsContainer).filter((r) => {
-          if (!isVisible(r)) return false;
-          const ins = getVisibleTextInputs(r);
-          return ins.length >= 2;
-        });
-        if (rows.length > 0) return rows;
+      const wsRowTextRx = /(при\s+мін\.\s*замовлен|при\s+мин\.\s*заказ|грн\s+при\s+мін|від\s+.*шт|от\s+.*шт)/i;
 
-        // Fallback: pair up inputs inside wsContainer whose context mentions wholesale/opt
-        const wsInputs = getVisibleTextInputs(wsContainer).filter((el) => !coreElements.has(el));
+      function getWholesaleRows() {
+        // Strategy A: exact Zakupka / marketplace row text pattern with 2 inputs per row
+        // e.g. `[ <input> ] грн при мін. замовленні [ <input> ] шт.`
+        const allRowCandidates = queryAllDeep('div, tr, li, p, .wholesale-row, [data-wholesale-row], .opt-row', wsContainer).filter(
+          (r) => {
+            if (!isVisible(r)) return false;
+            const txt = (r.innerText || r.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!txt || txt.length > 160 || !wsRowTextRx.test(txt)) return false;
+            const ins = getVisibleTextInputs(r).filter((el) => el !== mainPriceEl && el !== markupEl);
+            return ins.length === 2;
+          }
+        );
+        // Keep only innermost matching containers (avoid parent wrapper if a child also matched)
+        const exactTextRows = allRowCandidates.filter(
+          (r) => !allRowCandidates.some((other) => other !== r && r.contains(other))
+        );
+        if (exactTextRows.length > 0) return exactTextRows;
+
+        // Strategy B: semantic wholesale row classes/attributes
+        const semanticRows = queryAllDeep('.wholesale-row, [data-wholesale-row], .opt-row, tr', wsContainer).filter((r) => {
+          if (!isVisible(r)) return false;
+          const ins = getVisibleTextInputs(r).filter((el) => el !== mainPriceEl && el !== markupEl);
+          return ins.length >= 2 && ins.length <= 3;
+        });
+        if (semanticRows.length > 0) return semanticRows;
+
+        // Strategy C: newly revealed visible empty inputs after checking Оптові ціни, paired 2-by-2
+        const newlyVisible = getVisibleTextInputs(wsContainer).filter((el) => {
+          if (el === mainPriceEl || el === markupEl || coreElements.has(el)) return false;
+          if (!inputsBeforeWs.has(el)) return true;
+          return false;
+        });
+        const pool =
+          newlyVisible.length >= 2
+            ? newlyVisible
+            : getVisibleTextInputs(wsContainer).filter((el) => {
+                if (el === mainPriceEl || el === markupEl || coreElements.has(el)) return false;
+                const ctx = getFieldContext(el);
+                return !/(націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн|min_order)/i.test(ctx);
+              });
         const syntheticRows = [];
-        for (let i = 0; i + 1 < wsInputs.length; i += 2) {
-          syntheticRows.push({ _pair: [wsInputs[i], wsInputs[i + 1]] });
+        for (let i = 0; i + 1 < pool.length; i += 2) {
+          syntheticRows.push({ _pair: [pool[i], pool[i + 1]], _text: (pool[i].parentElement && pool[i].parentElement.innerText) || '' });
         }
         return syntheticRows;
       }
@@ -994,13 +1274,51 @@
         const row = rows[idx];
         if (!row) break;
 
-        const rowInputs = row._pair ? row._pair : getVisibleTextInputs(row);
+        const rowInputs = row._pair
+          ? row._pair
+          : getVisibleTextInputs(row).filter((el) => el !== mainPriceEl && el !== markupEl);
         if (rowInputs.length < 2) continue;
 
-        let priceInp = rowInputs.find((el) => /(price|цін|цен)/i.test(getFieldContext(el)));
-        let qtyInp = rowInputs.find((el) => el !== priceInp && /(qty|min|кільк|колич|від|от\b|шт|count)/i.test(getFieldContext(el)));
-        if (!priceInp) priceInp = rowInputs[0];
-        if (!qtyInp) qtyInp = rowInputs.find((el) => el !== priceInp) || rowInputs[1];
+        const rowText = (row._text || (row.innerText || row.textContent || '')).replace(/\s+/g, ' ').toLowerCase();
+        const ownCtx = (el) =>
+          `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
+        const ctx0 = ownCtx(rowInputs[0]);
+        const ctx1 = ownCtx(rowInputs[1]);
+
+        let priceInp = null;
+        let qtyInp = null;
+
+        // 1. Explicit per-input attributes (name / id / placeholder / aria-label)
+        const priceAttrRx = /(price|цін|цен)/i;
+        const qtyAttrRx = /(qty|min|мін|мин|кільк|колич|від|от\b|шт|count)/i;
+        const p0 = priceAttrRx.test(ctx0) && !qtyAttrRx.test(ctx0);
+        const q0 = qtyAttrRx.test(ctx0) && !priceAttrRx.test(ctx0);
+        const p1 = priceAttrRx.test(ctx1) && !qtyAttrRx.test(ctx1);
+        const q1 = qtyAttrRx.test(ctx1) && !priceAttrRx.test(ctx1);
+
+        if (p0 || q1) {
+          priceInp = rowInputs[0];
+          qtyInp = rowInputs[1];
+        } else if (q0 || p1) {
+          qtyInp = rowInputs[0];
+          priceInp = rowInputs[1];
+        } else {
+          // 2. Detect order from inline row text:
+          // Zakupka: `[price] грн при мін. замовленні [qty] шт.` -> грн comes before шт!
+          // Alternate: `від [qty] шт — [price] грн` -> шт comes before грн!
+          const idxGrn = rowText.search(/(грн|uah|₴|цін|цен)/i);
+          const idxSht = rowText.search(/(шт|од\.|pcs)/i);
+          if (/грн\s+при\s+мін|грн\s+при\s+мин/i.test(rowText)) {
+            priceInp = rowInputs[0];
+            qtyInp = rowInputs[1];
+          } else if (idxSht >= 0 && idxGrn >= 0 && idxSht < idxGrn) {
+            qtyInp = rowInputs[0];
+            priceInp = rowInputs[1];
+          } else {
+            priceInp = rowInputs[0];
+            qtyInp = rowInputs[1];
+          }
+        }
 
         if (priceInp && tier.price !== undefined && tier.price !== null) {
           highlightEl(priceInp);
@@ -1016,14 +1334,58 @@
         await sleep(160);
       }
 
+      // Register any remaining empty wholesale inputs in coreElements so specs/heal never touch them
+      const allWsRowsAfter = getWholesaleRows();
+      for (const r of allWsRowsAfter) {
+        const ins = r._pair ? r._pair : getVisibleTextInputs(r);
+        for (const el of ins) coreElements.add(el);
+      }
+
       if (tiersFilled > 0) {
         filled.push(`wholesale_prices:${tiersFilled}`);
       }
     }
+
+    // Minimum Order Quantity (`Вказати розмір мінімального замовлення` -> default "1")
+    const minOrderVal = String(
+      card.min_order_qty !== undefined && card.min_order_qty !== null && String(card.min_order_qty).trim() !== ''
+        ? card.min_order_qty
+        : 1
+    );
+    const minOrderTriggerRx =
+      /(вказати\s+розмір\s+мінімального\s+замовлення|указать\s+размер\s+минимального\s+заказа|мінімальне\s+замовлення|минимальный\s+заказ)/i;
+
+    const inputsBeforeMin = new Set(getVisibleTextInputs());
+    const minOrderLink = queryAllDeep('a, button, [role="button"], span').find((el) => {
+      if (!isVisible(el)) return false;
+      if (el.closest('label') && el.closest('label').querySelector('input[type="checkbox"]')) return false;
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return txt.length > 0 && txt.length <= 80 && minOrderTriggerRx.test(txt);
+    });
+
+    if (minOrderLink) {
+      clickLikeHuman(minOrderLink);
+      await sleep(350);
+    }
+
+    let minOrderInp =
+      findBestInput(
+        (ctx) => /(мінімальн|минимальн|min_order|minorder|min_qty)/i.test(ctx),
+        (ctx, el) => coreElements.has(el) || /(оптов|wholesale|цін|цен|price|націнк|наценк|markup)/i.test(ctx)
+      ) ||
+      getVisibleTextInputs().find((el) => !inputsBeforeMin.has(el) && !coreElements.has(el));
+
+    if (minOrderInp) {
+      highlightEl(minOrderInp);
+      setNativeValue(minOrderInp, minOrderVal);
+      coreElements.add(minOrderInp);
+      if (!filled.includes('min_order_qty')) filled.push('min_order_qty');
+      await sleep(160);
+    }
   }
 
   // =========================================================================
-  // 4. SMART AI RUBRIC / CATEGORY SELECTION + DYNAMIC CHARACTERISTICS
+  // 4. DEEP RUBRIC ENGINE (Автопідбір + Search + Multi-Level Tree) + DYNAMIC SPECS
   // =========================================================================
 
   async function pickBestOptionWithAI(card, optionLabels, marketplace) {
@@ -1072,34 +1434,150 @@
     return bestIdx;
   }
 
+  function isRubricAlreadySelected() {
+    // 1. Check visible rubric <select>
+    const catSel = queryAllDeep('select').find((el) => {
+      if (!isVisible(el) || el.disabled) return false;
+      const ctx = getFieldContext(el);
+      if (/(папк|folder|наявніст|наличи|availab|presence|stock|упаков|packag|тип\s*позиц)/i.test(ctx)) return false;
+      return /(categor|rubric|категор|рубрик|розділ|раздел)/i.test(ctx);
+    });
+    if (catSel && catSel.value && catSel.value.trim() !== '') {
+      const optTxt = (catSel.options[catSel.selectedIndex] && catSel.options[catSel.selectedIndex].textContent) || '';
+      if (!/^(--|—|оберіть|виберіть|выберите|не обрано)/i.test(optTxt.trim())) {
+        return true;
+      }
+    }
+
+    // 2. Check hidden rubric/category inputs
+    const hiddenRubric = queryAllDeep(
+      'input[type="hidden"][name*="rubric" i], input[type="hidden"][id*="rubric" i], input[type="hidden"][name*="category" i], input[type="hidden"][id*="category" i]'
+    ).find((el) => String(el.value || '').trim() !== '');
+    if (hiddenRubric) return true;
+
+    // 3. Check selected rubric badge/chip/display
+    const rubricDisplays = queryAllDeep(
+      '[data-selected-rubric], .selected-rubric, .rubric-value, [id*="rubric_display"], [id*="selected_rubric"]'
+    ).filter(isVisible);
+    for (const d of rubricDisplays) {
+      const txt = (d.innerText || d.textContent || '').trim();
+      if (
+        txt &&
+        txt.length >= 3 &&
+        !/^(не обрано|не выбрано|оберіть|виберіть|выберите|—|-)$/i.test(txt)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function findOpenRubricModal() {
+    const modals = queryAllDeep(
+      '.modal.open, .modal.show, [role="dialog"], [data-rubric-modal], [id*="rubric-modal"], [id*="rubric_modal"], [id*="category-modal"], [id*="category_modal"], [class*="rubric-modal"], [class*="category-modal"], [class*="rubric-tree"], [class*="category-tree"]'
+    ).filter(isVisible);
+    return (
+      modals.find((m) => {
+        if (m.classList && m.classList.contains('paywall')) return false;
+        const txt = (m.innerText || m.textContent || '').toLowerCase();
+        if (/(оновіть\s*пакет|платном\s*пакет|папка\s*на\s*сайт|створити\s*папк)/i.test(txt) && !/(рубрик|категор)/i.test(txt)) {
+          return false;
+        }
+        return true;
+      }) || null
+    );
+  }
+
+  function collectRubricTreeItems(modal) {
+    if (!modal) return [];
+    const actionBtnRx = /^(закрити|скасувати|відміна|отмена|закрыть|назад|вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить|ok|ок|✕|×)$/i;
+
+    // If the modal renders multi-column or stepped levels, pick the deepest visible active level that has clickable items
+    const levelContainers = Array.from(
+      modal.querySelectorAll('[data-tree-level], [data-rubric-level], .tree-level, .rubric-level, .category-column, .subcategories')
+    ).filter(isVisible);
+
+    function extractItemsFrom(root) {
+      const raw = Array.from(
+        root.querySelectorAll(
+          '[data-rubric-node], [data-category-node], [data-rubric-item], [data-category-item], [data-tree-node], [role="treeitem"], [role="option"], .tree-item, .rubric-item, .category-item, li > button, li > a, ul > li'
+        )
+      ).filter(isVisible);
+
+      const seenEls = new Set();
+      const seenLabels = new Set();
+      const out = [];
+      for (const el of raw) {
+        // Avoid grabbing an outer <li> when its inner <button>/<a> is already in raw
+        const innerClick = el.tagName === 'LI' ? el.querySelector('button, a') : null;
+        const target = innerClick && isVisible(innerClick) ? innerClick : el;
+        if (seenEls.has(target)) continue;
+        const txt = (target.innerText || target.textContent || '')
+          .replace(/[›»→▸►📁📂]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!txt || txt.length < 2 || txt.length > 140) continue;
+        if (actionBtnRx.test(txt)) continue;
+        if (/^(нічого не знайдено|не знайдено|ничего не найдено|оберіть)/i.test(txt)) continue;
+        if (seenLabels.has(txt.toLowerCase())) continue;
+        seenEls.add(target);
+        seenLabels.add(txt.toLowerCase());
+        out.push({
+          el: target,
+          label: txt,
+          isLeaf: target.getAttribute('data-leaf') === 'true' || el.getAttribute('data-leaf') === 'true',
+        });
+      }
+      return out;
+    }
+
+    if (levelContainers.length > 0) {
+      for (let i = levelContainers.length - 1; i >= 0; i--) {
+        const items = extractItemsFrom(levelContainers[i]);
+        if (items.length > 0) return items;
+      }
+    }
+    return extractItemsFrom(modal);
+  }
+
   async function fillCategoryOrRubric(card, marketplace, coreElements, filled) {
     let selected = false;
 
-    // Step A: Look for "Автопідбір" / "Підібрати рубрику" / "Автоподбор" button
+    // Step A: Look for "Автопідбір" / "Автоподбор" / "Підібрати рубрику" / "Подобрать рубрику"
     const autoBtn = queryAllDeep('button, a, [role="button"]').find(
       (el) =>
         isVisible(el) &&
-        /(автопідбір|підібрати\s*рубрик|автоподбор|подобрать\s*рубрик)/i.test((el.innerText || el.textContent || '').trim())
+        /(автопідбір|автоподбор|підібрати\s*рубрик|подобрать\s*рубрик)/i.test((el.innerText || el.textContent || '').trim())
     );
 
     if (autoBtn) {
       showHud(card.title_uk || 'Товар', 'Запускаю автопідбір рубрики...', 'info');
       clickLikeHuman(autoBtn);
-      await sleep(1200);
+      await sleep(1400);
 
-      // Check if candidate rubric buttons / radios / list items appeared
       const suggestionContainers = queryAllDeep(
-        '.rubric-suggestions, .category-suggestions, [data-rubric-suggestions], [class*="rubric-list"], [class*="suggestion"]'
+        '.rubric-suggestions, .category-suggestions, [data-rubric-suggestions], [class*="rubric-list"], [class*="suggestion"], [role="listbox"]'
       ).filter(isVisible);
 
-      let candidateEls = [];
+      const candidateEls = [];
+      const seenLabels = new Set();
       for (const box of suggestionContainers) {
-        const items = Array.from(box.querySelectorAll('button, a, li, label, [data-rubric-option], [role="option"]')).filter(isVisible);
+        const items = Array.from(
+          box.querySelectorAll('button, a, li, label, [data-rubric-option], [role="option"]')
+        ).filter(isVisible);
         for (const it of items) {
           const txt = (it.innerText || it.textContent || '').replace(/\s+/g, ' ').trim();
-          if (txt && txt.length >= 3 && txt.length <= 140) {
-            candidateEls.push({ el: it, label: txt });
+          if (
+            !txt ||
+            txt.length < 3 ||
+            txt.length > 140 ||
+            /(автопідбір|автоподбор|вибрати вручну|закрити|скасувати|не знайдено|не найдено|підібрані рубрики)/i.test(txt)
+          ) {
+            continue;
           }
+          if (seenLabels.has(txt.toLowerCase())) continue;
+          seenLabels.add(txt.toLowerCase());
+          candidateEls.push({ el: it, label: txt });
         }
       }
 
@@ -1108,28 +1586,26 @@
         const idx = await pickBestOptionWithAI(card, labels, marketplace);
         if (idx >= 0 && candidateEls[idx]) {
           clickLikeHuman(candidateEls[idx].el);
+          await sleep(400);
           selected = true;
           showHud(card.title_uk || 'Товар', `✓ Обрано рубрику: ${candidateEls[idx].label}`, 'info');
         }
+      } else if (isRubricAlreadySelected()) {
+        selected = true;
       }
     }
 
-    // Step B: Check <select> rubric / category (excluding folder / availability / packaging)
-    const catSelects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled);
-    const catSel = catSelects.find((el) => {
-      const ctx = getFieldContext(el);
-      if (/(папк|folder|наявніст|наличи|availab|presence|stock|упаков|packag|тип\s*позиц)/i.test(ctx)) return false;
-      return /(categor|rubric|категор|рубрик|розділ|раздел)/i.test(ctx);
-    });
+    // Step B1: Check standard <select> rubric / category (Prom, Rozetka, OLX, Horoshop, etc.)
+    if (!selected) {
+      const catSelects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled);
+      const catSel = catSelects.find((el) => {
+        const ctx = getFieldContext(el);
+        if (/(папк|folder|наявніст|наличи|availab|presence|stock|упаков|packag|тип\s*позиц)/i.test(ctx)) return false;
+        return /(categor|rubric|категор|рубрик|розділ|раздел)/i.test(ctx);
+      });
 
-    if (catSel) {
-      coreElements.add(catSel);
-      const alreadyHasValidVal =
-        catSel.value &&
-        catSel.value.trim() !== '' &&
-        !/^(--|—|оберіть|выберите)/i.test((catSel.options[catSel.selectedIndex] && catSel.options[catSel.selectedIndex].textContent) || '');
-
-      if (!selected || !alreadyHasValidVal) {
+      if (catSel) {
+        coreElements.add(catSel);
         const validOptions = Array.from(catSel.options).filter((opt) => {
           const val = (opt.value || '').trim();
           const txt = (opt.textContent || '').trim();
@@ -1148,26 +1624,191 @@
       }
     }
 
-    if (selected) {
+    // Step B2: Manual Multi-Level Category Tree / Search Modal (Zakupka `Вибрати вручну`, Prom/Rozetka modals, etc.)
+    if (!selected && !isRubricAlreadySelected()) {
+      const manualTriggerRx =
+        /(вибрати\s*рубрик|обрати\s*рубрик|выбрать\s*рубрик|вибрати\s*вручн|выбрать\s*вручн|вибрати\s*категор|обрати\s*категор|выбрать\s*категор|змінити\s*рубрик|изменить\s*рубрик|каталог\s*рубрик)/i;
+      const triggerEl =
+        queryAllDeep('button, a, [role="button"]').find(
+          (el) =>
+            isVisible(el) &&
+            el !== autoBtn &&
+            manualTriggerRx.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim())
+        ) ||
+        findBestInput(
+          (ctx) => /(рубрик|rubric|категор|categor)/i.test(ctx),
+          (ctx, el) => coreElements.has(el) || /(папк|folder|пошук\s*супутн)/i.test(ctx)
+        );
+
+      if (triggerEl) {
+        showHud(card.title_uk || 'Товар', 'Відкриваю дерево рубрик...', 'info');
+        clickLikeHuman(triggerEl);
+        await sleep(700);
+
+        const modal = findOpenRubricModal();
+        if (modal) {
+          // 1) If a search input exists inside the rubric picker, try searching first
+          const searchInp = queryAllDeep('input[type="search"], input[type="text"], input:not([type])', modal).find(
+            (el) => isVisible(el) && !el.disabled
+          );
+          if (searchInp) {
+            const titleWords = String(card.title_uk || '')
+              .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+              .split(/\s+/)
+              .filter((w) => w.length >= 3)
+              .slice(0, 2)
+              .join(' ');
+            const query = String(card.category_hint || titleWords || '').trim();
+            if (query) {
+              setNativeValue(searchInp, query);
+              await sleep(900);
+              const searchItems = collectRubricTreeItems(modal);
+              if (searchItems.length > 0 && searchItems.length <= 25) {
+                const labels = searchItems.map((it) => it.label);
+                const idx = await pickBestOptionWithAI(card, labels, marketplace);
+                if (idx >= 0 && searchItems[idx]) {
+                  clickLikeHuman(searchItems[idx].el);
+                  await sleep(450);
+                  const confirmBtn = queryAllDeep('button, input[type="button"]', modal).find(
+                    (b) =>
+                      isVisible(b) &&
+                      !b.disabled &&
+                      /^(вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить)$/i.test(
+                        (b.innerText || b.value || '').trim()
+                      )
+                  );
+                  if (confirmBtn) {
+                    clickLikeHuman(confirmBtn);
+                    await sleep(350);
+                  }
+                  if (isRubricAlreadySelected() || !isVisible(modal)) {
+                    selected = true;
+                    showHud(card.title_uk || 'Товар', `✓ Рубрика (пошук): ${searchItems[idx].label}`, 'info');
+                  }
+                }
+              }
+              if (!selected && isVisible(searchInp)) {
+                // Reset search to expose full category tree
+                setNativeValue(searchInp, '');
+                await sleep(400);
+              }
+            }
+          }
+
+          // 2) Multi-level category tree traversal (up to 5 levels deep!)
+          if (!selected) {
+            let lastSignature = '';
+            for (let depth = 0; depth < 5; depth++) {
+              const activeModal = findOpenRubricModal();
+              if (!activeModal) {
+                if (isRubricAlreadySelected()) selected = true;
+                break;
+              }
+              const items = collectRubricTreeItems(activeModal);
+              if (items.length === 0) break;
+
+              const sig = items.map((x) => x.label).join('|');
+              if (sig === lastSignature && depth > 0) {
+                // No deeper level appeared — try confirm button if enabled
+                const confirmBtn = queryAllDeep('button, input[type="button"]', activeModal).find(
+                  (b) =>
+                    isVisible(b) &&
+                    !b.disabled &&
+                    /^(вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить)$/i.test(
+                      (b.innerText || b.value || '').trim()
+                    )
+                );
+                if (confirmBtn) {
+                  clickLikeHuman(confirmBtn);
+                  await sleep(350);
+                  selected = true;
+                }
+                break;
+              }
+              lastSignature = sig;
+
+              const labels = items.map((it) => it.label);
+              showHud(card.title_uk || 'Товар', `Дерево рубрик · рівень ${depth + 1} (${labels.length})...`, 'info');
+              const idx = await pickBestOptionWithAI(card, labels, marketplace);
+              if (idx < 0 || !items[idx]) break;
+
+              const chosen = items[idx];
+              clickLikeHuman(chosen.el);
+              await sleep(600);
+
+              // Check if clicking the item auto-closed the modal or directly set the rubric
+              const stillOpen = findOpenRubricModal();
+              if (!stillOpen) {
+                if (isRubricAlreadySelected()) {
+                  selected = true;
+                  showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
+                }
+                break;
+              }
+
+              // Check if a confirm button is now enabled AND either this is a leaf or the tree didn't expand further
+              const nextItems = collectRubricTreeItems(stillOpen);
+              const nextSig = nextItems.map((x) => x.label).join('|');
+              const confirmBtn = queryAllDeep('button, input[type="button"]', stillOpen).find(
+                (b) =>
+                  isVisible(b) &&
+                  !b.disabled &&
+                  /^(вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить)$/i.test(
+                    (b.innerText || b.value || '').trim()
+                  )
+              );
+              if (confirmBtn && (chosen.isLeaf || nextSig === sig)) {
+                clickLikeHuman(confirmBtn);
+                await sleep(350);
+                selected = true;
+                showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
+                break;
+              }
+              if (isRubricAlreadySelected() && chosen.isLeaf) {
+                selected = true;
+                showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
+                break;
+              }
+            }
+
+            // Close rubric modal cleanly if still left open
+            const leftoverModal = findOpenRubricModal();
+            if (leftoverModal) {
+              const closeBtn = queryAllDeep('button.close, .modal-close, [aria-label*="close" i], button', leftoverModal).find(
+                (b) => isVisible(b) && /^(закрити|скасувати|закрыть|отмена|✕|×)$/i.test((b.innerText || '').trim())
+              );
+              if (closeBtn) clickLikeHuman(closeBtn);
+              else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              await sleep(250);
+            }
+          }
+        }
+      }
+    }
+
+    if (selected || isRubricAlreadySelected()) {
+      selected = true;
       if (!filled.includes('category')) filled.push('category');
-      // Wait 1200ms for dynamic characteristics of the selected rubric to render
-      await sleep(1200);
+      // Step C: Wait 1400ms so the marketplace renders ALL dynamic category filters/characteristics!
+      await sleep(1400);
     }
     return selected;
   }
 
   function findCharacteristicControls(coreElements) {
     const excludeCtxRx =
-      /(search|пошук|поиск|\btitle\b|назв|наимен|\bprice\b|цін|цен|\bsku\b|артикул|код\s*товар|rubric|рубрик|категор|categor|папк|folder|наявніст|наличи|availab|presence|stock_qty|кількіст|wholesale|оптов|keyword|ключ|\bmeta\b|meta[_-]?(title|desc|key)|мета[-\s]?(тег|заголов|опис|ключ)|\bseo\b|\bgtin\b|\bmpn\b|довжин|ширин|висот|вага|упаков|packag|тип\s*позиц|product_type)/i;
+      /(search|пошук|поиск|\btitle\b|назв|наимен|\bprice\b|цін|цен|\bsku\b|артикул|код\s*товар|rubric|рубрик|категор|categor|папк|folder|наявніст|наличи|availab|presence|stock_qty|stock_quantity|залишок|остаток|кількіст|wholesale|оптов|націнк|наценк|markup|мінімальн|минимальн|min_order|keyword|ключ|\bmeta\b|meta[_-]?(title|desc|key)|мета[-\s]?(тег|заголов|опис|ключ)|\bseo\b|\bgtin\b|\bmpn\b|довжин|ширин|висот|вага|упаков|packag|тип\s*позиц|product_type)/i;
 
     const specSections = queryAllDeep(
-      '[data-section="specs"], [id*="dynamic-spec"], [id*="specs-box"], [id*="specs-section"], [id*="params-section"], [id*="characteristics"], [class*="characteristic"], [class*="specs-list"]'
+      '[data-section="specs"], [id*="dynamic-spec"], [id*="specs-box"], [id*="specs-section"], [id*="params-section"], [id*="characteristics"], [id*="category-filters"], [class*="characteristic"], [class*="specs-list"], [class*="category-filter"]'
     ).filter(isVisible);
 
-    const found = [];
+    const found = []; // array of descriptors: { kind: 'control'|'radio-group'|'custom-dropdown', el, elements?, label }
     const seen = new Set();
+    const seenRadioGroups = new Set();
 
     function collectFromRoot(root, strictSpecMarker) {
+      // 1. Standard inputs & selects
       const controls = queryAllDeep(
         'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]), select',
         root
@@ -1180,19 +1821,43 @@
         if (strictSpecMarker) {
           const hasMarker =
             el.hasAttribute('data-spec-label') ||
-            /^(attr\[|spec_|param_|char_)/i.test(el.name || '') ||
-            /(spec|param|attr|char)/i.test(el.id || '');
+            /^(attr\[|spec_|param_|char_|filter_)/i.test(el.name || '') ||
+            /(spec|param|attr|char|filter)/i.test(el.id || '');
           if (!hasMarker) continue;
         }
+
+        if (el.type === 'radio') {
+          const groupKey = el.name || getCleanFieldLabel(el);
+          if (!groupKey || seenRadioGroups.has(groupKey)) continue;
+          seenRadioGroups.add(groupKey);
+          const groupEls = controls.filter((r) => r.type === 'radio' && (r.name === el.name || (!el.name && r === el)));
+          groupEls.forEach((r) => seen.add(r));
+          found.push({ kind: 'radio-group', el, elements: groupEls });
+          continue;
+        }
+
         seen.add(el);
-        found.push(el);
+        found.push({ kind: 'control', el });
+      }
+
+      // 2. Custom click-to-open dropdowns inside spec sections
+      if (!strictSpecMarker) {
+        const customDDs = queryAllDeep(
+          '[role="combobox"], [aria-haspopup="listbox"], .custom-select, [data-custom-select]',
+          root
+        ).filter((el) => isVisible(el) && el.tagName !== 'SELECT' && !seen.has(el) && !coreElements.has(el));
+        for (const dd of customDDs) {
+          const ctx = getFieldContext(dd);
+          if (excludeCtxRx.test(ctx)) continue;
+          seen.add(dd);
+          found.push({ kind: 'custom-dropdown', el: dd });
+        }
       }
     }
 
     for (const sec of specSections) {
       collectFromRoot(sec, false);
     }
-    // Also pick up any stray visible [data-spec-label] / attr[...] controls
     collectFromRoot(document, true);
     return found;
   }
@@ -1214,18 +1879,18 @@
       }
     }
 
-    // 2. Standard known card fields
+    // 2. Genuine card fields ONLY — NEVER invent fake data for unknown fields!
     if (/(виробник|бренд|марка|brand|manufacturer|vendor)/i.test(labelL) && !/(країн|стран|country)/i.test(labelL)) {
       return String(card.brand || '').trim();
     }
     if (/(країн|стран|country)/i.test(labelL)) {
-      return String(card.country || 'Україна').trim();
+      return String(card.country || '').trim();
     }
-    if (/(стан|состоян|condition)/i.test(labelL)) {
+    if (/(стан|состоян|condition)/i.test(labelL) && card.condition) {
       return card.condition === 'used' ? 'Вживаний' : 'Новий';
     }
     if (/(гарант|warranty)/i.test(labelL)) {
-      return String(specs['Гарантія'] || specs['Гарантия'] || '12 місяців');
+      return String(specs['Гарантія'] || specs['Гарантия'] || '').trim();
     }
     if (/(колір|цвет|color)/i.test(labelL)) {
       const textBlob = `${card.title_uk || ''} ${card.description_uk || ''}`.toLowerCase();
@@ -1238,33 +1903,64 @@
   }
 
   async function fillDynamicCharacteristics(card, marketplace, coreElements, filled, onlyEmpty = false) {
-    const controls = findCharacteristicControls(coreElements);
-    if (controls.length === 0) return 0;
+    const entries = findCharacteristicControls(coreElements);
+    if (entries.length === 0) return 0;
 
-    const targetControls = onlyEmpty
-      ? controls.filter((el) => {
-          if (el.type === 'checkbox') return false;
-          return !String(el.value || '').trim();
+    const targetEntries = onlyEmpty
+      ? entries.filter((entry) => {
+          if (entry.kind === 'radio-group') {
+            return !entry.elements.some((r) => r.checked);
+          }
+          if (entry.kind === 'custom-dropdown') {
+            const v = (entry.el.getAttribute('data-value') || entry.el.innerText || '').trim();
+            return !v || /^(оберіть|виберіть|выберите|не обрано|--)/i.test(v);
+          }
+          if (entry.el.type === 'checkbox') return false;
+          return !String(entry.el.value || '').trim();
         })
-      : controls;
+      : entries;
 
-    if (targetControls.length === 0) return 0;
+    if (targetEntries.length === 0) return 0;
 
     // Build descriptor payload for AI endpoint /api/runner/fill-characteristics
-    const fieldDescriptors = targetControls.map((el, idx) => {
+    const fieldDescriptors = targetEntries.map((entry, idx) => {
+      const el = entry.el;
       const label = getCleanFieldLabel(el) || el.name || el.id || `field_${idx}`;
-      const options =
-        el.tagName === 'SELECT'
-          ? Array.from(el.options)
-              .filter((o) => o.value && !/^(--|—|оберіть|выберите|не обрано)/i.test((o.textContent || '').trim()))
-              .map((o) => (o.textContent || '').trim())
-          : [];
+      let options = [];
+      let type = 'text';
+      let required = Boolean(el.required || el.getAttribute('aria-required') === 'true');
+
+      if (entry.kind === 'radio-group') {
+        type = 'radio';
+        options = entry.elements
+          .map((r) => ((r.closest('label') && r.closest('label').innerText) || r.value || '').trim())
+          .filter(Boolean);
+        required = entry.elements.some((r) => r.required);
+      } else if (entry.kind === 'custom-dropdown') {
+        type = 'select';
+        const ddBox = el.closest('.field, .form-group') || el.parentElement;
+        if (ddBox) {
+          options = Array.from(ddBox.querySelectorAll('[role="option"], .dropdown-item, .select-option, li'))
+            .map((o) => (o.innerText || o.textContent || '').trim())
+            .filter((t) => t && !/^(--|—|оберіть|виберіть|выберите|не обрано)/i.test(t));
+        }
+      } else if (el.tagName === 'SELECT') {
+        type = 'select';
+        options = Array.from(el.options)
+          .filter((o) => o.value && !/^(--|—|оберіть|выберите|не обрано)/i.test((o.textContent || '').trim()))
+          .map((o) => (o.textContent || '').trim());
+      } else if (el.type === 'checkbox') {
+        type = 'checkbox';
+      } else if (el.type === 'number') {
+        type = 'number';
+      }
+
       return {
         key: label,
         id: el.id || el.name || `char_${idx}`,
         label,
-        type: el.tagName === 'SELECT' ? 'select' : el.type === 'checkbox' ? 'checkbox' : el.type === 'number' ? 'number' : 'text',
-        required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
+        type,
+        required,
         options,
       };
     });
@@ -1279,7 +1975,6 @@
     });
     const aiValues = (aiResp && aiResp.values && typeof aiResp.values === 'object' ? aiResp.values : {}) || {};
 
-    // Normalize AI map keys for flexible lookup
     const aiValuesLower = {};
     for (const [k, v] of Object.entries(aiValues)) {
       if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -1288,9 +1983,11 @@
     }
 
     let filledCount = 0;
-    for (let i = 0; i < targetControls.length; i++) {
-      const el = targetControls[i];
+    for (let i = 0; i < targetEntries.length; i++) {
+      const entry = targetEntries[i];
+      const el = entry.el;
       const desc = fieldDescriptors[i];
+
       let val =
         aiValues[desc.key] ??
         aiValues[desc.id] ??
@@ -1304,16 +2001,59 @@
         val = resolveLocalCharacteristicValue(desc, card);
       }
 
-      // If still empty and field is required on a <select>, pick best reasonable option
-      if ((val === '' || val === null || val === undefined) && desc.required && el.tagName === 'SELECT' && desc.options.length > 0) {
+      // Strict No-Fake-Data: leave non-required unknown fields completely BLANK!
+      // Only fallback for required select/radio fields during healing (onlyEmpty === true) or required fields with options
+      if ((val === '' || val === null || val === undefined) && desc.required && onlyEmpty && desc.options.length > 0) {
         val = desc.options[0];
       }
 
       if (val === '' || val === null || val === undefined) continue;
 
-      if (el.tagName === 'SELECT') {
+      if (entry.kind === 'radio-group') {
+        let bestR = null;
+        let bestScore = 0;
+        for (const r of entry.elements) {
+          const rTxt = ((r.closest('label') && r.closest('label').innerText) || r.value || '').trim();
+          const s = scoreTextMatch(rTxt, String(val));
+          if (s > bestScore) {
+            bestScore = s;
+            bestR = r;
+          }
+        }
+        if (bestR && bestScore >= 20) {
+          setRadioChecked(bestR);
+          filledCount++;
+          const tag = `spec:${desc.label}`;
+          if (!filled.includes(tag)) filled.push(tag);
+        }
+      } else if (entry.kind === 'custom-dropdown') {
+        clickLikeHuman(el);
+        await sleep(250);
+        const ddBox = el.closest('.field, .form-group') || document;
+        const optEls = Array.from(
+          ddBox.querySelectorAll('[role="listbox"] [role="option"], .dropdown-menu li, .dropdown-menu a, .dropdown-menu button, .select-options li, .select-option')
+        ).filter(isVisible);
+        let bestOpt = null;
+        let bestScore = 0;
+        for (const o of optEls) {
+          const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), String(val));
+          if (s > bestScore) {
+            bestScore = s;
+            bestOpt = o;
+          }
+        }
+        if (bestOpt && bestScore >= 20) {
+          clickLikeHuman(bestOpt);
+          filledCount++;
+          const tag = `spec:${desc.label}`;
+          if (!filled.includes(tag)) filled.push(tag);
+        } else {
+          // Close dropdown cleanly if nothing matched
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        }
+      } else if (el.tagName === 'SELECT') {
         let ok = selectBestOption(el, String(val), 15);
-        if (!ok && desc.required && desc.options.length > 0) {
+        if (!ok && desc.required && onlyEmpty && desc.options.length > 0) {
           ok = selectBestOption(el, desc.options[0], 10);
         }
         if (ok) {
@@ -1341,13 +2081,42 @@
   }
 
   // =========================================================================
-  // 5. FOLDER / GROUP + AVAILABILITY + PHOTOS
+  // 5. FOLDER / GROUP + AVAILABILITY + STOCK QUANTITY + PHOTOS
   // =========================================================================
+
+  function findOpenFolderModal() {
+    const modals = queryAllDeep(
+      '.modal.open, .modal.show, [role="dialog"], [data-folder-modal], [id*="folder-modal"], [id*="folder_modal"], [class*="folder-modal"], [class*="folder-dropdown"]'
+    ).filter(isVisible);
+    return (
+      modals.find((m) => {
+        if (m.classList && m.classList.contains('paywall')) return false;
+        const txt = (m.innerText || m.textContent || '').toLowerCase();
+        if (/(оновіть\s*пакет|платном\s*пакет)/i.test(txt)) return false;
+        return /(папк|folder|коренев|корнев|груп)/i.test(txt) || m.hasAttribute('data-folder-modal');
+      }) || null
+    );
+  }
+
+  function closeModalCleanly(modal) {
+    if (!modal || !isVisible(modal)) return;
+    const closeBtn = queryAllDeep('button.close, .modal-close, [aria-label*="close" i], button', modal).find(
+      (b) => isVisible(b) && /^(закрити|скасувати|відміна|закрыть|отмена|✕|×)$/i.test((b.innerText || '').trim())
+    );
+    if (closeBtn) {
+      clickLikeHuman(closeBtn);
+    } else {
+      try {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      } catch (_e) {}
+    }
+  }
 
   async function fillFolderGroup(card, coreElements, filled) {
     const folderName = String(card.folder_group || '').trim();
     if (!folderName) return false;
 
+    // Strategy 1: Standard <select> folder dropdown
     const selects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled);
     const folderSel = selects.find((el) => {
       if (coreElements.has(el)) return false;
@@ -1363,7 +2132,6 @@
         return true;
       }
 
-      // Folder doesn't exist yet -> try clicking "Створити папку" / "Додати папку" / "+ Нова група"
       const scope = folderSel.closest('.field, .form-group, .panel, .card') || document;
       const createBtn = queryAllDeep('button, a, [role="button"]', scope).find(
         (b) =>
@@ -1408,19 +2176,165 @@
           }
         }
       }
+      return false;
     }
+
+    // Strategy 2: Real Zakupka clickable trigger `📁 Коренева папка` / `Вибрати папку` opening a folder modal/dropdown
+    let folderTrigger = null;
+    const folderTriggerRx = /(коренева\s*папка|корневая\s*папка|вибрати\s*папку|обрати\s*папку|выбрать\s*папку|root\s*folder)/i;
+    folderTrigger = queryAllDeep('a, button, [role="button"], span[data-folder-trigger], .folder-trigger').find((el) => {
+      if (!isVisible(el)) return false;
+      const txt = (el.innerText || el.textContent || '').replace(/[📁📂]/g, '').replace(/\s+/g, ' ').trim();
+      return txt.length > 0 && txt.length <= 70 && folderTriggerRx.test(txt);
+    });
+
+    if (!folderTrigger) {
+      // Look inside a container labeled "Папка на сайті"
+      const folderContainers = queryAllDeep('.field, .form-group, [class*="folder"]').filter(isVisible);
+      for (const box of folderContainers) {
+        const lbl = box.querySelector('label, .label, [class*="label"]');
+        if (lbl && /папка(\s+на\s+сайт|\s*\/\s*груп)?/i.test((lbl.innerText || '').trim())) {
+          folderTrigger = Array.from(box.querySelectorAll('a, button, [role="button"]')).find(isVisible) || null;
+          if (folderTrigger) break;
+        }
+      }
+    }
+
+    if (!folderTrigger) return false;
+
+    clickLikeHuman(folderTrigger);
+    await sleep(500);
+
+    const modal = findOpenFolderModal();
+    if (!modal) return false;
+
+    const cleanFolderTxt = (el) =>
+      (el.innerText || el.textContent || '')
+        .replace(/[📁📂✓✔]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    function findMatchingFolderItem(rootModal) {
+      const items = queryAllDeep(
+        '[data-folder-item], [data-folder], [role="treeitem"], [role="option"], li > button, li > a, ul li, .folder-item',
+        rootModal
+      ).filter(isVisible);
+      let bestEl = null;
+      let bestScore = 0;
+      for (const raw of items) {
+        const inner = raw.tagName === 'LI' ? raw.querySelector('button, a') : null;
+        const target = inner && isVisible(inner) ? inner : raw;
+        const txt = cleanFolderTxt(target);
+        if (!txt || /^(створити|додати|вибрати|обрати|застосувати|закрити|скасувати|зберегти)/i.test(txt)) continue;
+        const s = scoreTextMatch(txt, folderName);
+        if (s > bestScore) {
+          bestScore = s;
+          bestEl = target;
+        }
+      }
+      return bestScore >= 70 ? bestEl : null;
+    }
+
+    function findFolderConfirmBtn(rootModal) {
+      return queryAllDeep('button, input[type="button"], input[type="submit"]', rootModal).find(
+        (b) =>
+          isVisible(b) &&
+          !b.disabled &&
+          /^(вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить|ok|ок)$/i.test(
+            (b.innerText || b.value || '').trim()
+          )
+      );
+    }
+
+    // 1. Check if folder already exists in modal
+    let existingItem = findMatchingFolderItem(modal);
+    if (existingItem) {
+      clickLikeHuman(existingItem);
+      await sleep(250);
+      const confirmBtn = findFolderConfirmBtn(modal);
+      if (confirmBtn && isVisible(modal)) {
+        clickLikeHuman(confirmBtn);
+        await sleep(300);
+      }
+      if (isVisible(modal)) closeModalCleanly(modal);
+      if (!filled.includes('folder_group')) filled.push('folder_group');
+      return true;
+    }
+
+    // 2. Create folder inside modal if `Створити папку` / `Додати папку` exists
+    const createInModalBtn = queryAllDeep('button, a, [role="button"]', modal).find(
+      (b) =>
+        isVisible(b) &&
+        /(створити\s*папк|додати\s*папк|нова\s*папк|создать\s*папк|добавить\s*папк)/i.test(
+          (b.innerText || b.textContent || '').trim()
+        )
+    );
+    if (createInModalBtn) {
+      clickLikeHuman(createInModalBtn);
+      await sleep(350);
+
+      const nameInput = getVisibleTextInputs(modal).find((el) => !coreElements.has(el));
+      if (nameInput) {
+        highlightEl(nameInput);
+        setNativeValue(nameInput, folderName);
+        coreElements.add(nameInput);
+        await sleep(220);
+
+        const saveNewBtn = queryAllDeep('button, input[type="button"], input[type="submit"]', modal).find(
+          (b) =>
+            b !== createInModalBtn &&
+            isVisible(b) &&
+            /^(створити|зберегти|додати|создать|сохранить|добавить|ок|ok)$/i.test(
+              (b.innerText || b.value || '').trim()
+            )
+        );
+        if (saveNewBtn) {
+          clickLikeHuman(saveNewBtn);
+          await sleep(450);
+        }
+
+        // Select the newly created folder and confirm if modal is still open
+        if (isVisible(modal)) {
+          const createdItem = findMatchingFolderItem(modal);
+          if (createdItem) {
+            clickLikeHuman(createdItem);
+            await sleep(220);
+          }
+          const confirmBtn = findFolderConfirmBtn(modal);
+          if (confirmBtn && isVisible(modal)) {
+            clickLikeHuman(confirmBtn);
+            await sleep(300);
+          }
+          if (isVisible(modal)) closeModalCleanly(modal);
+        }
+
+        if (!filled.includes('folder_group')) filled.push('folder_group');
+        return true;
+      }
+    }
+
+    // Cleanly close modal without breaking the form
+    closeModalCleanly(modal);
+    await sleep(220);
     return false;
+  }
+
+  function matchesAvailabilityStatus(text, rawStatus) {
+    const t = String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    if (!t) return false;
+    const isOut = /(немає\s*в\s*наявност|нет\s*в\s*наличи|відсутн|отсутств|out_of_stock|not_available)/i.test(t);
+    const isOrder = /(під\s*замовлен|под\s*заказ|на\s*замовлен|on_order|\border\b)/i.test(t);
+    const isIn = !isOut && !isOrder && /(в\s*наявност|в\s*наличи|є\s*в\s*наявност|in_stock|\bavailable\b)/i.test(t);
+
+    if (rawStatus === 'out_of_stock' || rawStatus === 'not_available') return isOut;
+    if (rawStatus === 'on_order' || rawStatus === 'order') return isOrder;
+    return isIn;
   }
 
   function fillAvailability(card, coreElements, filled) {
     const rawStatus = String(card.availability_status || (card.in_stock === false ? 'out_of_stock' : 'in_stock')).toLowerCase();
-    const targets =
-      rawStatus === 'on_order' || rawStatus === 'order'
-        ? ['Під замовлення', 'Под заказ', 'on_order', 'order', 'На замовлення']
-        : rawStatus === 'out_of_stock' || rawStatus === 'not_available'
-        ? ['Немає в наявності', 'Нет в наличии', 'out_of_stock', 'not_available']
-        : ['В наявності', 'В наличии', 'in_stock', 'available', 'Є в наявності'];
 
+    // 1. Standard <select>
     const selects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled);
     const availSel = selects.find((el) => {
       const ctx = getFieldContext(el);
@@ -1429,24 +2343,80 @@
 
     if (availSel) {
       coreElements.add(availSel);
-      if (selectBestOption(availSel, targets, 15)) {
+      const matchOpt = Array.from(availSel.options).find(
+        (opt) => opt.value && (matchesAvailabilityStatus(opt.textContent, rawStatus) || matchesAvailabilityStatus(opt.value, rawStatus))
+      );
+      if (matchOpt) {
+        highlightEl(availSel);
+        setNativeValue(availSel, matchOpt.value);
         if (!filled.includes('availability')) filled.push('availability');
         return true;
       }
     }
 
-    // Fallback: radio buttons for availability
+    // 2. Segmented button bars (e.g. Zakupka `В наявності | Немає в наявності | Під замовлення`)
+    const availContainers = queryAllDeep(
+      '.field, .form-group, [class*="availab"], [class*="presence"], [class*="stock"], [class*="segmented"], [class*="btn-group"], [role="radiogroup"]'
+    ).filter(isVisible);
+    for (const box of availContainers) {
+      const btns = Array.from(box.querySelectorAll('button, a, [role="radio"], [role="button"], label, span')).filter(
+        (b) => isVisible(b) && (b.innerText || '').trim().length > 0 && (b.innerText || '').trim().length <= 36
+      );
+      const distinctStatuses = new Set();
+      for (const b of btns) {
+        const txt = (b.innerText || '').trim();
+        if (matchesAvailabilityStatus(txt, 'in_stock')) distinctStatuses.add('in');
+        if (matchesAvailabilityStatus(txt, 'out_of_stock')) distinctStatuses.add('out');
+        if (matchesAvailabilityStatus(txt, 'on_order')) distinctStatuses.add('order');
+      }
+      if (distinctStatuses.size >= 2) {
+        const hit = btns.find((b) => matchesAvailabilityStatus(b.innerText || b.textContent || '', rawStatus));
+        if (hit) {
+          const innerRadio = hit.tagName === 'LABEL' ? hit.querySelector('input[type="radio"]') : null;
+          if (innerRadio) {
+            setRadioChecked(innerRadio);
+            coreElements.add(innerRadio);
+          } else {
+            clickLikeHuman(hit);
+            coreElements.add(hit);
+          }
+          if (!filled.includes('availability')) filled.push('availability');
+          return true;
+        }
+      }
+    }
+
+    // 3. Radio buttons for availability
     const radios = queryAllDeep('input[type="radio"]').filter((el) => !el.disabled);
     for (const r of radios) {
       const ctx = getFieldContext(r);
-      if (!/(наявніст|наличи|availab|presence|stock)/i.test(ctx)) continue;
-      const lblTxt = ((r.closest('label') && r.closest('label').innerText) || ctx).toLowerCase();
-      if (targets.some((t) => lblTxt.includes(t.toLowerCase()) || String(r.value || '').toLowerCase() === t.toLowerCase())) {
+      const lblTxt = ((r.closest('label') && r.closest('label').innerText) || '').trim();
+      if (!/(наявніст|наличи|availab|presence|stock)/i.test(ctx) && !/(наявност|наличи|замовлен|заказ)/i.test(lblTxt)) {
+        continue;
+      }
+      if (matchesAvailabilityStatus(lblTxt, rawStatus) || matchesAvailabilityStatus(r.value, rawStatus)) {
         setRadioChecked(r);
         coreElements.add(r);
         if (!filled.includes('availability')) filled.push('availability');
         return true;
       }
+    }
+    return false;
+  }
+
+  function fillStockQuantity(card, coreElements, filled) {
+    const stockEl = findBestInput(
+      (ctx) => /(залишок|остаток|кількість\s*на\s*склад|количество\s*на\s*склад|stock_qty|stock_quantity|remainder)/i.test(ctx),
+      (ctx) => /(мінімальн|минимальн|оптов|wholesale|цін|цен|price|націнк|наценк|markup)/i.test(ctx)
+    );
+    if (!stockEl) return false;
+    // ALWAYS register in coreElements so specs/heal NEVER invent a fake stock count!
+    coreElements.add(stockEl);
+    if (card.stock_quantity !== null && card.stock_quantity !== undefined && String(card.stock_quantity).trim() !== '') {
+      highlightEl(stockEl);
+      setNativeValue(stockEl, String(card.stock_quantity));
+      if (!filled.includes('stock_quantity')) filled.push('stock_quantity');
+      return true;
     }
     return false;
   }
@@ -1465,7 +2435,6 @@
 
     if (!photoInput) return;
     if (photoInput.files && photoInput.files.length > 0) {
-      // Already populated on this form instance — do not duplicate!
       window.__cartoAppPhotosUploadedSig = cardSig;
       return;
     }
@@ -1493,38 +2462,49 @@
   // =========================================================================
 
   async function fillAdditionalTab(card, plan, coreElements, filled) {
+    // Strict No-Fake-Data: NEVER invent GTIN, MPN, dimensions, or packaging! NEVER fallback MPN to SKU!
+    const mpnVal = String(card.mpn || '').trim();
+    const gtinVal = String(card.gtin || '').trim();
+    const dims = (card.dimensions && typeof card.dimensions === 'object' ? card.dimensions : {}) || {};
+    const packVal = String(card.packaging_type || '').trim();
+
+    const hasAnyDim = ['length_cm', 'width_cm', 'height_cm', 'weight_kg'].some(
+      (k) => dims[k] !== undefined && dims[k] !== null && String(dims[k]).trim() !== ''
+    );
+
+    if (!mpnVal && !gtinVal && !hasAnyDim && !packVal) {
+      return; // Nothing real to fill on «Додаткове» — leave every field clean & blank!
+    }
+
     const tabRes = await openTabIfAvailable([/^додатков/i, /^дополнительн/i, /^additional$/i], plan, false);
     if (!tabRes.opened) return;
 
     const pane = getActiveTabPane() || document;
     showHud(card.title_uk || 'Товар', 'Заповнюю вкладку «Додаткове»...', 'info');
 
-    // MPN / Код виробника товару -> card.mpn || card.sku
-    const mpnVal = String(card.mpn || card.sku || '').trim();
-    if (mpnVal) {
-      const mpnEl = findBestInput((ctx) => /(\bmpn\b|код\s*виробник|код\s*производ)/i.test(ctx), null, pane);
-      if (mpnEl) {
+    // MPN / Код виробника товару -> ONLY if card.mpn is non-empty!
+    const mpnEl = findBestInput((ctx) => /(\bmpn\b|код\s*виробник|код\s*производ)/i.test(ctx), null, pane);
+    if (mpnEl) {
+      coreElements.add(mpnEl);
+      if (mpnVal) {
         highlightEl(mpnEl);
         setNativeValue(mpnEl, mpnVal);
-        coreElements.add(mpnEl);
         filled.push('mpn');
       }
     }
 
     // GTIN -> ONLY if card.gtin is explicitly non-empty!
-    const gtinVal = String(card.gtin || '').trim();
-    if (gtinVal) {
-      const gtinEl = findBestInput((ctx) => /(\bgtin\b|\bean\b|штрих\s*код|barcode)/i.test(ctx), null, pane);
-      if (gtinEl) {
+    const gtinEl = findBestInput((ctx) => /(\bgtin\b|\bean\b|штрих\s*код|barcode)/i.test(ctx), null, pane);
+    if (gtinEl) {
+      coreElements.add(gtinEl);
+      if (gtinVal) {
         highlightEl(gtinEl);
         setNativeValue(gtinEl, gtinVal);
-        coreElements.add(gtinEl);
         filled.push('gtin');
       }
     }
 
-    // Dimensions: length_cm, width_cm, height_cm, weight_kg
-    const dims = (card.dimensions && typeof card.dimensions === 'object' ? card.dimensions : {}) || {};
+    // Dimensions: ONLY fill each individual number that is non-null & non-empty
     const dimFields = [
       { key: 'length_cm', val: dims.length_cm, rx: /(довжин|длин|length)/i },
       { key: 'width_cm', val: dims.width_cm, rx: /(ширин|width)/i },
@@ -1532,23 +2512,21 @@
       { key: 'weight_kg', val: dims.weight_kg, rx: /(вага|вес\b|weight)/i },
     ];
     for (const df of dimFields) {
-      if (df.val === undefined || df.val === null || String(df.val).trim() === '') continue;
       const el = findBestInput((ctx) => df.rx.test(ctx), null, pane);
-      if (el) {
-        highlightEl(el);
-        setNativeValue(el, String(df.val));
-        coreElements.add(el);
-        filled.push(df.key);
-      }
+      if (!el) continue;
+      coreElements.add(el);
+      if (df.val === undefined || df.val === null || String(df.val).trim() === '') continue;
+      highlightEl(el);
+      setNativeValue(el, String(df.val));
+      filled.push(df.key);
     }
 
-    // Спосіб упаковки
-    const packVal = String(card.packaging_type || '').trim();
+    // Спосіб упаковки -> ONLY if card.packaging_type is non-empty!
     if (packVal) {
       const packSel = queryAllDeep('select', pane).find((el) => isVisible(el) && !el.disabled && /(упаков|packag)/i.test(getFieldContext(el)));
       if (packSel) {
+        coreElements.add(packSel);
         if (selectBestOption(packSel, packVal, 15)) {
-          coreElements.add(packSel);
           filled.push('packaging_type');
         }
       } else {
@@ -1766,8 +2744,18 @@
     const buttons = queryAllDeep('button, input[type="submit"], a.btn, [role="button"]').filter(isVisible);
     const savePatterns =
       saveMode === 'draft'
-        ? [/чернетк/i, /черновик/i, /^зберегти$/i, /зберегти/i, /сохранить/i]
-        : [/опублікувати/i, /опубликовать/i, /^зберегти$/i, /зберегти/i, /сохранить/i, /додати\s+товар/i, /добавить\s+товар/i];
+        ? [/чернетк/i, /черновик/i, /^зберегти$/i, /зберегти\s+та\s+закрити/i, /сохранить\s+и\s+закрыть/i, /зберегти/i, /сохранить/i]
+        : [
+            /зберегти\s+та\s+закрити/i,
+            /сохранить\s+и\s+закрыть/i,
+            /опублікувати/i,
+            /опубликовать/i,
+            /^зберегти$/i,
+            /зберегти/i,
+            /сохранить/i,
+            /додати\s+товар/i,
+            /добавить\s+товар/i,
+          ];
 
     for (const rx of savePatterns) {
       const hit = buttons.find((b) => {
@@ -1791,14 +2779,25 @@
       fixedLog.push('Повторно обрано Тип позиції');
     }
 
-    // 2. Re-ensure UK & RU Titles
-    await fillBilingualTitles(card, coreElements, filled);
+    // 2. Fix invalid Russian title/description (e.g. Zakupka strict Russian-only validation)
+    const invalidRuInputs = queryAllDeep('input[aria-invalid="true"], input.is-invalid').filter((el) => {
+      if (!isVisible(el) || el.disabled || el.readOnly) return false;
+      const ctx = getTightFieldContext(el);
+      return /(\(\s*ru\s*\)|name_ru|title_ru|\[ru\]|_ru\b|рос|рус)/i.test(ctx);
+    });
+    for (const ruEl of invalidRuInputs) {
+      const pureRu = await ensureRussianText(card.title_ru, card.title_uk, false);
+      if (pureRu) {
+        setNativeValue(ruEl, pureRu);
+        fixedLog.push('Перекладено і повторно заповнено Назву (ru)');
+      }
+    }
 
     // 3. Re-ensure Price
     if (card.price !== null && card.price !== undefined) {
       const priceEl = findBestInput(
         (ctx) => /(price|цін|цен|вартіст|стоимост)/i.test(ctx),
-        (ctx) => /(old|стар|discount|зниж|скид|опт|wholesale|from|від|до\b|max|min|пошук|поиск)/i.test(ctx)
+        (ctx) => /(old|стар|discount|зниж|скид|опт|wholesale|from|від|до\b|max|min|пошук|поиск|націнк|наценк|markup|залишок|остаток)/i.test(ctx)
       );
       if (priceEl && !String(priceEl.value || '').trim()) {
         setNativeValue(priceEl, String(card.price));
@@ -1807,14 +2806,7 @@
     }
 
     // 4. Re-ensure Rubric/Category if invalid or empty
-    const catSel = queryAllDeep('select').find(
-      (el) =>
-        isVisible(el) &&
-        !el.disabled &&
-        /(categor|rubric|категор|рубрик)/i.test(getFieldContext(el)) &&
-        !/(папк|folder|наявніст|availab)/i.test(getFieldContext(el))
-    );
-    if (catSel && (!catSel.value || catSel.getAttribute('aria-invalid') === 'true')) {
+    if (!isRubricAlreadySelected()) {
       await fillCategoryOrRubric(card, marketplace, coreElements, filled);
       fixedLog.push('Повторно обрано Рубрику');
     }
@@ -1836,9 +2828,14 @@
     }
 
     // 7. Generic rescue for ANY remaining visible [aria-invalid="true"] or empty [required] input/select
+    // STRICT NO-FAKE-DATA: skip optional fields (SKU, Stock, Markup, GTIN, MPN, non-required inputs)
     const remainingInvalid = queryAllDeep('[aria-invalid="true"], [required]').filter((el) => {
       if (!isVisible(el) || el.disabled || el.readOnly) return false;
       if (el.type === 'radio' || el.type === 'checkbox' || el.type === 'file') return false;
+      const ctx = getTightFieldContext(el);
+      if (/(sku|article|артикул|код\s*товар|залишок|остаток|stock_qty|stock_quantity|націнк|наценк|markup|\bgtin\b|\bmpn\b)/i.test(ctx)) {
+        return false;
+      }
       return !String(el.value || '').trim();
     });
 
@@ -1853,11 +2850,11 @@
           fixedLog.push(`Обрано значення для «${lbl}»: ${firstValid.textContent.trim()}`);
         }
       } else {
-        const fallback =
-          resolveLocalCharacteristicValue({ label: lbl }, card) ||
-          (el.type === 'number' ? String(card.price || 1) : String(card.brand || card.title_uk || 'Стандарт'));
-        setNativeValue(el, fallback);
-        fixedLog.push(`Заповнено обовʼязкове поле «${lbl}»`);
+        const fallback = resolveLocalCharacteristicValue({ label: lbl }, card);
+        if (fallback) {
+          setNativeValue(el, fallback);
+          fixedLog.push(`Заповнено обовʼязкове поле «${lbl}»`);
+        }
       }
     }
   }
@@ -1867,6 +2864,7 @@
   // =========================================================================
 
   async function fillCardForm(payload) {
+    translationCache.clear();
     const card = payload.card || {};
     const settings = payload.settings || {};
     const marketplace = String(payload.marketplace || 'universal').toLowerCase();
@@ -1922,25 +2920,36 @@
       await sleep(stepDelay);
     }
 
-    // 2. Код товару / Артикул (SKU)
-    if (settings.fill_sku !== false && card.sku) {
-      const skuEl = findBestInput(
-        (ctx) => /(sku|article|artikul|артикул|код\s*товар|код\s*позиц|\bcode\b)/i.test(ctx),
-        (ctx) => /(zip|пошт|promo|промо|sms|телефон|phone|пошук|поиск|mpn|виробник|производ|gtin|ean|barcode|штрих)/i.test(ctx)
-      );
-      if (skuEl) {
+    // 2. Код товару / Артикул (SKU) — ALWAYS locate & add to coreElements EVEN IF card.sku is empty!
+    const skuEl = findBestInput(
+      (ctx) => /(sku|article|artikul|артикул|код\s*товар|код\s*позиц|\bcode\b)/i.test(ctx),
+      (ctx) => /(zip|пошт|promo|промо|sms|телефон|phone|пошук|поиск|mpn|виробник|производ|gtin|ean|barcode|штрих)/i.test(ctx)
+    );
+    if (skuEl) {
+      coreElements.add(skuEl);
+      const skuVal = String(card.sku || '').trim();
+      if (settings.fill_sku !== false && skuVal) {
         highlightEl(skuEl);
-        setNativeValue(skuEl, card.sku);
-        coreElements.add(skuEl);
+        setNativeValue(skuEl, skuVal);
         filled.push('sku');
         await sleep(stepDelay);
       }
     }
 
-    // 3. Bilingual Titles (Назва УКР + Назва РОС)
+    // Pre-protect Залишок & Націнка so title/wholesale/specs can NEVER touch them
+    const earlyStockEl = findBestInput(
+      (ctx) => /(залишок|остаток|кількість\s*на\s*склад|количество\s*на\s*склад|stock_qty|stock_quantity|remainder)/i.test(ctx),
+      (ctx) => /(мінімальн|минимальн|оптов|wholesale|цін|цен|price|націнк|наценк|markup)/i.test(ctx)
+    );
+    if (earlyStockEl) coreElements.add(earlyStockEl);
+
+    const earlyMarkupEl = findBestInput((ctx) => /(націнк|наценк|markup|margin)/i.test(ctx));
+    if (earlyMarkupEl) coreElements.add(earlyMarkupEl);
+
+    // 3. Bilingual / Multilingual Titles (Назва UA + Назва RU + EN/PL/DE/FR/ES/CS/RO)
     if (settings.fill_title !== false) {
       await fillBilingualTitles(card, coreElements, filled);
-      showHud(card.title_uk || 'Товар', '✓ Заповнено назву товару (УКР/РОС)', 'info');
+      showHud(card.title_uk || 'Товар', '✓ Заповнено назву товару (UA/RU)', 'info');
       await sleep(stepDelay);
     }
 
@@ -1948,7 +2957,7 @@
     if (settings.fill_specs !== false && card.brand) {
       const brandEl = findBestInput(
         (ctx) => /(brand|vendor|manufacturer|бренд|виробник|производ|торгов)/i.test(ctx),
-        (ctx) => /(country|країн|стран|пошук|поиск|mpn|код)/i.test(ctx)
+        (ctx, el) => coreElements.has(el) || /(country|країн|стран|пошук|поиск|mpn|код)/i.test(ctx)
       );
       if (brandEl && !brandEl.closest('[data-section="specs"], #zk-dynamic-specs, #rz-dynamic-specs')) {
         highlightEl(brandEl);
@@ -1959,40 +2968,41 @@
       }
     }
 
-    // 5. Bilingual Description (Опис УКР + Опис російською)
+    // 5. Bilingual / Multilingual Description (Опис UA + ☐ Опис російською мовою + EN/PL/...)
     if (settings.fill_description !== false) {
       await fillBilingualDescriptions(card, coreElements, filled);
       showHud(card.title_uk || 'Товар', '✓ Заповнено опис товару', 'info');
       await sleep(stepDelay);
     }
 
-    // 6. Ціна + Оптові ціни
+    // 6. Ціна + Оптові ціни + Мінімальне замовлення (skipping Націнка)
     if (settings.fill_price !== false) {
       await fillPriceAndWholesale(card, coreElements, filled);
       showHud(card.title_uk || 'Товар', `✓ Ціна: ${card.price ?? '—'}`, 'info');
       await sleep(stepDelay);
     }
 
-    // 7. Рубрика (Автопідбір + AI PICK_CATEGORY) -> waits 1200ms for Characteristics
+    // 7. Deep Rubric Engine (Автопідбір + Search + Multi-Level Tree) -> waits 1400ms for Category Filters
     if (settings.fill_category !== false) {
       await fillCategoryOrRubric(card, marketplace, coreElements, filled);
     }
 
-    // 8. ALL Dynamic Characteristics (AI FILL_CHARACTERISTICS + local fallback)
+    // 8. ALL Dynamic Category Filters / Characteristics (AI FILL_CHARACTERISTICS + strict no-fake-data)
     if (settings.fill_specs !== false) {
       await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false);
       await sleep(stepDelay);
     }
 
-    // 9. Папка / Група товарів (select existing or create inline)
+    // 9. Папка на сайті / Група товарів (<select> OR `📁 Коренева папка` modal + creation)
     if (card.folder_group) {
       await fillFolderGroup(card, coreElements, filled);
       await sleep(stepDelay);
     }
 
-    // 10. Наявність (in_stock / on_order / out_of_stock)
+    // 10. Наявність (segmented buttons / radio / select) + Залишок (ONLY if stock_quantity provided!)
     if (settings.fill_stock !== false) {
       fillAvailability(card, coreElements, filled);
+      fillStockQuantity(card, coreElements, filled);
       await sleep(stepDelay);
     }
 
