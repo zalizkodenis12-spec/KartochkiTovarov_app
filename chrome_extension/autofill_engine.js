@@ -350,11 +350,21 @@
         'aside, nav, header, footer, [class*="sidebar"], [class*="left-menu"], [class*="side-menu"], [class*="nav-menu"]'
       );
     if (chromeAncestor) {
-      // Allow elements inside an actual modal/dialog unless the chrome ancestor is inside the modal
-      const inModal =
-        el.closest && el.closest('[role="dialog"], .modal, [data-rubric-modal], [data-folder-modal]');
-      if (!inModal || chromeAncestor.contains(inModal) === false) {
-        return true;
+      // CRITICAL: Many sites (like Zakupka.com) put `sidebar` on the OUTER page layout wrapper
+      // (e.g. `cabinet-with-sidebar`) that wraps the ENTIRE main product form!
+      // A real sidebar/nav is narrow (<= 440px) OR contains < 3 form inputs; never block a main form wrapper!
+      const rect = chromeAncestor.getBoundingClientRect ? chromeAncestor.getBoundingClientRect() : { width: 0 };
+      const formInputsInside = chromeAncestor.querySelectorAll
+        ? chromeAncestor.querySelectorAll('input:not([type="hidden"]), textarea').length
+        : 0;
+      const wrapsMainForm =
+        chromeAncestor.tagName === 'DIV' && (rect.width > 440 || formInputsInside >= 3);
+      if (!wrapsMainForm) {
+        const inModal =
+          el.closest && el.closest('[role="dialog"], .modal, [data-rubric-modal], [data-folder-modal]');
+        if (!inModal || chromeAncestor.contains(inModal) === false) {
+          return true;
+        }
       }
     }
 
@@ -1873,18 +1883,41 @@
     ).filter((m) => isVisible(m) && !isOutsideMainForm(m) && m !== document.body && m !== document.documentElement);
 
     const genericModals = queryAllDeep(
-      '.modal, [class*="modal"], [class*="popup"], [class*="drawer"]'
+      '.modal, [class*="modal"], [class*="popup"], [class*="drawer"], [class*="dialog"]'
     ).filter((m) => {
-      if (!isVisible(m) || isOutsideMainForm(m) || m === document.body || m === document.documentElement) return false;
-      if (priorityModals.includes(m)) return false;
+      if (!isVisible(m) || isOutsideMainForm(m) || m === document.body || m !== m) return false;
+      if (m === document.documentElement || priorityModals.includes(m)) return false;
       const win = (m.ownerDocument && m.ownerDocument.defaultView) || window;
       const st = win.getComputedStyle(m);
       const isOverlay = st && (st.position === 'fixed' || st.position === 'absolute') && parseInt(st.zIndex || '0', 10) >= 10;
-      const hasTree = Boolean(m.querySelector('ul, [role="tree"], [role="listbox"], [data-rubric-node], [data-tree-level]'));
-      return isOverlay && hasTree;
+      const txt = (m.innerText || m.textContent || '').toLowerCase();
+      const hasHeading = /(вибір\s*рубрик|выбор\s*рубрик|вибір\s*категор|выбор\s*категор)/i.test(txt);
+      const hasTree = Boolean(m.querySelector('ul, [role="tree"], [role="listbox"], [data-rubric-node], [data-tree-level], input[placeholder*="Пошук" i], input[placeholder*="Поиск" i]'));
+      return (isOverlay || hasHeading) && (hasTree || hasHeading);
     });
 
-    const candidates = [...priorityModals, ...genericModals];
+    // Also locate by exact visible heading "Вибір рубрики" / "Выбор рубрики" (React portal modals without .modal class)
+    const headingModals = [];
+    const headings = queryAllDeep('h1, h2, h3, h4, div, span').filter((el) => {
+      if (!isVisible(el)) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return /^(вибір\s*рубрики|выбор\s*рубрики|вибір\s*категорії|выбор\s*категории)$/i.test(t);
+    });
+    for (const h of headings) {
+      let cur = h.parentElement;
+      for (let d = 0; d < 6 && cur && cur !== document.body; d++) {
+        const r = cur.getBoundingClientRect();
+        if (r.width >= 280 && r.height >= 260 && r.width <= window.innerWidth * 0.92) {
+          if (!priorityModals.includes(cur) && !genericModals.includes(cur) && !headingModals.includes(cur)) {
+            headingModals.push(cur);
+          }
+          break;
+        }
+        cur = cur.parentElement;
+      }
+    }
+
+    const candidates = [...priorityModals, ...headingModals, ...genericModals];
     return (
       candidates.find((m) => {
         if (m.classList && m.classList.contains('paywall')) return false;
@@ -1941,6 +1974,28 @@
           label: txt,
           isLeaf: target.getAttribute('data-leaf') === 'true' || el.getAttribute('data-leaf') === 'true',
         });
+      }
+      if (out.length < 3) {
+        // Fallback for React/Vue div-based expandable trees (like Zakupka's ⊞ category tree!)
+        const divRows = Array.from(root.querySelectorAll('div, span, p, label')).filter((el) => {
+          if (!isVisible(el)) return false;
+          if (el.querySelector('input, button, h1, h2, h3')) return false;
+          const r = el.getBoundingClientRect();
+          if (r.height < 18 || r.height > 54 || r.width < 60) return false;
+          const directTxt = (el.innerText || el.textContent || '').replace(/[›»→▸►📁📂⊞⊟+]/g, '').replace(/\s+/g, ' ').trim();
+          if (!directTxt || directTxt.length < 3 || directTxt.length > 90) return false;
+          if (actionBtnRx.test(directTxt)) return false;
+          if (/^(вибір\s*рубрики|выбор\s*рубрики|вибір\s*категорії|пошук|поиск|нічого не знайдено|не знайдено)$/i.test(directTxt)) return false;
+          // Must not be a giant wrapper holding multiple sibling rows
+          if (el.children.length > 4) return false;
+          return true;
+        });
+        for (const el of divRows) {
+          const txt = (el.innerText || el.textContent || '').replace(/[›»→▸►📁📂⊞⊟+]/g, '').replace(/\s+/g, ' ').trim();
+          if (seenLabels.has(txt.toLowerCase())) continue;
+          seenLabels.add(txt.toLowerCase());
+          out.push({ el, label: txt, isLeaf: false });
+        }
       }
       return out;
     }
@@ -2173,6 +2228,7 @@
           // 2) Multi-level category tree traversal (up to 6 levels deep: level = 0..5!)
           if (isRubricStillMissing(rubricSection, hadPickBtnInitially)) {
             let lastSignature = '';
+            let newlyExpandedItems = [];
             for (let level = 0; level < 6; level++) {
               const activeModal = findOpenRubricModal();
               if (!activeModal) break;
@@ -2191,25 +2247,53 @@
               }
               lastSignature = sig;
 
-              const labels = items.map((it) => it.label);
+              // For expandable vertical trees (like Zakupka's ⊞ tree where parent branches stay visible),
+              // prefer newly appeared child items from the previous click so we drill DOWN instead of re-clicking roots!
+              const activeItems =
+                newlyExpandedItems && newlyExpandedItems.length > 0 ? newlyExpandedItems : items;
+              const labels = activeItems.map((it) => it.label);
+              const beforeLabelSet = new Set(items.map((it) => it.label.toLowerCase()));
               showHud(card.title_uk || 'Товар', `Дерево рубрик · рівень ${level + 1} (${labels.length})...`, 'info');
               const idx = await pickBestOptionWithAI(card, labels, marketplace);
-              if (idx < 0 || !items[idx]) break;
+              if (idx < 0 || !activeItems[idx]) break;
 
-              const chosen = items[idx];
+              const chosen = activeItems[idx];
               clickLikeHuman(chosen.el);
-              await sleep(800);
+              await sleep(600);
 
-              const stillOpen = findOpenRubricModal();
+              let stillOpen = findOpenRubricModal();
               if (!stillOpen) {
                 showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
                 break;
               }
 
-              const nextItems = collectRubricTreeItems(stillOpen);
-              const nextSig = nextItems.map((x) => x.label).join('|');
-              const confirmBtn = findRubricConfirmButton(stillOpen);
-              if (confirmBtn && (chosen.isLeaf || nextSig === sig || nextItems.length === 0)) {
+              // If clicking the text didn't expand children or enable confirm, also try clicking a sibling ⊞/+ toggle icon!
+              let nextItems = collectRubricTreeItems(stillOpen);
+              let nextSig = nextItems.map((x) => x.label).join('|');
+              let confirmBtn = findRubricConfirmButton(stillOpen);
+              if (!confirmBtn && nextSig === sig) {
+                const rowBox = chosen.el.parentElement;
+                const toggleIcon =
+                  rowBox &&
+                  Array.from(rowBox.querySelectorAll('span, i, svg, button, div')).find(
+                    (ic) => ic !== chosen.el && !ic.contains(chosen.el) && isVisible(ic) && ic.getBoundingClientRect().width <= 34
+                  );
+                if (toggleIcon) {
+                  clickLikeHuman(toggleIcon);
+                  await sleep(700);
+                  stillOpen = findOpenRubricModal();
+                  if (!stillOpen) {
+                    showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
+                    break;
+                  }
+                  nextItems = collectRubricTreeItems(stillOpen);
+                  nextSig = nextItems.map((x) => x.label).join('|');
+                  confirmBtn = findRubricConfirmButton(stillOpen);
+                }
+              }
+
+              newlyExpandedItems = nextItems.filter((x) => !beforeLabelSet.has(x.label.toLowerCase()));
+              if (confirmBtn && (chosen.isLeaf || nextSig === sig || newlyExpandedItems.length === 0)) {
                 clickLikeHuman(confirmBtn);
                 await sleep(450);
                 showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
