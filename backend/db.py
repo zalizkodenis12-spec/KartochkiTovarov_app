@@ -913,7 +913,7 @@ class Database:
         norm_domain = self._normalize_domain(domain) or (marketplace or "universal").strip().lower() or "universal"
         norm_mp = (marketplace or "universal").strip().lower() or "universal"
         norm_rule = (rule_type or "selector_map").strip().lower()
-        if norm_rule not in ("selector_map", "avoid_action", "field_constraint", "validation_fix"):
+        if norm_rule not in ("selector_map", "avoid_action", "field_constraint", "validation_fix", "rubric_path"):
             norm_rule = "validation_fix"
         norm_role = (field_role or "").strip()[:120]
         norm_sel = (selector_hint or "").strip()[:300]

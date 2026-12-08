@@ -2180,8 +2180,104 @@ class GeminiCardEngine:
         return fixes
 
     # ------------------------------------------------------------------
-    # 4. Smart Marketplace Rubric / Category Picker (Gemini 10s + RapidFuzz)
+    # 4. Smart Marketplace Rubric / Category Picker + Search Query Generator
     # ------------------------------------------------------------------
+    async def generate_rubric_search_queries(
+        self,
+        card: dict[str, Any],
+        marketplace: str = "zakupka",
+    ) -> list[str]:
+        """
+        Generates 4-7 concise 1-2 word Ukrainian/Russian marketplace rubric search queries
+        for ANY product type (NFC cards, electronics, clothing, cosmetics, tools, auto parts, etc.).
+        Filters out useless generic labels like 'Товари загального призначення'.
+        """
+        title_uk = str(card.get("title_uk") or card.get("raw_title") or "").strip()
+        title_ru = str(card.get("title_ru") or "").strip() or _translate_uk_to_ru(title_uk)
+        cat_hint = str(card.get("category_hint") or card.get("raw_category") or "").strip()
+        folder_group = str(card.get("folder_group") or "").strip()
+        desc_short = str(card.get("description_uk") or card.get("raw_description") or "")[:260]
+        blob = f"{title_uk} {title_ru} {cat_hint} {folder_group} {desc_short}".lower()
+
+        generic_cat_re = re.compile(
+            r"^(товари\s+загального\s+призначення|товары\s+общего\s+назначения|інше|інші|різне|прочее|другое|загальні|general)$",
+            re.IGNORECASE,
+        )
+        queries: list[str] = []
+        seen: set[str] = set()
+
+        def _push_q(q: str) -> None:
+            clean = re.sub(r"\s+", " ", str(q or "")).strip(" -–—.,;:!?/\\()[]\"'«»")
+            if len(clean) < 2 or len(clean) > 42:
+                return
+            if generic_cat_re.match(clean):
+                return
+            k = clean.lower()
+            if k not in seen:
+                seen.add(k)
+                queries.append(clean)
+
+        # 1. Domain-specific high-yield Ukrainian/Russian marketplace rubric search stems
+        if any(k in blob for k in ("nfc", "rfid", "відгук", "отзыв", "qr-код", "qr код", "табличк", "візитк", "визитк")):
+            for term in (
+                "пластикові картки",
+                "таблички",
+                "візитки",
+                "бейджі",
+                "рекламна продукція",
+                "сувеніри",
+                "NFC",
+                "аксесуари для телефонів",
+            ):
+                _push_q(term)
+        elif any(k in blob for k in ("навушник", "наушник", "гарнітур", "гарнитур", "tws")):
+            for term in ("навушники", "гарнітури", "наушники"):
+                _push_q(term)
+        elif any(k in blob for k in ("павербанк", "повербанк", "powerbank", "power bank")):
+            for term in ("повербанк", "універсальні мобільні батареї", "зовнішні акумулятори"):
+                _push_q(term)
+
+        # 2. Non-generic category_hint / folder_group leaf
+        for src in (cat_hint, folder_group):
+            if not src:
+                continue
+            leaf = re.split(r"[>/»→|]+", src)[-1].strip()
+            if leaf and not generic_cat_re.match(leaf):
+                _push_q(leaf)
+
+        # 3. Extract core product nouns from title_uk / title_ru (skip colors, sizes, brand/social noise)
+        stop_words = {
+            "під", "под", "для", "від", "от", "на", "до", "із", "из", "та", "і", "и", "або", "или", "без", "про",
+            "квадратна", "квадратная", "кругла", "круглая", "прямокутна", "прямоугольная", "міні", "мини", "велика",
+            "мала", "синьо-біла", "чорно-біла", "чорна", "біла", "синя", "червона", "зелена", "рожева", "жовта",
+            "черная", "белая", "синяя", "красная", "зеленая", "розовая", "google", "instagram", "tiktok", "facebook",
+            "telegram", "youtube", "tripadvisor", "відгуки", "отзывы", "товар", "товари", "новий", "нова", "нове",
+        }
+        for title_src in (title_uk, title_ru):
+            words = [
+                w
+                for w in re.findall(r"[A-Za-zА-Яа-яІіЇїЄєҐґ]{3,}", title_src)
+                if w.lower() not in stop_words
+            ]
+            if len(words) >= 2:
+                _push_q(f"{words[0]} {words[1]}")
+            for w in words[:3]:
+                _push_q(w)
+
+        # 4. Fast Gemini enhancement (6s timeout) for unfamiliar / non-NFC product domains
+        if len(queries) < 4 and self._get_candidate_keys():
+            prompt = (
+                f"Запропонуй 5 коротких (1-2 слова) пошукових запитів українською для пошуку рубрики товару на маркетплейсі {marketplace.upper()}.\n"
+                f"Товар: {title_uk} | {cat_hint} | {desc_short[:180]}\n"
+                'Поверни ТІЛЬКИ JSON: {"queries": ["запит1", "запит2", "запит3", "запит4", "запит5"]}'
+            )
+            ai_q = await self._request_json_with_rotation(prompt, timeout_sec=6.0)
+            if isinstance(ai_q, dict) and isinstance(ai_q.get("queries"), list):
+                for q in ai_q["queries"][:6]:
+                    _push_q(str(q))
+
+        return queries[:8]
+
     async def pick_best_rubric(
         self,
         card: dict[str, Any],
@@ -2189,6 +2285,7 @@ class GeminiCardEngine:
         marketplace: str = "zakupka",
         level_hint: str = "",
         breadcrumb: list[str] | str | None = None,
+        excluded_labels: list[str] | None = None,
     ) -> dict[str, Any]:
         """
         Selects the best-matching rubric/category label from live marketplace dropdown/tree options
@@ -2197,11 +2294,18 @@ class GeminiCardEngine:
         Never returns `best_index = -1` when valid options exist (`0 <= best_index < len(options)`).
         Returns `{"best_index": int, "best_label": str, "confidence": float}`.
         """
+        excluded_set = {str(x).strip().lower() for x in (excluded_labels or []) if str(x).strip()}
         indexed_opts = [
             (i, str(o).strip())
             for i, o in enumerate(options or [])
-            if str(o).strip()
+            if str(o).strip() and str(o).strip().lower() not in excluded_set
         ]
+        if not indexed_opts:
+            indexed_opts = [
+                (i, str(o).strip())
+                for i, o in enumerate(options or [])
+                if str(o).strip()
+            ]
         if not indexed_opts:
             return {"best_index": -1, "best_label": "", "confidence": 0.0}
         if len(indexed_opts) == 1:
@@ -2273,6 +2377,7 @@ class GeminiCardEngine:
             options,
             level_hint=eff_level_hint,
             breadcrumb=eff_breadcrumb,
+            excluded_labels=excluded_labels,
         )
 
     @staticmethod
@@ -2281,12 +2386,20 @@ class GeminiCardEngine:
         options: list[str],
         level_hint: str = "",
         breadcrumb: list[str] | str | None = None,
+        excluded_labels: list[str] | None = None,
     ) -> dict[str, Any]:
+        excluded_set = {str(x).strip().lower() for x in (excluded_labels or []) if str(x).strip()}
         indexed_opts = [
             (i, str(o).strip())
             for i, o in enumerate(options or [])
-            if str(o).strip()
+            if str(o).strip() and str(o).strip().lower() not in excluded_set
         ]
+        if not indexed_opts:
+            indexed_opts = [
+                (i, str(o).strip())
+                for i, o in enumerate(options or [])
+                if str(o).strip()
+            ]
         if not indexed_opts:
             return {"best_index": -1, "best_label": "", "confidence": 0.0}
 
@@ -2554,10 +2667,11 @@ class GeminiCardEngine:
         unrelated_for_tech = (
             "продукти харчуван", "продукты питан", "їжа", "напої", "алкогол",
             "тварин", "зоотовар", "животн", "одяг", "одежд", "взутт", "обув",
-            "дитяч", "детск", "іграшк", "игрушк", "авто-мото", "автозапчаст",
+            "дитяч", "детск", "іграшк", "игрушк", "авто-мото", "авто, мото", "автозапчаст",
             "автотовар", "будівництв", "строительств", "сантехнік", "сад і город",
-            "сад и огород", "меблі", "мебел", "спорт", "риболовл", "полюван",
-            "косметик", "парфум", "медицин", "ліки", "лекарств",
+            "сад и огород", "будинок та сад", "меблі", "мебел", "спорт", "риболовл", "полюван",
+            "косметик", "парфум", "краса і здоров", "медицин", "медичн", "ліки", "лекарств",
+            "ритуальн", "антиквар", "книги", "музичн", "промислова хімія", "ремесл",
         )
         catchall_leaves = {"інше", "інші", "різне", "прочее", "другое", "інші товари", "другие товары"}
 
@@ -2614,9 +2728,15 @@ class GeminiCardEngine:
                     matched_kws.add(kw)
                     sem_bonus = max(sem_bonus, pts) if sem_bonus == 0.0 else sem_bonus + pts * 0.45
 
-            # Contextual tech-accessories boost for NFC/electronics when not fashion/auto/pet accessories
+            # Contextual tech-accessories boost ONLY when inside a tech branch or explicitly tech-qualified
+            # (Prevents bare root "Аксесуари" = fashion bags/belts on Zakupka from beating "Реклама"/"Електроніка"/"Товари для бізнесу")
+            in_tech_context = any(
+                k in f"{opt_low} {bc_low}"
+                for k in ("електронік", "электроник", "телефон", "смартфон", "мобільн", "мобильн", "комп", "гаджет")
+            )
             if (
                 is_tech_or_nfc
+                and in_tech_context
                 and ("аксесуар" in opt_low or "аксессуар" in opt_low)
                 and not any(g in opt_low for g in non_tech_acc_guards)
                 and "аксесуар" not in matched_kws
@@ -3631,14 +3751,24 @@ class GeminiCardEngine:
                         continue
                 ambiguous_error_controls.append(ctrl)
 
-        # Check top-level errors for missing rubric
+        # Check top-level errors OR explicit rubric_selected=False for missing rubric
         err_blob = " ".join(snap_errors).lower()
-        if any(k in err_blob for k in ("рубрик", "категор")) and not any(
-            a.get("field_role") == "rubric" for a in repair_actions
-        ):
-            issues.append("Не обрано обов'язкову рубрику/категорію товару.")
+        rubric_missing_flag = dom_snapshot.get("rubric_selected") is False
+        has_generic_required_err = bool(
+            re.search(r"(обов['’`]?язков[еe]|обязательн|required)", err_blob, re.IGNORECASE)
+        )
+        no_control_errors = not any(
+            bool(c.get("has_error")) or bool(str(c.get("error_text") or "").strip())
+            for c in controls
+        )
+        if (
+            rubric_missing_flag
+            or any(k in err_blob for k in ("рубрик", "категор"))
+            or (has_generic_required_err and no_control_errors)
+        ) and not any(a.get("field_role") == "rubric" for a in repair_actions):
             rbtn = self._find_rubric_button(buttons)
             if rbtn:
+                issues.append("Не обрано обов'язкову рубрику/категорію товару.")
                 repair_actions.append(
                     {
                         "op": "pick_rubric",
@@ -3740,7 +3870,7 @@ class GeminiCardEngine:
         diagnosis = ""
         actions: list[dict[str, Any]] = []
         learned_rules: list[dict[str, Any]] = []
-        allowed_rule_types = {"selector_map", "avoid_action", "field_constraint", "validation_fix"}
+        allowed_rule_types = {"selector_map", "avoid_action", "field_constraint", "validation_fix", "rubric_path"}
 
         # --------------------------------------------------------------
         # Step 1: Try Gemini 3.8 Flash (12s timeout) when API key exists
@@ -4119,10 +4249,16 @@ class GeminiCardEngine:
                         det_reasons.append(f"заповнено «{lbl}»")
                         handled_refs.add(ref)
 
-            # Pattern F: Top-level rubric/category error -> click rubric picker button
-            if any(k in all_err_blob for k in ("рубрик", "категор")) and not any(
-                a.get("field_role") == "rubric" for a in actions
-            ):
+            # Pattern F: Top-level rubric/category error OR dom_snapshot.rubric_selected=False -> pick rubric!
+            rubric_missing_flag = dom_snapshot.get("rubric_selected") is False
+            has_generic_req_err = bool(
+                re.search(r"(обов['’`]?язков[еe]|обязательн|required)", all_err_blob, re.IGNORECASE)
+            )
+            if (
+                rubric_missing_flag
+                or any(k in all_err_blob for k in ("рубрик", "категор"))
+                or (has_generic_req_err and not actions)
+            ) and not any(a.get("field_role") == "rubric" for a in actions):
                 rbtn = self._find_rubric_button(buttons)
                 if rbtn:
                     r_shint = self._build_selector_hint(rbtn)
@@ -4140,7 +4276,10 @@ class GeminiCardEngine:
                         "validation_fix",
                         "rubric",
                         r_shint,
-                        next((e for e in all_errors if "рубрик" in e.lower() or "категор" in e.lower()), "оберіть рубрику"),
+                        next(
+                            (e for e in all_errors if "рубрик" in e.lower() or "категор" in e.lower() or "обов" in e.lower()),
+                            "оберіть рубрику",
+                        ),
                         "Перед збереженням потрібно обрати рубрику через кнопку вибору категорії",
                     )
                     det_reasons.append("обрано обов'язкову рубрику")

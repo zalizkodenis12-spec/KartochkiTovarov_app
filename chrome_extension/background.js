@@ -5,7 +5,7 @@
  * strictly-isolated, self-auditing, self-learning product card autofill inside the user's Chrome.
  */
 
-const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.0 AI-Agent (Ваш Chrome)';
+const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.2 AI-Контролер (Ваш Chrome)';
 
 const MARKETPLACE_DEFAULT_URLS = {
   zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
@@ -660,10 +660,33 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           card: msg.card || {},
           options: Array.isArray(msg.options) ? msg.options : [],
           marketplace: String(msg.marketplace || 'universal'),
+          level_hint: String(msg.level_hint || ''),
+          breadcrumb: Array.isArray(msg.breadcrumb) ? msg.breadcrumb : [],
+          excluded_labels: Array.isArray(msg.excluded_labels) ? msg.excluded_labels : [],
         },
         15000
       );
       sendResponse(resp);
+    })();
+    return true;
+  }
+
+  // AI Proxy: Smart Marketplace Rubric Search Queries generator
+  if (msg.type === 'RUBRIC_QUERIES') {
+    (async () => {
+      const resp = await postRunnerApi(
+        '/api/runner/rubric-queries',
+        {
+          card: msg.card || {},
+          marketplace: String(msg.marketplace || 'universal'),
+        },
+        12000
+      );
+      sendResponse({
+        ok: Boolean(resp && resp.ok !== false),
+        queries: resp && Array.isArray(resp.queries) ? resp.queries : [],
+        error: resp && resp.error ? resp.error : '',
+      });
     })();
     return true;
   }

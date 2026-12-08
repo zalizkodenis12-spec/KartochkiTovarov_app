@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CartoApp — Автозаповнення карток",
-  "version": "3.1.0",
-  "description": "Автономний ШІ-агент v3.0 із самоперевіркою, діагностикою DOM, самонавчанням правил для будь-яких сайтів, перекладом і деревом рубрик прямо у вашому Chrome (Zakupka, Prom, Rozetka, Bigl, OLX, Хорошоп, OpenCart).",
+  "version": "3.2.0",
+  "description": "CartoApp v3.2: швидкий прямий скрипт + фоновий AI-контролер із самонавчанням, універсальним деревом рубрик і перекладом прямо у вашому Chrome (Zakupka, Prom, Rozetka, Bigl, OLX, Хорошоп, OpenCart).",
   "permissions": [
     "tabs",
     "scripting",
@@ -16,7 +16,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "CartoApp AI-Агент v3.0",
+    "default_title": "CartoApp v3.2 AI-Контролер",
     "default_popup": "popup.html",
     "default_icon": {
       "48": "icon48.png",

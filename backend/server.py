@@ -109,6 +109,13 @@ class RunnerPickCategoryRequest(BaseModel):
     card: dict[str, Any] = Field(default_factory=dict)
     options: list[str] = Field(default_factory=list)
     marketplace: str = "zakupka"
+    level_hint: str = ""
+    breadcrumb: list[str] = Field(default_factory=list)
+    excluded_labels: list[str] = Field(default_factory=list)
+
+class RunnerRubricQueriesRequest(BaseModel):
+    card: dict[str, Any] = Field(default_factory=dict)
+    marketplace: str = "zakupka"
 
 class RunnerFillCharacteristicsRequest(BaseModel):
     card: dict[str, Any] = Field(default_factory=dict)
@@ -735,8 +742,29 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             card=body.card,
             options=body.options,
             marketplace=body.marketplace,
+            level_hint=body.level_hint,
+            breadcrumb=body.breadcrumb,
+            excluded_labels=body.excluded_labels,
         )
         return {"ok": True, **res}
+
+    @app.post("/api/runner/rubric-queries")
+    async def api_runner_rubric_queries(
+        body: RunnerRubricQueriesRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        from .ai.gemini_engine import GeminiCardEngine
+
+        engine = GeminiCardEngine(db)
+        queries = await engine.generate_rubric_search_queries(
+            card=body.card,
+            marketplace=body.marketplace,
+        )
+        return {"ok": True, "queries": queries}
 
     @app.post("/api/runner/fill-characteristics")
     async def api_runner_fill_characteristics(
