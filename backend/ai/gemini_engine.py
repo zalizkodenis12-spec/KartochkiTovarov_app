@@ -2909,3 +2909,1265 @@ class GeminiCardEngine:
                         result[fkey] = val_str
 
         return result
+
+    # ------------------------------------------------------------------
+    # 6. CartoApp Agentic Brain v3.0: Pre-Save Auditor & Repair Planner
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _build_selector_hint(elem: dict[str, Any]) -> str:
+        explicit = str(elem.get("selector") or "").strip()
+        if explicit:
+            return explicit[:250]
+        tag = str(elem.get("tag") or "input").strip().lower() or "input"
+        name = str(elem.get("name") or "").strip()
+        if name:
+            safe_name = name.replace('"', '\\"')
+            return f'{tag}[name="{safe_name}"]'
+        eid = str(elem.get("id") or "").strip()
+        if eid:
+            return f"#{eid}"
+        ph = str(elem.get("placeholder") or "").strip()
+        if ph:
+            safe_ph = ph[:60].replace('"', '\\"')
+            return f'{tag}[placeholder="{safe_ph}"]'
+        return ""
+
+    @staticmethod
+    def _format_price_str(price: Any) -> str:
+        if price is None or isinstance(price, bool):
+            return ""
+        try:
+            p = float(price)
+        except (ValueError, TypeError):
+            return ""
+        if p <= 0:
+            return ""
+        if p.is_integer():
+            return str(int(p))
+        return f"{p:.2f}".rstrip("0").rstrip(".")
+
+    @staticmethod
+    def _detect_control_lang_hint(ctrl: dict[str, Any], error_text_extra: str = "") -> str:
+        name = str(ctrl.get("name") or "").strip().lower()
+        cid = str(ctrl.get("id") or "").strip().lower()
+        label = str(ctrl.get("label") or "").strip().lower()
+        ph = str(ctrl.get("placeholder") or "").strip().lower()
+        err = f"{ctrl.get('error_text') or ''} {error_text_extra}".strip().lower()
+        id_blob = f"{name} {cid}"
+        text_blob = f"{label} {ph} {err}"
+
+        # Explicit language markers in error / label / placeholder
+        if any(
+            k in text_blob
+            for k in (
+                "тільки російською",
+                "лише російською",
+                "только на русском",
+                "на русском",
+                "російською",
+                "російськ",
+                "русск",
+                "(рос)",
+                "(ру)",
+                "(ru)",
+                "рос.",
+                "рус.",
+                "(рус)",
+            )
+        ):
+            return "ru"
+        if any(
+            k in text_blob
+            for k in (
+                "українською",
+                "українськ",
+                "украинск",
+                "(укр)",
+                "(ua)",
+                "(uk)",
+                "укр.",
+            )
+        ):
+            return "uk"
+        if any(k in text_blob for k in ("english", "англійськ", "английск", "(en)")):
+            return "en"
+        if any(k in text_blob for k in ("polish", "польськ", "польск", "(pl)")):
+            return "pl"
+        if any(k in text_blob for k in ("german", "німецьк", "немецк", "(de)")):
+            return "de"
+
+        # Suffix / token checks on name & id (works for obfuscated names like fld_x99_ua / fld_x99_ru)
+        if re.search(r"(?:^|[\s_\-\.\[\]()])(ru|rus)(?:$|[\s_\-\.\[\]()])", id_blob):
+            return "ru"
+        if re.search(r"(?:^|[\s_\-\.\[\]()])(ua|uk|ukr)(?:$|[\s_\-\.\[\]()])", id_blob):
+            return "uk"
+        if re.search(r"(?:^|[\s_\-\.\[\]()])(en|eng)(?:$|[\s_\-\.\[\]()])", id_blob):
+            return "en"
+        if re.search(r"(?:^|[\s_\-\.\[\]()])(pl|pol)(?:$|[\s_\-\.\[\]()])", id_blob):
+            return "pl"
+        if re.search(r"(?:^|[\s_\-\.\[\]()])(de|deu)(?:$|[\s_\-\.\[\]()])", id_blob):
+            return "de"
+
+        # Russian-specific field words when Ukrainian counterpart isn't present
+        if any(w in text_blob for w in ("название", "наименование", "описание")) and not any(
+            w in text_blob for w in ("назва", "найменування", "опис")
+        ):
+            return "ru"
+        if any(w in text_blob for w in ("назва", "найменування", "опис")):
+            return "uk"
+
+        return ""
+
+    def _match_lesson_for_control(
+        self,
+        ctrl: dict[str, Any],
+        existing_lessons: list[dict[str, Any]] | None,
+    ) -> dict[str, Any] | None:
+        if not existing_lessons:
+            return None
+        shint = self._build_selector_hint(ctrl).lower()
+        name = str(ctrl.get("name") or "").strip().lower()
+        cid = str(ctrl.get("id") or "").strip().lower()
+        for lesson in existing_lessons:
+            if not isinstance(lesson, dict):
+                continue
+            lsel = str(lesson.get("selector_hint") or "").strip().lower()
+            if not lsel:
+                continue
+            if shint and lsel == shint:
+                return lesson
+            if name and (f'name="{name}"' in lsel or f"name='{name}'" in lsel or lsel == name):
+                return lesson
+            if cid and (lsel == f"#{cid}" or f'id="{cid}"' in lsel):
+                return lesson
+        return None
+
+    def _classify_control_role(
+        self,
+        ctrl: dict[str, Any],
+        error_text_extra: str = "",
+        existing_lessons: list[dict[str, Any]] | None = None,
+    ) -> tuple[str, str]:
+        """Returns `(field_role, lang_hint)` for a DOM control (standard or obfuscated)."""
+        lang_hint = self._detect_control_lang_hint(ctrl, error_text_extra=error_text_extra)
+
+        matched_lesson = self._match_lesson_for_control(ctrl, existing_lessons)
+        if matched_lesson and matched_lesson.get("rule_type") == "selector_map" and matched_lesson.get("field_role"):
+            lrole = str(matched_lesson["field_role"]).strip()
+            if not lang_hint:
+                if lrole.endswith("_ru"):
+                    lang_hint = "ru"
+                elif lrole.endswith("_uk"):
+                    lang_hint = "uk"
+            return lrole, lang_hint
+
+        name = str(ctrl.get("name") or "").strip().lower()
+        cid = str(ctrl.get("id") or "").strip().lower()
+        label = str(ctrl.get("label") or "").strip().lower()
+        ph = str(ctrl.get("placeholder") or "").strip().lower()
+        err = f"{ctrl.get('error_text') or ''} {error_text_extra}".strip().lower()
+        tag = str(ctrl.get("tag") or "input").strip().lower()
+        ctype = str(ctrl.get("type") or "text").strip().lower()
+        meta = f"{name} {cid} {label} {ph} {err}"
+
+        # 1. Identifiers (MPN / GTIN / SKU)
+        if any(k in meta for k in ("mpn", "код виробник", "код производител")):
+            return "mpn", lang_hint
+        if any(k in meta for k in ("gtin", "ean", "штрихкод", "barcode", "upc")):
+            return "gtin", lang_hint
+        if any(
+            k in meta
+            for k in ("articul", "article", "артикул", "код товару", "код товара", "vendor_code", "product_code")
+        ) or re.search(r"(?:^|[_\-\.\[\]\s])sku(?:$|[_\-\.\[\]\s])", meta):
+            return "sku", lang_hint
+
+        # 2. Min order quantity
+        if any(
+            k in meta
+            for k in (
+                "min_order",
+                "minorder",
+                "min_qty",
+                "min_quantity",
+                "мінімальне замовлен",
+                "минимальный заказ",
+                "мінімальна кільк",
+                "минимальное колич",
+                "мін. замовлен",
+                "мин. заказ",
+                "не менше 2",
+                "не менее 2",
+            )
+        ):
+            return "min_order_qty", lang_hint
+
+        # 3. Wholesale
+        if any(k in meta for k in ("wholesale", "оптов", "гуртов", "опт ціна", "опт цена")):
+            return "wholesale", lang_hint
+
+        # 4. Price (exclude old/promo/wholesale)
+        if any(k in meta for k in ("price", "cost", "цін", "цен", "вартіст", "стоимост", "uah", "грн", "сума", "сумма")) and not any(
+            k in meta for k in ("old_price", "стара ціна", "старая цена", "discount", "знижк", "скидк")
+        ):
+            return "price", lang_hint
+
+        # 5. Rubric / Category
+        if any(k in meta for k in ("rubric", "rubrik", "рубрик", "категор", "category")):
+            return "rubric", lang_hint
+
+        # 6. Availability / Product Type / Stock
+        if any(k in meta for k in ("availab", "presence", "in_stock", "наявніст", "наличи")):
+            return "availability", lang_hint
+        if any(k in meta for k in ("product_type", "selling_type", "тип товару", "тип товара", "товар або послуга")):
+            return "product_type", lang_hint
+        if any(k in meta for k in ("stock_qty", "залишок", "остаток", "кількість на складі", "количество на складе")):
+            return "stock_quantity", lang_hint
+
+        # 7. Keywords / Meta
+        if any(k in meta for k in ("meta_title", "seo_title")):
+            return "meta_title", lang_hint
+        if any(k in meta for k in ("meta_desc", "seo_desc")):
+            return "meta_description", lang_hint
+        if any(k in meta for k in ("keyword", "ключов", "ключев", "пошуков", "поисков")):
+            return ("keywords_ru" if lang_hint == "ru" else "keywords_uk"), lang_hint
+
+        # 8. Description (textarea or explicit description keywords)
+        is_desc = (
+            tag == "textarea"
+            or ctype == "contenteditable"
+            or any(k in meta for k in ("desc", "опис", "описание", "full_text", "body_text", "detail_text"))
+        )
+        if is_desc:
+            if lang_hint == "ru":
+                return "description_ru", "ru"
+            if lang_hint and lang_hint != "uk":
+                return f"description_{lang_hint}", lang_hint
+            return "description_uk", "uk"
+
+        # 9. Title / Name (standard OR obfuscated fields with title/product hints)
+        is_title = any(
+            k in meta
+            for k in (
+                "title",
+                "назва",
+                "название",
+                "найменуван",
+                "наименован",
+                "product_name",
+                "goods_name",
+                "item_name",
+                "pp_uk",
+                "pp_ru",
+                "name_uk",
+                "name_ua",
+                "name_ru",
+                "heading",
+                "заголовок",
+            )
+        )
+        if is_title and ctype in ("text", "", "search"):
+            if lang_hint == "ru":
+                return "title_ru", "ru"
+            if lang_hint and lang_hint != "uk":
+                return f"title_{lang_hint}", lang_hint
+            return "title_uk", "uk"
+
+        # 10. Common attributes (brand, country, condition, unit, packaging, dimensions)
+        if any(k in meta for k in ("brand", "бренд", "виробник", "производитель", "торгова марка")):
+            return "brand", lang_hint
+        if any(k in meta for k in ("country", "країна", "страна")):
+            return "country", lang_hint
+        if any(k in meta for k in ("condition", "стан", "состояние")):
+            return "condition", lang_hint
+        if any(k in meta for k in ("unit", "одиниц", "единиц")):
+            return "unit", lang_hint
+        if any(k in meta for k in ("packag", "упаковк")):
+            return "packaging_type", lang_hint
+        if any(k in meta for k in ("weight", "вага", "вес")):
+            return "weight_kg", lang_hint
+        if any(k in meta for k in ("length", "довжин", "длин")):
+            return "length_cm", lang_hint
+        if any(k in meta for k in ("width", "ширин")):
+            return "width_cm", lang_hint
+        if any(k in meta for k in ("height", "висот", "высот", "товщин", "толщин")):
+            return "height_cm", lang_hint
+
+        # 11. Obfuscated alien text input with clear language suffix + required/error signal (e.g. fld_x99_ua / fld_x99_ru)
+        if (
+            tag == "input"
+            and ctype in ("text", "", "search")
+            and lang_hint
+            and (ctrl.get("has_error") or ctrl.get("error_text") or ctrl.get("required") or error_text_extra)
+        ):
+            if lang_hint == "ru":
+                return "title_ru", "ru"
+            if lang_hint == "uk":
+                return "title_uk", "uk"
+            return f"title_{lang_hint}", lang_hint
+
+        return "", lang_hint
+
+    async def _resolve_pure_ru_text(self, ru_candidate: str, uk_fallback: str, is_html: bool = False) -> str:
+        cand = (ru_candidate or "").strip()
+        if cand and not _has_ukrainian_letters(cand) and not _UK_WORD_HINT_RE.search(cand):
+            return cand
+        src = (uk_fallback or cand or "").strip()
+        if not src:
+            return ""
+        translated = await self.translate_text(src, "ru", is_html=is_html, prefer_gemini=False)
+        out = (translated or "").strip()
+        if not out or _has_ukrainian_letters(out):
+            out = _translate_html_uk_to_ru(out or src) if is_html else _translate_uk_to_ru(out or src)
+        return out.strip()
+
+    async def _resolve_value_for_role(
+        self,
+        role: str,
+        lang_hint: str,
+        card: dict[str, Any],
+        ctrl: dict[str, Any],
+        marketplace: str = "universal",
+    ) -> str:
+        title_uk = str(card.get("title_uk") or card.get("raw_title") or "").strip()
+        title_ru = str(card.get("title_ru") or "").strip()
+        desc_uk = str(card.get("description_uk") or card.get("raw_description") or "").strip()
+        desc_ru = str(card.get("description_ru") or "").strip()
+        dims = card.get("dimensions") or {}
+        if isinstance(dims, ProductDimensions):
+            dims = dims.model_dump()
+        options = [str(o).strip() for o in (ctrl.get("options") or []) if str(o).strip()]
+
+        val = ""
+        if role == "title_uk":
+            val = title_uk
+        elif role == "title_ru":
+            val = await self._resolve_pure_ru_text(title_ru, title_uk, is_html=False)
+        elif role.startswith("title_"):
+            tlang = role.split("_", 1)[1]
+            val = await self.translate_text(title_uk, tlang, is_html=False, prefer_gemini=False) if title_uk else ""
+        elif role == "description_uk":
+            val = desc_uk or title_uk
+        elif role == "description_ru":
+            val = await self._resolve_pure_ru_text(desc_ru, desc_uk or title_uk, is_html=False)
+        elif role.startswith("description_"):
+            tlang = role.split("_", 1)[1]
+            src_d = desc_uk or title_uk
+            val = await self.translate_text(src_d, tlang, is_html=False, prefer_gemini=False) if src_d else ""
+        elif role == "price":
+            val = self._format_price_str(card.get("price") if card.get("price") is not None else card.get("raw_price"))
+        elif role == "sku":
+            # STRICT NO-FAKE-DATA: only real SKU
+            val = str(card.get("sku") or "").strip()
+        elif role == "mpn":
+            val = str(card.get("mpn") or "").strip()
+        elif role == "gtin":
+            val = str(card.get("gtin") or "").strip()
+        elif role == "min_order_qty":
+            raw_min = card.get("min_order_qty")
+            if raw_min is not None and not isinstance(raw_min, bool):
+                try:
+                    mv = int(raw_min)
+                    if mv >= 2:
+                        val = str(mv)
+                except (ValueError, TypeError):
+                    val = ""
+        elif role == "brand":
+            val = str(card.get("brand") or "").strip()
+        elif role == "country":
+            val = str(card.get("country") or "").strip()
+        elif role == "condition":
+            cond = str(card.get("condition") or "new").strip().lower()
+            val = "Новий" if cond != "used" else "Вживаний"
+        elif role == "availability":
+            avail = str(card.get("availability_status") or "in_stock").strip().lower()
+            avail_map = {
+                "in_stock": "В наявності",
+                "on_order": "Під замовлення",
+                "out_of_stock": "Немає в наявності",
+                "ready_to_ship": "Готово до відправки",
+            }
+            val = avail_map.get(avail, "В наявності")
+        elif role == "product_type":
+            pt = str(card.get("product_type") or "product").strip().lower()
+            val = "Послуга" if pt == "service" else "Товар"
+        elif role == "unit":
+            val = "шт."
+        elif role == "packaging_type":
+            val = str(card.get("packaging_type") or "").strip()
+        elif role == "stock_quantity":
+            sq = card.get("stock_quantity")
+            if sq is not None and not isinstance(sq, bool):
+                val = str(sq)
+        elif role == "keywords_uk":
+            kws = card.get("keywords_uk") or []
+            val = ", ".join(str(k).strip() for k in kws if str(k).strip()) if isinstance(kws, list) else str(kws)
+        elif role == "keywords_ru":
+            kws = card.get("keywords_ru") or []
+            raw_k = ", ".join(str(k).strip() for k in kws if str(k).strip()) if isinstance(kws, list) else str(kws)
+            val = await self._resolve_pure_ru_text(raw_k, ", ".join(card.get("keywords_uk") or []), is_html=False)
+        elif role == "meta_title":
+            val = str(card.get("meta_title") or title_uk)[:80]
+        elif role == "meta_description":
+            val = str(card.get("meta_description") or desc_uk)[:165]
+        elif role in ("weight_kg", "length_cm", "width_cm", "height_cm") and isinstance(dims, dict):
+            dv = dims.get(role)
+            if dv is not None:
+                val = str(dv)
+        elif role == "rubric" and options:
+            picked = await self.pick_best_rubric(card=card, options=options, marketplace=marketplace)
+            val = str(picked.get("best_label") or "").strip()
+
+        if options and val:
+            coerced = match_value_to_allowed_options(val, options)
+            if coerced:
+                return coerced
+            # Try Russian translation of candidate against options (e.g. "В наявності" vs "В наличии")
+            val_ru = _translate_uk_to_ru(val)
+            coerced_ru = match_value_to_allowed_options(val_ru, options)
+            if coerced_ru:
+                return coerced_ru
+
+        return val
+
+    @staticmethod
+    def _find_rubric_button(buttons: list[dict[str, Any]]) -> dict[str, Any] | None:
+        rubric_kws = (
+            "вибрати рубрик",
+            "выбрать рубрик",
+            "обрати рубрик",
+            "підібрати автоматично",
+            "подобрать автоматически",
+            "рубрик",
+            "категор",
+            "розділ",
+            "раздел",
+        )
+        for kw in rubric_kws:
+            for btn in buttons:
+                txt = f"{btn.get('text') or ''} {btn.get('label') or ''} {btn.get('name') or ''}".lower()
+                if kw in txt and btn.get("ref"):
+                    return btn
+        return None
+
+    def _validate_agent_actions(
+        self,
+        raw_actions: Any,
+        ctrl_by_ref: dict[str, dict[str, Any]],
+        btn_by_ref: dict[str, dict[str, Any]],
+        card: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Validates Gemini-proposed actions: enforces real refs, allowed ops, no fake SKU/MPN/GTIN, clean RU."""
+        if not isinstance(raw_actions, list):
+            return []
+        allowed_ops = {"fill", "clear", "select", "click", "check", "uncheck", "pick_rubric"}
+        valid_refs = set(ctrl_by_ref.keys()) | set(btn_by_ref.keys())
+        out: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+
+        for item in raw_actions:
+            if not isinstance(item, dict):
+                continue
+            op = str(item.get("op") or "").strip().lower()
+            ref = str(item.get("ref") or "").strip()
+            if op not in allowed_ops or not ref or ref not in valid_refs:
+                continue
+            if (op, ref) in seen:
+                continue
+
+            elem = ctrl_by_ref.get(ref) or btn_by_ref.get(ref) or {}
+            role = str(item.get("field_role") or "").strip()
+            inferred_role, _ = self._classify_control_role(elem) if ref in ctrl_by_ref else ("", "")
+            eff_role = role or inferred_role
+            val = "" if item.get("value") is None else str(item.get("value")).strip()
+
+            # STRICT NO-FAKE-DATA: never fill sku/mpn/gtin when card has none
+            if op in ("fill", "select") and eff_role in ("sku", "mpn", "gtin"):
+                real_val = str(card.get(eff_role) or "").strip()
+                if not real_val:
+                    continue
+                val = real_val
+
+            # Never fill min_order_qty < 2
+            if op == "fill" and eff_role == "min_order_qty":
+                try:
+                    if float(val.replace(",", ".")) < 2:
+                        op = "clear"
+                        val = ""
+                except ValueError:
+                    pass
+
+            # Clean Russian guarantee on RU fields
+            if op == "fill" and eff_role in ("title_ru", "description_ru", "keywords_ru") and val:
+                if _has_ukrainian_letters(val):
+                    val = _translate_uk_to_ru(val)
+
+            # Validate select options if control has options
+            if op == "select" and ref in ctrl_by_ref:
+                opts = [str(o).strip() for o in (elem.get("options") or []) if str(o).strip()]
+                if opts and val and val not in opts:
+                    coerced = match_value_to_allowed_options(val, opts)
+                    if coerced:
+                        val = coerced
+
+            shint = str(item.get("selector_hint") or "").strip() or self._build_selector_hint(elem)
+            reason = str(item.get("reason") or "").strip() or f"Виправлення поля {eff_role or ref}"
+
+            seen.add((op, ref))
+            out.append(
+                {
+                    "op": op,
+                    "ref": ref,
+                    "value": val,
+                    "field_role": eff_role,
+                    "selector_hint": shint,
+                    "reason": reason,
+                }
+            )
+        return out
+
+    async def audit_filled_card(
+        self,
+        domain: str,
+        marketplace: str,
+        card: dict[str, Any],
+        dom_snapshot: dict[str, Any],
+        existing_lessons: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Pre-save AI & Deterministic Auditor for CartoApp Agentic Brain v3.0.
+        Runs instant 0-token integrity checks FIRST (<5ms), then calls Gemini (10s) ONLY for
+        unresolved ambiguous error controls when a key is available.
+        Returns `{"passed": bool, "issues": list[str], "repair_actions": list[dict]}`.
+        """
+        controls = [c for c in (dom_snapshot.get("controls") or []) if isinstance(c, dict)]
+        buttons = [b for b in (dom_snapshot.get("buttons") or []) if isinstance(b, dict)]
+        snap_errors = [str(e).strip() for e in (dom_snapshot.get("errors") or []) if str(e).strip()]
+
+        ctrl_by_ref = {str(c["ref"]): c for c in controls if c.get("ref")}
+        btn_by_ref = {str(b["ref"]): b for b in buttons if b.get("ref")}
+
+        issues: list[str] = []
+        repair_actions: list[dict[str, Any]] = []
+        handled_refs: set[str] = set()
+        ambiguous_error_controls: list[dict[str, Any]] = []
+
+        card_sku = str(card.get("sku") or "").strip()
+        card_title_uk = str(card.get("title_uk") or card.get("raw_title") or "").strip()
+        card_title_ru = str(card.get("title_ru") or "").strip()
+        card_desc_uk = str(card.get("description_uk") or card.get("raw_description") or "").strip()
+        card_desc_ru = str(card.get("description_ru") or "").strip()
+        card_price_str = self._format_price_str(
+            card.get("price") if card.get("price") is not None else card.get("raw_price")
+        )
+        raw_min_qty = card.get("min_order_qty")
+        card_min_qty: int | None = None
+        if raw_min_qty is not None and not isinstance(raw_min_qty, bool):
+            try:
+                mv = int(raw_min_qty)
+                if mv >= 2:
+                    card_min_qty = mv
+            except (ValueError, TypeError):
+                card_min_qty = None
+
+        for ctrl in controls:
+            ref = str(ctrl.get("ref") or "").strip()
+            if not ref:
+                continue
+            val = str(ctrl.get("value") or "").strip()
+            has_err = bool(ctrl.get("has_error")) or bool(str(ctrl.get("error_text") or "").strip())
+            err_txt = str(ctrl.get("error_text") or "").strip()
+            shint = self._build_selector_hint(ctrl)
+            role, lang_hint = self._classify_control_role(ctrl, existing_lessons=existing_lessons)
+
+            # Check 1: Title or unexpected value inside SKU/Articul when card.sku is empty
+            if role == "sku" and not card_sku and val:
+                issues.append(f"Поле SKU ({shint or ref}) заповнене «{val[:40]}», хоча реальний артикул відсутній.")
+                repair_actions.append(
+                    {
+                        "op": "clear",
+                        "ref": ref,
+                        "value": "",
+                        "field_role": "sku",
+                        "selector_hint": shint,
+                        "reason": "Очистити Код товару (реального коду немає)",
+                    }
+                )
+                handled_refs.add(ref)
+                continue
+
+            # Check 2: Missing or empty Ukrainian title
+            if role == "title_uk" and not val and card_title_uk:
+                issues.append(f"Порожня українська назва товару ({shint or ref}).")
+                repair_actions.append(
+                    {
+                        "op": "fill",
+                        "ref": ref,
+                        "value": card_title_uk,
+                        "field_role": "title_uk",
+                        "selector_hint": shint,
+                        "reason": "Заповнити порожню назву товару (UK)",
+                    }
+                )
+                handled_refs.add(ref)
+                continue
+
+            # Check 3: Missing or Ukrainian-tainted Russian title
+            if role == "title_ru" and (
+                (not val and (card_title_ru or card_title_uk))
+                or (val and (_has_ukrainian_letters(val) or bool(_UK_WORD_HINT_RE.search(val))))
+            ):
+                pure_ru = await self._resolve_pure_ru_text(card_title_ru, card_title_uk or val, is_html=False)
+                if pure_ru:
+                    reason_detail = "порожня" if not val else "містить українські літери/слова"
+                    issues.append(f"Російська назва ({shint or ref}) {reason_detail}.")
+                    repair_actions.append(
+                        {
+                            "op": "fill",
+                            "ref": ref,
+                            "value": pure_ru,
+                            "field_role": "title_ru",
+                            "selector_hint": shint,
+                            "reason": "Заповнити/перекласти назву чистою російською мовою",
+                        }
+                    )
+                    handled_refs.add(ref)
+                    continue
+
+            # Check 4: Missing or Ukrainian-tainted Russian description
+            if role == "description_ru" and (
+                (not val and (card_desc_ru or card_desc_uk))
+                or (val and _has_ukrainian_letters(val))
+            ):
+                pure_ru_desc = await self._resolve_pure_ru_text(card_desc_ru, card_desc_uk or val, is_html=False)
+                if pure_ru_desc:
+                    reason_detail = "порожній" if not val else "містить українські літери"
+                    issues.append(f"Російський опис ({shint or ref}) {reason_detail}.")
+                    repair_actions.append(
+                        {
+                            "op": "fill",
+                            "ref": ref,
+                            "value": pure_ru_desc,
+                            "field_role": "description_ru",
+                            "selector_hint": shint,
+                            "reason": "Заповнити/перекласти опис чистою російською мовою",
+                        }
+                    )
+                    handled_refs.add(ref)
+                    continue
+
+            # Check 5: min_order_qty filled with < 2 when card.min_order_qty is None/1
+            if role == "min_order_qty" and card_min_qty is None and val:
+                is_lt_two = False
+                try:
+                    if float(val.replace(",", ".")) < 2:
+                        is_lt_two = True
+                except ValueError:
+                    is_lt_two = False
+                if is_lt_two:
+                    issues.append(f"Мінімальне замовлення ({shint or ref}) має значення {val} (< 2).")
+                    repair_actions.append(
+                        {
+                            "op": "clear",
+                            "ref": ref,
+                            "value": "",
+                            "field_role": "min_order_qty",
+                            "selector_hint": shint,
+                            "reason": "Очистити мінімальне замовлення (значення < 2 заборонено)",
+                        }
+                    )
+                    handled_refs.add(ref)
+                    continue
+
+            # Check 6: Empty price when card.price exists
+            if role == "price" and not val and card_price_str:
+                issues.append(f"Порожня ціна товару ({shint or ref}).")
+                repair_actions.append(
+                    {
+                        "op": "fill",
+                        "ref": ref,
+                        "value": card_price_str,
+                        "field_role": "price",
+                        "selector_hint": shint,
+                        "reason": "Заповнити порожню ціну товару",
+                    }
+                )
+                handled_refs.add(ref)
+                continue
+
+            # Check 7: Any visible control with has_error=True or red error_text
+            if has_err:
+                issues.append(f"Помилка валідації у полі {ctrl.get('label') or shint or ref}: {err_txt or 'помилка поля'}")
+                err_low = err_txt.lower()
+                if any(k in err_low for k in ("не менше 2", "не менее 2", "мінімальн", "минимальн")) and val:
+                    repair_actions.append(
+                        {
+                            "op": "clear",
+                            "ref": ref,
+                            "value": "",
+                            "field_role": role or "min_order_qty",
+                            "selector_hint": shint,
+                            "reason": "Очистити поле через обмеження мінімальної кількості",
+                        }
+                    )
+                    handled_refs.add(ref)
+                    continue
+                if role:
+                    resolved = await self._resolve_value_for_role(role, lang_hint, card, ctrl, marketplace=marketplace)
+                    if resolved:
+                        tag = str(ctrl.get("tag") or "input").lower()
+                        opts = [str(o).strip() for o in (ctrl.get("options") or []) if str(o).strip()]
+                        op = "select" if (tag == "select" or (opts and tag != "input")) else "fill"
+                        repair_actions.append(
+                            {
+                                "op": op,
+                                "ref": ref,
+                                "value": resolved,
+                                "field_role": role,
+                                "selector_hint": shint,
+                                "reason": f"Виправити поле {role}: {err_txt[:80] or 'помилка валідації'}",
+                            }
+                        )
+                        handled_refs.add(ref)
+                        continue
+                ambiguous_error_controls.append(ctrl)
+
+        # Check top-level errors for missing rubric
+        err_blob = " ".join(snap_errors).lower()
+        if any(k in err_blob for k in ("рубрик", "категор")) and not any(
+            a.get("field_role") == "rubric" for a in repair_actions
+        ):
+            issues.append("Не обрано обов'язкову рубрику/категорію товару.")
+            rbtn = self._find_rubric_button(buttons)
+            if rbtn:
+                repair_actions.append(
+                    {
+                        "op": "pick_rubric",
+                        "ref": str(rbtn["ref"]),
+                        "value": str(card.get("category_hint") or card_title_uk),
+                        "field_role": "rubric",
+                        "selector_hint": self._build_selector_hint(rbtn),
+                        "reason": "Обрати обов'язкову рубрику товару",
+                    }
+                )
+
+        # Optional Gemini pass ONLY when unresolved ambiguous error controls exist AND a key is active
+        if ambiguous_error_controls and self._get_candidate_keys():
+            compact_ctrls = [
+                {
+                    "ref": c.get("ref"),
+                    "tag": c.get("tag"),
+                    "type": c.get("type"),
+                    "name": c.get("name"),
+                    "label": c.get("label"),
+                    "value": str(c.get("value") or "")[:120],
+                    "placeholder": c.get("placeholder"),
+                    "required": bool(c.get("required")),
+                    "has_error": bool(c.get("has_error")),
+                    "error_text": str(c.get("error_text") or "")[:160],
+                    "options": (c.get("options") or [])[:12],
+                }
+                for c in ambiguous_error_controls[:20]
+            ]
+            compact_card = {
+                "title_uk": card_title_uk,
+                "title_ru": card_title_ru,
+                "sku": card_sku,
+                "price": card.get("price"),
+                "brand": card.get("brand", ""),
+                "country": card.get("country", ""),
+                "specs": dict(list((card.get("specs") or {}).items())[:12]),
+                "min_order_qty": card_min_qty,
+                "availability_status": card.get("availability_status", "in_stock"),
+                "description_uk": card_desc_uk[:350],
+                "description_ru": card_desc_ru[:350],
+            }
+            prompt = (
+                f"Ти Pre-Save Аудитор форми товару на сайті {domain} ({marketplace.upper()}).\n"
+                f"Дані картки: {json.dumps(compact_card, ensure_ascii=False)}\n"
+                f"Проблемні поля з помилками: {json.dumps(compact_ctrls, ensure_ascii=False)}\n"
+                f"Помилки форми: {json.dumps(snap_errors[:10], ensure_ascii=False)}\n"
+                "ЗАБОРОНЕНО вигадувати ref, SKU, MPN або GTIN якщо їх немає у картці.\n"
+                'Поверни ТІЛЬКИ JSON: {"actions": [{"op": "fill|clear|select|click|check|uncheck|pick_rubric", "ref": "e1", "value": "...", "field_role": "...", "reason": "..."}]}'
+            )
+            ai_res = await self._request_json_with_rotation(prompt, timeout_sec=10.0)
+            if isinstance(ai_res, dict):
+                extra_actions = self._validate_agent_actions(
+                    ai_res.get("actions"), ctrl_by_ref, btn_by_ref, card
+                )
+                for act in extra_actions:
+                    if act["ref"] not in handled_refs:
+                        repair_actions.append(act)
+                        handled_refs.add(act["ref"])
+
+        return {
+            "passed": len(issues) == 0,
+            "issues": issues,
+            "repair_actions": repair_actions,
+        }
+
+    async def diagnose_and_plan_repair(
+        self,
+        domain: str,
+        marketplace: str,
+        url: str,
+        card: dict[str, Any],
+        errors: list[str],
+        dom_snapshot: dict[str, Any],
+        existing_lessons: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Core AI Agent Brain when Save fails or validation errors occur.
+        Step 1: Try Gemini 3.8 Flash (12s timeout) with strict ref & no-fake-data validation.
+        Step 2: Rock-solid deterministic reasoning engine fallback (ALWAYS runs if Gemini is
+        unavailable/503 OR returns 0 actions, and handles obfuscated alien fields + reusable lessons).
+        Returns `{"diagnosis": str, "actions": list[dict], "learned_rules": list[dict]}`.
+        """
+        controls = [c for c in (dom_snapshot.get("controls") or []) if isinstance(c, dict)]
+        buttons = [b for b in (dom_snapshot.get("buttons") or []) if isinstance(b, dict)]
+        ctrl_by_ref = {str(c["ref"]): c for c in controls if c.get("ref")}
+        btn_by_ref = {str(b["ref"]): b for b in buttons if b.get("ref")}
+
+        all_errors: list[str] = []
+        for e in [*(errors or []), *(dom_snapshot.get("errors") or [])]:
+            s = str(e or "").strip()
+            if s and s not in all_errors:
+                all_errors.append(s)
+        for c in controls:
+            ce = str(c.get("error_text") or "").strip()
+            if ce and ce not in all_errors:
+                all_errors.append(ce)
+
+        diagnosis = ""
+        actions: list[dict[str, Any]] = []
+        learned_rules: list[dict[str, Any]] = []
+        allowed_rule_types = {"selector_map", "avoid_action", "field_constraint", "validation_fix"}
+
+        # --------------------------------------------------------------
+        # Step 1: Try Gemini 3.8 Flash (12s timeout) when API key exists
+        # --------------------------------------------------------------
+        if self._get_candidate_keys():
+            compact_card = {
+                "title_uk": str(card.get("title_uk") or card.get("raw_title") or ""),
+                "title_ru": str(card.get("title_ru") or ""),
+                "sku": str(card.get("sku") or ""),
+                "price": card.get("price"),
+                "wholesale_prices": (card.get("wholesale_prices") or [])[:5],
+                "specs": dict(list((card.get("specs") or {}).items())[:15]),
+                "min_order_qty": card.get("min_order_qty"),
+                "availability_status": card.get("availability_status", "in_stock"),
+                "product_type": card.get("product_type", "product"),
+                "dimensions": card.get("dimensions"),
+                "brand": card.get("brand", ""),
+                "country": card.get("country", ""),
+                "category_hint": card.get("category_hint", ""),
+                "description_uk": str(card.get("description_uk") or "")[:350],
+                "description_ru": str(card.get("description_ru") or "")[:350],
+            }
+            compact_controls = [
+                {
+                    "ref": c.get("ref"),
+                    "tag": c.get("tag"),
+                    "type": c.get("type"),
+                    "name": c.get("name"),
+                    "label": c.get("label"),
+                    "value": str(c.get("value") or "")[:120],
+                    "placeholder": c.get("placeholder"),
+                    "required": bool(c.get("required")),
+                    "has_error": bool(c.get("has_error")),
+                    "error_text": str(c.get("error_text") or "")[:160],
+                    "options": (c.get("options") or [])[:12],
+                }
+                for c in controls[:40]
+            ]
+            compact_buttons = [
+                {
+                    "ref": b.get("ref"),
+                    "tag": b.get("tag"),
+                    "text": str(b.get("text") or "")[:80],
+                }
+                for b in buttons[:25]
+            ]
+            compact_lessons = [
+                {
+                    "rule_type": l.get("rule_type"),
+                    "field_role": l.get("field_role"),
+                    "selector_hint": l.get("selector_hint"),
+                    "error_pattern": l.get("error_pattern"),
+                    "note": l.get("note"),
+                }
+                for l in (existing_lessons or [])[:15]
+                if isinstance(l, dict)
+            ]
+
+            prompt = (
+                "Ти автономний AI-Агент діагностики та ремонту форм карток товарів (CartoApp Brain v3.0).\n"
+                f"Домен: {domain} | Маркетплейс: {marketplace} | URL: {url}\n"
+                f"Помилки при збереженні: {json.dumps(all_errors[:15], ensure_ascii=False)}\n"
+                f"Дані картки товару: {json.dumps(compact_card, ensure_ascii=False)}\n"
+                f"Видимі поля форми (controls): {json.dumps(compact_controls, ensure_ascii=False)}\n"
+                f"Кнопки на сторінці (buttons): {json.dumps(compact_buttons, ensure_ascii=False)}\n"
+                f"Раніше вивчені уроки для сайту: {json.dumps(compact_lessons, ensure_ascii=False)}\n\n"
+                "СУВОРІ ПРАВИЛА:\n"
+                "1) Використовуй ТІЛЬКИ існуючі `ref` із controls або buttons. НІКОЛИ не вигадуй ref!\n"
+                "2) НІКОЛИ не вигадуй фейкові значення для sku, mpn, gtin — якщо у картці вони порожні, очисти поле (`clear`) або не чіпай.\n"
+                "3) Для російських полів пиши ТІЛЬКИ чистою російською без українських літер (і/ї/є/ґ).\n"
+                "4) Якщо поле має нестандартний name (напр. fld_x99_ua), додай у `learned_rules` правило `selector_map` з CSS-селектором.\n"
+                "Поверни ТІЛЬКИ JSON формату:\n"
+                '{"diagnosis": "Коротке пояснення українською, чому форма не збереглась", '
+                '"actions": [{"op": "fill|clear|select|click|check|uncheck|pick_rubric", "ref": "e3", "value": "...", "field_role": "title_uk", "selector_hint": "input[name=\\"fld_x99_ua\\"]", "reason": "..."}], '
+                '"learned_rules": [{"rule_type": "selector_map|avoid_action|field_constraint|validation_fix", "field_role": "title_uk", "selector_hint": "input[name=\\"fld_x99_ua\\"]", "error_pattern": "...", "note": "..."}]}'
+            )
+            ai_res = await self._request_json_with_rotation(prompt, timeout_sec=12.0)
+            if isinstance(ai_res, dict):
+                diagnosis = str(ai_res.get("diagnosis") or "").strip()
+                actions = self._validate_agent_actions(
+                    ai_res.get("actions"), ctrl_by_ref, btn_by_ref, card
+                )
+                raw_rules = ai_res.get("learned_rules") or []
+                if isinstance(raw_rules, list):
+                    for r in raw_rules:
+                        if not isinstance(r, dict):
+                            continue
+                        rt = str(r.get("rule_type") or "").strip().lower()
+                        if rt not in allowed_rule_types:
+                            continue
+                        learned_rules.append(
+                            {
+                                "rule_type": rt,
+                                "field_role": str(r.get("field_role") or "").strip()[:120],
+                                "selector_hint": str(r.get("selector_hint") or "").strip()[:300],
+                                "error_pattern": str(r.get("error_pattern") or "").strip()[:200],
+                                "note": str(r.get("note") or "").strip()[:400],
+                            }
+                        )
+
+        # --------------------------------------------------------------
+        # Step 2: Rock-Solid Deterministic Reasoning Engine Fallback
+        # (ALWAYS runs if Gemini unavailable/503 OR returned 0 actions)
+        # --------------------------------------------------------------
+        if not actions:
+            det_reasons: list[str] = []
+            handled_refs: set[str] = set()
+            seen_rules: set[tuple[str, str, str]] = set()
+            all_err_blob = " ".join(all_errors).lower()
+
+            def _add_rule(rule_type: str, field_role: str, selector_hint: str, error_pattern: str, note: str) -> None:
+                key = (rule_type, field_role, selector_hint)
+                if key in seen_rules:
+                    return
+                seen_rules.add(key)
+                learned_rules.append(
+                    {
+                        "rule_type": rule_type,
+                        "field_role": field_role,
+                        "selector_hint": selector_hint,
+                        "error_pattern": error_pattern[:200],
+                        "note": note[:400],
+                    }
+                )
+
+            card_sku = str(card.get("sku") or "").strip()
+            card_title_uk = str(card.get("title_uk") or card.get("raw_title") or "").strip()
+            card_desc_uk = str(card.get("description_uk") or card.get("raw_description") or "").strip()
+
+            # Build candidate problem controls: has_error OR error_text OR (required & empty) OR referenced in errors
+            candidate_controls: list[tuple[dict[str, Any], str]] = []
+            for ctrl in controls:
+                ref = str(ctrl.get("ref") or "").strip()
+                if not ref:
+                    continue
+                val = str(ctrl.get("value") or "").strip()
+                cname = str(ctrl.get("name") or "").strip().lower()
+                clabel = str(ctrl.get("label") or "").strip().lower()
+                cerr = str(ctrl.get("error_text") or "").strip()
+                matched_top_errs = [
+                    e for e in all_errors if (cname and cname in e.lower()) or (clabel and len(clabel) >= 4 and clabel in e.lower())
+                ]
+                extra_err = " | ".join(matched_top_errs)
+                is_problem = (
+                    bool(ctrl.get("has_error"))
+                    or bool(cerr)
+                    or (bool(ctrl.get("required")) and not val)
+                    or bool(matched_top_errs)
+                )
+                if is_problem:
+                    candidate_controls.append((ctrl, cerr or extra_err))
+
+            # Also check audit issues (e.g. SKU pollution, UK letters in RU fields, min_order < 2)
+            for ctrl, err_str in candidate_controls:
+                ref = str(ctrl["ref"])
+                if ref in handled_refs:
+                    continue
+                val = str(ctrl.get("value") or "").strip()
+                shint = self._build_selector_hint(ctrl)
+                err_low = f"{err_str} {all_err_blob}".lower()
+                ctrl_err_low = err_str.lower()
+                tag = str(ctrl.get("tag") or "input").strip().lower()
+                ctype = str(ctrl.get("type") or "text").strip().lower()
+                opts = [str(o).strip() for o in (ctrl.get("options") or []) if str(o).strip()]
+
+                role, lang_hint = self._classify_control_role(
+                    ctrl, error_text_extra=err_str, existing_lessons=existing_lessons
+                )
+
+                # Pattern A: min_order_qty < 2 constraint
+                is_min_order_err = (
+                    role == "min_order_qty"
+                    or any(k in ctrl_err_low for k in ("не менше 2", "не менее 2"))
+                    or (
+                        any(k in ctrl_err_low for k in ("мінімальн", "минимальн"))
+                        and val in ("0", "1", "1.0")
+                    )
+                )
+                if is_min_order_err:
+                    is_lt_two = False
+                    try:
+                        if val and float(val.replace(",", ".")) < 2:
+                            is_lt_two = True
+                    except ValueError:
+                        pass
+                    if is_lt_two or not card.get("min_order_qty"):
+                        actions.append(
+                            {
+                                "op": "clear",
+                                "ref": ref,
+                                "value": "",
+                                "field_role": "min_order_qty",
+                                "selector_hint": shint,
+                                "reason": "Очистити мінімальне замовлення (< 2 не допускається)",
+                            }
+                        )
+                        _add_rule(
+                            "field_constraint",
+                            "min_order_qty",
+                            shint,
+                            err_str or "мінімальне замовлення не менше 2",
+                            "Не заповнювати мінімальне замовлення якщо значення < 2",
+                        )
+                        det_reasons.append(f"очищено мінімальне замовлення ({shint or ref})")
+                        handled_refs.add(ref)
+                        continue
+
+                # Pattern B: Russian-only validation error
+                if any(
+                    k in ctrl_err_low
+                    for k in ("тільки російською", "лише російською", "только на русском", "українські літери", "украинские буквы")
+                ):
+                    eff_role = role or ("description_ru" if tag == "textarea" else "title_ru")
+                    src_txt = val or (card_desc_uk if "description" in eff_role else card_title_uk)
+                    pure_ru = await self._resolve_pure_ru_text(
+                        str(card.get(eff_role) or ""), src_txt, is_html=False
+                    )
+                    if pure_ru:
+                        actions.append(
+                            {
+                                "op": "fill",
+                                "ref": ref,
+                                "value": pure_ru,
+                                "field_role": eff_role,
+                                "selector_hint": shint,
+                                "reason": "Перекласти текст чистою російською мовою",
+                            }
+                        )
+                        _add_rule(
+                            "validation_fix",
+                            eff_role,
+                            shint,
+                            err_str,
+                            f"Поле {shint or ref} вимагає чистий російський текст без українських літер",
+                        )
+                        if shint:
+                            _add_rule(
+                                "selector_map",
+                                eff_role,
+                                shint,
+                                err_str,
+                                f"На {domain} селектор {shint} відповідає за {eff_role}",
+                            )
+                        det_reasons.append(f"перекладено російською ({shint or ref})")
+                        handled_refs.add(ref)
+                        continue
+
+                # Pattern C: SKU error when no real SKU exists
+                if role == "sku" and not card_sku:
+                    if val:
+                        actions.append(
+                            {
+                                "op": "clear",
+                                "ref": ref,
+                                "value": "",
+                                "field_role": "sku",
+                                "selector_hint": shint,
+                                "reason": "Очистити Код товару (реального SKU немає)",
+                            }
+                        )
+                        _add_rule(
+                            "avoid_action",
+                            "sku",
+                            shint,
+                            err_str or "некоректний артикул",
+                            "Не заповнювати Код товару коли у товару немає реального SKU",
+                        )
+                        det_reasons.append(f"очищено порожній SKU ({shint or ref})")
+                        handled_refs.add(ref)
+                    continue
+
+                # Pattern D: Known or inferred role (including alien obfuscated fld_x99_ua / fld_x99_ru)
+                if role:
+                    if role == "rubric" and not opts:
+                        rbtn = self._find_rubric_button(buttons)
+                        if rbtn:
+                            actions.append(
+                                {
+                                    "op": "pick_rubric",
+                                    "ref": str(rbtn["ref"]),
+                                    "value": str(card.get("category_hint") or card_title_uk),
+                                    "field_role": "rubric",
+                                    "selector_hint": self._build_selector_hint(rbtn),
+                                    "reason": "Обрати обов'язкову рубрику товару",
+                                }
+                            )
+                            _add_rule(
+                                "validation_fix",
+                                "rubric",
+                                self._build_selector_hint(rbtn),
+                                err_str or "оберіть рубрику",
+                                "Обов'язково обрати рубрику перед збереженням",
+                            )
+                            det_reasons.append("обрано рубрику")
+                            handled_refs.add(ref)
+                            continue
+
+                    resolved_val = await self._resolve_value_for_role(
+                        role, lang_hint, card, ctrl, marketplace=marketplace
+                    )
+                    if resolved_val:
+                        op = "select" if (tag == "select" or (opts and tag != "input")) else (
+                            "check" if ctype == "checkbox" else "fill"
+                        )
+                        actions.append(
+                            {
+                                "op": op,
+                                "ref": ref,
+                                "value": resolved_val,
+                                "field_role": role,
+                                "selector_hint": shint,
+                                "reason": f"Заповнити поле {role} ({ctrl.get('label') or shint or ref})",
+                            }
+                        )
+                        if shint:
+                            _add_rule(
+                                "selector_map",
+                                role,
+                                shint,
+                                err_str,
+                                f"На {domain} поле {shint} відповідає за {role}",
+                            )
+                        det_reasons.append(f"виправлено {role} ({shint or ref})")
+                        handled_refs.add(ref)
+                        continue
+
+                # Pattern E: Dynamic spec / characteristic matching for unrecognized controls
+                lbl = str(ctrl.get("label") or ctrl.get("placeholder") or ctrl.get("name") or "").strip()
+                if lbl:
+                    spec_vals = await self.resolve_form_characteristics(
+                        card=card,
+                        fields=[
+                            {
+                                "id": ref,
+                                "label": lbl,
+                                "type": "select" if opts else ("checkbox" if ctype == "checkbox" else "text"),
+                                "required": bool(ctrl.get("required") or ctrl.get("has_error")),
+                                "options": opts,
+                            }
+                        ],
+                        marketplace=marketplace,
+                    )
+                    matched_spec = spec_vals.get(ref) or spec_vals.get(lbl)
+                    if not matched_spec and opts and (ctrl.get("required") or ctrl.get("has_error")):
+                        # Safe fallback for mandatory select dropdowns
+                        valid_opts = [
+                            o
+                            for o in opts
+                            if o and not o.startswith("-") and "оберіть" not in o.lower() and "выберите" not in o.lower() and "не обрано" not in o.lower()
+                        ]
+                        if valid_opts:
+                            matched_spec = valid_opts[0]
+                    if matched_spec:
+                        op = "select" if (tag == "select" or (opts and tag != "input")) else (
+                            "check" if ctype == "checkbox" else "fill"
+                        )
+                        spec_role = f"spec:{normalize_label(lbl)[:40]}"
+                        actions.append(
+                            {
+                                "op": op,
+                                "ref": ref,
+                                "value": matched_spec,
+                                "field_role": spec_role,
+                                "selector_hint": shint,
+                                "reason": f"Заповнити характеристику «{lbl}»",
+                            }
+                        )
+                        if shint:
+                            _add_rule(
+                                "selector_map",
+                                spec_role,
+                                shint,
+                                err_str,
+                                f"На {domain} поле {shint} відповідає за характеристику «{lbl}»",
+                            )
+                        det_reasons.append(f"заповнено «{lbl}»")
+                        handled_refs.add(ref)
+
+            # Pattern F: Top-level rubric/category error -> click rubric picker button
+            if any(k in all_err_blob for k in ("рубрик", "категор")) and not any(
+                a.get("field_role") == "rubric" for a in actions
+            ):
+                rbtn = self._find_rubric_button(buttons)
+                if rbtn:
+                    r_shint = self._build_selector_hint(rbtn)
+                    actions.append(
+                        {
+                            "op": "pick_rubric",
+                            "ref": str(rbtn["ref"]),
+                            "value": str(card.get("category_hint") or card_title_uk),
+                            "field_role": "rubric",
+                            "selector_hint": r_shint,
+                            "reason": "Обрати обов'язкову рубрику товару",
+                        }
+                    )
+                    _add_rule(
+                        "validation_fix",
+                        "rubric",
+                        r_shint,
+                        next((e for e in all_errors if "рубрик" in e.lower() or "категор" in e.lower()), "оберіть рубрику"),
+                        "Перед збереженням потрібно обрати рубрику через кнопку вибору категорії",
+                    )
+                    det_reasons.append("обрано обов'язкову рубрику")
+
+            # Pattern G: If still 0 actions, run pre-save audit to catch silent integrity bugs
+            if not actions:
+                audit = await self.audit_filled_card(
+                    domain=domain,
+                    marketplace=marketplace,
+                    card=card,
+                    dom_snapshot=dom_snapshot,
+                    existing_lessons=existing_lessons,
+                )
+                if audit.get("repair_actions"):
+                    actions.extend(audit["repair_actions"])
+                    det_reasons.extend(audit.get("issues") or [])
+
+            if not diagnosis:
+                if det_reasons:
+                    diagnosis = f"Виявлено помилки валідації на {domain}: " + "; ".join(det_reasons[:5]) + "."
+                elif all_errors:
+                    diagnosis = f"Форма на {domain} повернула помилки: {'; '.join(all_errors[:3])}"
+                else:
+                    diagnosis = f"Не вдалося зберегти форму на {domain}: перевірте обов'язкові поля."
+
+        return {
+            "diagnosis": diagnosis,
+            "actions": actions,
+            "learned_rules": learned_rules,
+        }

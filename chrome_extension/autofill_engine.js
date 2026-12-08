@@ -1,9 +1,15 @@
 /**
- * CartoApp Visual Live Autofill Engine v2.3.0 — Real-DOM, Universal Translator & Multi-Level Rubric Tree Engine.
+ * CartoApp Visual Live Autofill Engine v3.0.0 — True Autonomous Self-Auditing & Self-Learning AI-Agent.
  * Deeply tailored for Zakupka.com AND works universally across Prom.ua, Rozetka,
- * Bigl.ua, OLX, Хорошоп, OpenCart, and custom seller cabinets.
+ * Bigl.ua, OLX, Хорошоп, OpenCart, and ANY unknown/custom seller cabinet.
  *
- * Features:
+ * v3.0.0 Agentic Layers:
+ * - Layer A: Persistent Self-Learning Memory (`loadAndApplyLearnedMemory` via AGENT_GET_MEMORY)
+ * - Layer B: Smart Visual DOM Snapshotter (`data-carto-ref`) + Computed-Red Error Detector
+ * - Layer C: Executable AI Repair Action Runner (`executeAgentActions`)
+ * - Layer D: Pre-Save Self-Audit (`runPreSaveAudit`) + Diagnose → Repair → Learn Loop (`AGENT_AUDIT`, `AGENT_DIAGNOSE`, `AGENT_LEARN`)
+ *
+ * All v2.3.0 capabilities preserved intact:
  * - Global Chrome/Sidebar Blacklist (`isOutsideMainForm`) so sidebar search boxes are NEVER touched
  * - Smart Upward Single-Input Heading Label Walker (`getFieldHeadingLabel`) surviving helper links & wrapper divs
  * - Bulletproof isolation of `Код товару` (`articul`) vs `Назва (ua)` (`pp_uk`) vs `Назва (ru)` (`pp`)
@@ -12,7 +18,7 @@
  * - Universal Translator Bridge (TRANSLATE_TEXT) for strict RU validation & multilingual sites (EN/PL/DE/FR/ES/CS/RO)
  * - Strict No-Fake-Data policy: empty SKU, MPN, GTIN, Stock, Packaging, and unknown optional specs remain untouched
  * - Deep 6-Level Rubric Engine (`Підібрати автоматично` + `Вибрати рубрику` Tree + Search) + ALL Dynamic Characteristics
- * - 3-attempt Active Error Detection & Self-Healing Save Verification Loop
+ * - 3-attempt Active Error Detection & Self-Healing Save Verification Loop + Instant Pause (`window.__cartoAppCancelled`)
  */
 (function () {
   'use strict';
@@ -130,7 +136,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v2.3 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.0 AI · Автономний Агент</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -151,6 +157,23 @@
         el.style.outline = prevOutline;
         el.style.transition = prevTransition;
       }, 1200);
+    } catch (_e) {}
+  }
+
+  function highlightAiEl(el) {
+    try {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const prevOutline = el.style.outline;
+      const prevShadow = el.style.boxShadow;
+      const prevTransition = el.style.transition;
+      el.style.transition = 'outline 0.2s ease, box-shadow 0.2s ease';
+      el.style.outline = '3px solid #7c3aed';
+      el.style.boxShadow = '0 0 0 4px rgba(56, 189, 248, 0.35)';
+      setTimeout(() => {
+        el.style.outline = prevOutline;
+        el.style.boxShadow = prevShadow;
+        el.style.transition = prevTransition;
+      }, 1400);
     } catch (_e) {}
   }
 
@@ -781,7 +804,28 @@
       (el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el)
     );
     const fileInputs = queryAllDeep('input[type="file"]').filter((el) => !el.disabled && !isOutsideMainForm(el));
-    return Boolean(titleEl || (priceEl && (textareas.length > 0 || fileInputs.length > 0)));
+    if (titleEl || (priceEl && (textareas.length > 0 || fileInputs.length > 0))) {
+      return true;
+    }
+
+    // v3.0 Universal Alien-Site Form Detection:
+    // Recognize unknown/obfuscated forms that have >= 2 visible text/number/textarea inputs inside a <form>
+    // AND a visible Save/Submit button (excluding login/password pages).
+    const hasPassword = queryAllDeep('input[type="password"]').some(isVisible);
+    if (!hasPassword) {
+      const forms = queryAllDeep('form').filter((f) => isVisible(f) && !isOutsideMainForm(f));
+      for (const form of forms) {
+        const formControls = queryAllDeep(
+          'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]):not([type="search"]), textarea, [contenteditable="true"]',
+          form
+        ).filter((el) => isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el));
+        if (formControls.length >= 2) {
+          const hasSubmit = Boolean(findSubmitButton('publish') || findSubmitButton('draft') || form.querySelector('button[type="submit"], input[type="submit"]'));
+          if (hasSubmit) return true;
+        }
+      }
+    }
+    return false;
   }
 
   function buildDomDiagnostic() {
@@ -990,10 +1034,12 @@
       ukEl = candidateInputs.find((el) => el !== ruEl && getInputLangTag(el) === '') || null;
     }
 
-    // Careful fallback for forms with unlabeled title inputs (strictly excluding articul/sku/stock/price/wholesale/sidebar)
-    if (!ukEl) {
+    // Careful fallback for forms with unlabeled title inputs (strictly excluding articul/sku/stock/price/wholesale/sidebar
+    // and skipping inputs with opaque unknown `name` attributes so alien-site fields are solved via v3.0 AI learning instead of blind guessing)
+    if (!ukEl && !filled.includes('title_uk')) {
       const fallbackCandidates = allVisibleInputs.filter((el) => {
         if (coreElements.has(el) || el.type === 'number' || isOutsideMainForm(el)) return false;
+        if (el.name && !/(title|name|nazv|pp|product|item|good)/i.test(el.name)) return false;
         const tightCtx = getTightFieldContext(el);
         if (excludeTitleRx.test(tightCtx)) return false;
         const lang = getInputLangTag(el);
@@ -1010,14 +1056,14 @@
         return rect.width >= 180;
       });
       if (fallbackCandidates.length >= 1) ukEl = fallbackCandidates[0];
-      if (!ruEl && fallbackCandidates.length >= 2) {
+      if (!ruEl && !filled.includes('title_ru') && fallbackCandidates.length >= 2) {
         const second = fallbackCandidates[1];
         if (getInputLangTag(second) !== 'uk') ruEl = second;
       }
     }
 
     // 1. Fill Ukrainian Title (NEVER put title_ru into ukEl!)
-    if (ukEl && titleUk) {
+    if (ukEl && titleUk && !filled.includes('title_uk')) {
       highlightEl(ukEl);
       setNativeValue(ukEl, titleUk);
       coreElements.add(ukEl);
@@ -1026,7 +1072,7 @@
     }
 
     // 2. Fill Russian Title (NEVER put Ukrainian characters into ruEl — auto-translate via TRANSLATE_TEXT!)
-    if (ruEl) {
+    if (ruEl && !filled.includes('title_ru')) {
       const pureRuTitle = await ensureRussianText(rawTitleRu, titleUk, false);
       if (pureRuTitle) {
         highlightEl(ruEl);
@@ -1208,7 +1254,7 @@
     const ukEditor = editors.find((el) => getEditorLang(el) === 'uk') || editors[0];
     let ruEditor = editors.find((el) => el !== ukEditor && getEditorLang(el) === 'ru');
 
-    if (ukEditor && (descHtmlUk || descPlainUk)) {
+    if (ukEditor && !coreElements.has(ukEditor) && !filled.includes('description_uk') && (descHtmlUk || descPlainUk)) {
       if (setRichEditorContent(ukEditor, descHtmlUk, descPlainUk)) {
         coreElements.add(ukEditor);
         if (!filled.includes('description_uk')) filled.push('description_uk');
@@ -1217,7 +1263,7 @@
     }
 
     // Fill Russian description if already visible
-    if (ruEditor) {
+    if (ruEditor && !coreElements.has(ruEditor) && !filled.includes('description_ru')) {
       const pureRu = await getPureRussianDesc();
       if (pureRu.html || pureRu.plain) {
         if (setRichEditorContent(ruEditor, pureRu.html, pureRu.plain)) {
@@ -1226,7 +1272,7 @@
           await sleep(200);
         }
       }
-    } else {
+    } else if (!ruEditor && !filled.includes('description_ru')) {
       // Look for checkbox `☐ Опис (російською мовою)` OR button/tab to reveal RU description editor
       const descContainer =
         (ukEditor && ukEditor.closest('.panel, .card, .field, .form-group, [class*="desc"], [class*="editor"]')) || document;
@@ -1348,7 +1394,7 @@
     if (markupEl) coreElements.add(markupEl);
 
     let mainPriceEl = null;
-    if (card.price !== null && card.price !== undefined && String(card.price).trim() !== '') {
+    if (!filled.includes('price') && card.price !== null && card.price !== undefined && String(card.price).trim() !== '') {
       mainPriceEl = findBestInput(
         (ctx) => /(price|цін|цен|вартіст|стоимост)/i.test(ctx),
         (ctx, el) =>
@@ -3074,40 +3120,115 @@
   }
 
   // =========================================================================
-  // 7. ACTIVE ERROR DETECTION & 3-ATTEMPT SELF-HEALING SAVE LOOP
+  // 7. ACTIVE ERROR DETECTION (v3.0 Computed-Red + Classic) & SAVE VERIFICATION
   // =========================================================================
+
+  function isRedColor(cssColor) {
+    if (!cssColor || typeof cssColor !== 'string') return false;
+    const m = cssColor.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (!m) return false;
+    const r = Number(m[1]);
+    const g = Number(m[2]);
+    const b = Number(m[3]);
+    const a = m[4] !== undefined ? parseFloat(m[4]) : 1;
+    if (a < 0.25) return false;
+    return r >= 170 && g <= 95 && b <= 95;
+  }
+
+  function hasRedBorder(el) {
+    if (!el || !el.ownerDocument) return false;
+    try {
+      const win = el.ownerDocument.defaultView || window;
+      const st = win.getComputedStyle(el);
+      if (!st) return false;
+      const borders = [
+        [st.borderTopWidth, st.borderTopColor],
+        [st.borderRightWidth, st.borderRightColor],
+        [st.borderBottomWidth, st.borderBottomColor],
+        [st.borderLeftWidth, st.borderLeftColor],
+      ];
+      return borders.some(([w, c]) => parseFloat(w || '0') > 0 && isRedColor(c));
+    } catch (_e) {
+      return false;
+    }
+  }
 
   function collectValidationErrors() {
     const errors = [];
     const seen = new Set();
 
+    function pushError(txt) {
+      const clean = String(txt || '').replace(/\s+/g, ' ').trim();
+      if (!clean || clean.length < 3) return;
+      if (
+        /(успішно|успешно|збережено|сохранено)/i.test(clean) &&
+        !/(помилк|ошибк|обов.?язков|не\s*заповн|обязательн)/i.test(clean)
+      ) {
+        return;
+      }
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        errors.push(clean);
+      }
+    }
+
+    // 1. Classic semantic error containers & ARIA alerts
     const errNodes = queryAllDeep(
       '.error:not(.no-error), .has-error, .field-error, .error-banner, .error-box, .validation-error, .invalid-feedback, [role="alert"]'
     ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
 
     for (const node of errNodes) {
-      if (node.id === 'save-success-banner' || node.closest('#save-success-banner')) continue;
-      const txt = (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!txt || txt.length < 3) continue;
-      // Exclude positive success alerts
-      if (/(успішно|успешно|збережено|сохранено)/i.test(txt) && !/(помилк|ошибк|обов.?язков|не\s*заповн|обязательн)/i.test(txt)) {
-        continue;
-      }
-      if (!seen.has(txt)) {
-        seen.add(txt);
-        errors.push(txt);
-      }
+      if (node.id === 'save-success-banner' || (node.closest && node.closest('#save-success-banner'))) continue;
+      pushError(node.innerText || node.textContent || '');
     }
 
+    // 2. v3.0 Universal Computed-Red Text Error Scan (catches Tailwind / inline styles / CSS modules with zero .error classes!)
+    const textNodes = queryAllDeep('span, div, p, small, label').filter((el) => {
+      if (!isVisible(el) || isOutsideMainForm(el)) return false;
+      if (el.id === 'save-success-banner' || (el.closest && el.closest('#save-success-banner'))) return false;
+      if (el.closest && el.closest('button, a, [role="button"]')) return false;
+      if (el.querySelector && el.querySelector('input, select, textarea, button')) return false;
+      return true;
+    });
+
+    for (const el of textNodes) {
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt.length < 4 || txt.length > 160) continue;
+      if (/^[*•·\-—!?]+$/.test(txt)) continue;
+      // Prefer leaf/innermost element if a child element already holds identical text
+      const hasSameTextChild = Array.from(el.children || []).some(
+        (ch) => isVisible(ch) && (ch.innerText || ch.textContent || '').replace(/\s+/g, ' ').trim() === txt
+      );
+      if (hasSameTextChild) continue;
+      try {
+        const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        const st = win.getComputedStyle(el);
+        if (st && isRedColor(st.color)) {
+          pushError(txt);
+        }
+      } catch (_e) {}
+    }
+
+    // 3. Invalid inputs (aria-invalid, .is-invalid, OR computed red border!)
     const invalidInputs = queryAllDeep('[aria-invalid="true"], .is-invalid').filter((el) => {
       if (isOutsideMainForm(el)) return false;
       return isVisible(el) || el.tagName === 'INPUT' || el.tagName === 'SELECT';
     });
 
-    for (const el of invalidInputs) {
+    const visibleControls = queryAllDeep(
+      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]):not([type="radio"]), textarea, select'
+    ).filter((el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el));
+
+    const redBorderInputs = visibleControls.filter((el) => !invalidInputs.includes(el) && hasRedBorder(el));
+
+    for (const el of [...invalidInputs, ...redBorderInputs]) {
       const lbl = getCleanFieldLabel(el) || el.name || el.id || 'Поле';
       const msg = `Невалідне поле: ${lbl}`;
-      const alreadyMentioned = errors.some((e) => e.toLowerCase().includes(lbl.toLowerCase()));
+      const alreadyMentioned = errors.some(
+        (e) =>
+          e.toLowerCase().includes(lbl.toLowerCase()) ||
+          (el.name && e.toLowerCase().includes(String(el.name).toLowerCase()))
+      );
       if (!alreadyMentioned && !seen.has(msg)) {
         seen.add(msg);
         errors.push(msg);
@@ -3296,7 +3417,810 @@
   }
 
   // =========================================================================
-  // 8. MAIN ORCHESTRATOR: fillCardForm()
+  // 7.5. v3.0 AGENTIC LAYERS: MEMORY (A), SNAPSHOT (B), ACTIONS (C), AUDIT (D)
+  // =========================================================================
+
+  function safeQuerySelectorDeep(selector) {
+    const sel = String(selector || '').trim();
+    if (!sel) return null;
+    try {
+      const direct = document.querySelector(sel);
+      if (direct) return direct;
+    } catch (_e) {
+      return null;
+    }
+    for (const doc of getAllDocs()) {
+      if (doc === document) continue;
+      try {
+        const hit = doc.querySelector(sel);
+        if (hit) return hit;
+      } catch (_e) {}
+    }
+    return null;
+  }
+
+  function escapeAttrVal(val) {
+    return String(val || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  function buildStableSelector(el) {
+    if (!el || el.nodeType !== 1) return '';
+    const doc = el.ownerDocument || document;
+    const tag = el.tagName.toLowerCase();
+    const nameAttr = el.getAttribute('name');
+    if (nameAttr && nameAttr.trim()) {
+      const sel = `${tag}[name="${escapeAttrVal(nameAttr.trim())}"]`;
+      try {
+        if (doc.querySelectorAll(sel).length === 1) return sel;
+      } catch (_e) {}
+    }
+    if (el.id && el.id.trim()) {
+      try {
+        const sel = `#${CSS.escape(el.id.trim())}`;
+        if (doc.querySelectorAll(sel).length === 1) return sel;
+      } catch (_e) {}
+    }
+    const testId = el.getAttribute('data-testid');
+    if (testId && testId.trim()) {
+      const sel = `${tag}[data-testid="${escapeAttrVal(testId.trim())}"]`;
+      try {
+        if (doc.querySelectorAll(sel).length === 1) return sel;
+      } catch (_e) {}
+    }
+    const aria = el.getAttribute('aria-label');
+    if (aria && aria.trim()) {
+      const sel = `${tag}[aria-label="${escapeAttrVal(aria.trim())}"]`;
+      try {
+        if (doc.querySelectorAll(sel).length === 1) return sel;
+      } catch (_e) {}
+    }
+    const ref = el.getAttribute('data-carto-ref');
+    return ref ? `[data-carto-ref="${escapeAttrVal(ref)}"]` : '';
+  }
+
+  async function resolveCardValueForRole(fieldRole, card) {
+    const role = String(fieldRole || '').trim().toLowerCase();
+    if (!role || !card) return null;
+
+    if (role === 'title_uk' || role === 'name_uk' || role === 'title_ua') {
+      const v = String(card.title_uk || '').trim();
+      return v ? { kind: 'text', value: v } : null;
+    }
+    if (role === 'title_ru' || role === 'name_ru') {
+      const ru = await ensureRussianText(card.title_ru, card.title_uk, false);
+      return ru ? { kind: 'text', value: ru } : null;
+    }
+    if (role === 'sku' || role === 'articul' || role === 'article') {
+      const v = String(card.sku || '').trim();
+      return v ? { kind: 'text', value: v } : { kind: 'empty_protected', value: '' };
+    }
+    if (role === 'price' || role === 'retail_price') {
+      if (card.price !== null && card.price !== undefined && String(card.price).trim() !== '') {
+        return { kind: 'text', value: String(card.price) };
+      }
+      return null;
+    }
+    if (role === 'description_uk' || role === 'desc_uk') {
+      const plain = String(card.description_uk || '').trim();
+      const html = String(card.description_html_uk || '').trim() || (plain ? `<p>${plain.replace(/\n+/g, '</p><p>')}</p>` : '');
+      return plain || html ? { kind: 'rich', html, plain: plain || stripHtmlToPlain(html) } : null;
+    }
+    if (role === 'description_ru' || role === 'desc_ru') {
+      const rawPlain = String(card.description_ru || '').trim();
+      const rawHtml =
+        String(card.description_html_ru || '').trim() || (rawPlain ? `<p>${rawPlain.replace(/\n+/g, '</p><p>')}</p>` : '');
+      const fallbackHtml = String(card.description_html_uk || '').trim() || String(card.description_uk || '').trim();
+      const html = await ensureRussianText(rawHtml, fallbackHtml, true);
+      const plain = rawPlain && !hasUkrainianChars(rawPlain) ? rawPlain : stripHtmlToPlain(html);
+      return plain || html ? { kind: 'rich', html: html || `<p>${plain}</p>`, plain } : null;
+    }
+    if (role === 'availability' || role === 'presence') {
+      const rawStatus = String(card.availability_status || (card.in_stock === false ? 'out_of_stock' : 'in_stock')).toLowerCase();
+      const labels =
+        rawStatus === 'out_of_stock' || rawStatus === 'not_available'
+          ? ['Немає в наявності', 'Нет в наличии', 'out_of_stock', 'not_available']
+          : rawStatus === 'on_order' || rawStatus === 'order'
+          ? ['Під замовлення', 'Под заказ', 'on_order', 'order']
+          : ['В наявності', 'В наличии', 'in_stock', 'available'];
+      return { kind: 'select', value: labels };
+    }
+    if (role === 'brand' || role === 'manufacturer') {
+      const v = String(card.brand || '').trim();
+      return v ? { kind: 'text', value: v } : null;
+    }
+    if (role === 'keywords' || role === 'keywords_uk') {
+      const v = Array.isArray(card.keywords_uk) ? card.keywords_uk.join(', ') : String(card.keywords_uk || '').trim();
+      return v ? { kind: 'text', value: v } : null;
+    }
+    if (role === 'mpn') {
+      const v = String(card.mpn || '').trim();
+      return v ? { kind: 'text', value: v } : { kind: 'empty_protected', value: '' };
+    }
+    if (role === 'gtin' || role === 'ean' || role === 'barcode') {
+      const v = String(card.gtin || '').trim();
+      return v ? { kind: 'text', value: v } : { kind: 'empty_protected', value: '' };
+    }
+    if (role === 'packaging_type' || role === 'packaging') {
+      const v = String(card.packaging_type || '').trim();
+      return v ? { kind: 'text', value: v } : { kind: 'empty_protected', value: '' };
+    }
+    if (role === 'stock_quantity' || role === 'stock_qty') {
+      if (card.stock_quantity !== null && card.stock_quantity !== undefined && String(card.stock_quantity).trim() !== '') {
+        return { kind: 'text', value: String(card.stock_quantity) };
+      }
+      return { kind: 'empty_protected', value: '' };
+    }
+    if (role === 'min_order_qty') {
+      const n = Number(card.min_order_qty);
+      return Number.isFinite(n) && n >= 2 ? { kind: 'text', value: String(Math.floor(n)) } : { kind: 'empty_protected', value: '' };
+    }
+    if (role === 'meta_title') {
+      const v = String(card.meta_title || '').trim();
+      return v ? { kind: 'text', value: v } : null;
+    }
+    if (role === 'meta_description') {
+      const v = String(card.meta_description || '').trim();
+      return v ? { kind: 'text', value: v } : null;
+    }
+    if (role === 'meta_keywords') {
+      const v = Array.isArray(card.meta_keywords) ? card.meta_keywords.join(', ') : String(card.meta_keywords || '').trim();
+      return v ? { kind: 'text', value: v } : null;
+    }
+    if (['length_cm', 'width_cm', 'height_cm', 'weight_kg'].includes(role)) {
+      const dims = (card.dimensions && typeof card.dimensions === 'object' ? card.dimensions : {}) || {};
+      const v = dims[role];
+      return v !== undefined && v !== null && String(v).trim() !== '' ? { kind: 'text', value: String(v) } : { kind: 'empty_protected', value: '' };
+    }
+    if (role.startsWith('spec:') && card.specs && typeof card.specs === 'object') {
+      const key = fieldRole.slice(5).trim();
+      const v = resolveLocalCharacteristicValue({ label: key }, card);
+      return v ? { kind: 'text', value: v } : null;
+    }
+    if (card.specs && typeof card.specs === 'object') {
+      const v = resolveLocalCharacteristicValue({ label: fieldRole }, card);
+      if (v) return { kind: 'text', value: v };
+    }
+    return null;
+  }
+
+  function applyResolvedValueToElement(el, resolved) {
+    if (!el || !resolved) return false;
+    if (resolved.kind === 'empty_protected') return false;
+    if (el.tagName === 'SELECT') {
+      highlightAiEl(el);
+      return selectBestOption(el, resolved.value, 10);
+    }
+    if (el.type === 'checkbox') {
+      const truthy = /^(true|1|yes|так|да)$/i.test(String(resolved.value || '').trim());
+      highlightAiEl(el);
+      setCheckboxState(el, truthy);
+      return true;
+    }
+    if (el.type === 'radio') {
+      highlightAiEl(el);
+      setRadioChecked(el);
+      return true;
+    }
+    if (
+      resolved.kind === 'rich' ||
+      el.isContentEditable ||
+      el.getAttribute('contenteditable') === 'true' ||
+      el.tagName === 'IFRAME'
+    ) {
+      const htmlVal =
+        resolved.kind === 'rich'
+          ? resolved.html
+          : `<p>${escapeHtml(String(resolved.value || '')).replace(/\n+/g, '</p><p>')}</p>`;
+      const plainVal = resolved.kind === 'rich' ? resolved.plain : String(resolved.value || '');
+      highlightAiEl(el);
+      return setRichEditorContent(el, htmlVal, plainVal);
+    }
+    highlightAiEl(el);
+    setNativeValue(el, Array.isArray(resolved.value) ? resolved.value[0] : String(resolved.value || ''));
+    return true;
+  }
+
+  // Layer A — Persistent Self-Learning Memory
+  async function loadAndApplyLearnedMemory(card, marketplace, coreElements, filled) {
+    const domain = window.location.hostname || 'localhost';
+    const domainLessons = [];
+    const lessonsApplied = [];
+    const usedLessonIds = [];
+    const failedLessonOutcomes = [];
+    const avoidConstraints = [];
+
+    const memResp = await askBackground({
+      type: 'AGENT_GET_MEMORY',
+      domain,
+      marketplace,
+    });
+
+    if (!memResp || memResp.ok === false || !Array.isArray(memResp.lessons) || memResp.lessons.length === 0) {
+      return { domain, domainLessons, lessonsApplied, usedLessonIds, failedLessonOutcomes, avoidConstraints };
+    }
+
+    for (const lesson of memResp.lessons) {
+      if (!lesson || typeof lesson !== 'object') continue;
+      domainLessons.push(lesson);
+
+      const ruleType = String(lesson.rule_type || '').toLowerCase().trim();
+      const selectorHint = String(lesson.selector_hint || '').trim();
+      const fieldRole = String(lesson.field_role || '').trim();
+
+      // Honor avoid_action / field_constraint lessons
+      if (ruleType === 'avoid_action' || ruleType === 'field_constraint') {
+        avoidConstraints.push(lesson);
+        if (selectorHint && ruleType === 'avoid_action') {
+          const avoidedEl = safeQuerySelectorDeep(selectorHint);
+          if (avoidedEl && !isOutsideMainForm(avoidedEl)) {
+            coreElements.add(avoidedEl);
+            lessonsApplied.push(`avoid_action:${fieldRole || selectorHint}`);
+            if (lesson.id !== undefined && lesson.id !== null && !usedLessonIds.includes(lesson.id)) {
+              usedLessonIds.push(lesson.id);
+            }
+          }
+        }
+        continue;
+      }
+
+      // Apply selector_map lessons FIRST (before standard heuristics!)
+      if (ruleType === 'selector_map' && selectorHint && fieldRole) {
+        const el = safeQuerySelectorDeep(selectorHint);
+        const usable = el && isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el);
+        if (!usable) {
+          if (lesson.id !== undefined && lesson.id !== null) {
+            failedLessonOutcomes.push({ lesson_id: lesson.id, succeeded: false });
+          }
+          continue;
+        }
+
+        const resolved = await resolveCardValueForRole(fieldRole, card);
+        if (!resolved) continue;
+
+        if (resolved.kind === 'empty_protected') {
+          // Strict No-Fake-Data: keep protected optional field clean & untouched!
+          coreElements.add(el);
+          continue;
+        }
+
+        if (applyResolvedValueToElement(el, resolved)) {
+          coreElements.add(el);
+          if (!filled.includes(fieldRole)) filled.push(fieldRole);
+          lessonsApplied.push(`${fieldRole} (${selectorHint})`);
+          if (lesson.id !== undefined && lesson.id !== null && !usedLessonIds.includes(lesson.id)) {
+            usedLessonIds.push(lesson.id);
+          }
+          await sleep(120);
+        }
+      }
+    }
+
+    if (lessonsApplied.length > 0) {
+      showHud(
+        card.title_uk || 'Товар',
+        `🧠 Застосовано ${lessonsApplied.length} вивчених правил для ${domain}`,
+        'info'
+      );
+      await sleep(220);
+    }
+
+    return { domain, domainLessons, lessonsApplied, usedLessonIds, failedLessonOutcomes, avoidConstraints };
+  }
+
+  // Layer B — Smart Visual DOM Snapshotter (`data-carto-ref`)
+  function findNearbyErrorTextForControl(el) {
+    if (!el) return '';
+    const box = (el.closest && el.closest('.field, .form-group, tr, [class*="field"], [class*="row"]')) || el.parentElement;
+    if (!box || isOutsideMainForm(box)) return '';
+    const candidates = Array.from(
+      box.querySelectorAll('.error, .field-error, .invalid-feedback, [role="alert"], span, div, p, small')
+    ).filter((n) => n !== el && isVisible(n) && !n.querySelector('input, select, textarea, button'));
+
+    for (const n of candidates) {
+      const txt = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt.length < 4 || txt.length > 150) continue;
+      const cls = String(n.className || '').toLowerCase();
+      let isErr = /(error|invalid|danger|alert)/.test(cls) || n.getAttribute('role') === 'alert';
+      if (!isErr) {
+        try {
+          const win = (n.ownerDocument && n.ownerDocument.defaultView) || window;
+          const st = win.getComputedStyle(n);
+          if (st && isRedColor(st.color)) isErr = true;
+        } catch (_e) {}
+      }
+      if (isErr) return txt.slice(0, 140);
+    }
+    return '';
+  }
+
+  function countUploadedPhotosInDom() {
+    let fileCount = 0;
+    const fileInputs = queryAllDeep('input[type="file"]').filter((el) => !el.disabled && !isOutsideMainForm(el));
+    for (const fi of fileInputs) {
+      if (fi.files && fi.files.length) fileCount += fi.files.length;
+    }
+    if (fileCount > 0) return fileCount;
+    const previews = queryAllDeep('.photo-preview img, .uploaded-photo, [data-photo-preview] img, [class*="gallery"] img').filter(
+      (el) => isVisible(el) && !isOutsideMainForm(el)
+    );
+    return previews.length;
+  }
+
+  function captureAgentDomSnapshot(filled = []) {
+    const rawControls = queryAllDeep(
+      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]), textarea, select, [contenteditable="true"]'
+    ).filter((el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el));
+
+    const controls = [];
+    rawControls.forEach((el, idx) => {
+      const ref = 'e' + idx;
+      try {
+        el.setAttribute('data-carto-ref', ref);
+      } catch (_e) {}
+      if (controls.length >= 45) return;
+
+      let val = '';
+      if (el.type === 'checkbox' || el.type === 'radio') {
+        val = String(Boolean(el.checked));
+      } else if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') {
+        val = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      } else {
+        val = String(el.value ?? '');
+      }
+
+      const nearbyErr = findNearbyErrorTextForControl(el);
+      const hasErr = Boolean(
+        el.getAttribute('aria-invalid') === 'true' ||
+          (el.classList && el.classList.contains('is-invalid')) ||
+          hasRedBorder(el) ||
+          nearbyErr
+      );
+
+      const ctrlObj = {
+        ref,
+        tag: el.tagName.toLowerCase(),
+        type:
+          el.tagName === 'SELECT'
+            ? 'select'
+            : el.tagName === 'TEXTAREA'
+            ? 'textarea'
+            : el.isContentEditable || el.getAttribute('contenteditable') === 'true'
+            ? 'contenteditable'
+            : String(el.type || 'text').toLowerCase(),
+        name: el.getAttribute('name') || '',
+        id: el.id || '',
+        label: getCleanFieldLabel(el).slice(0, 100),
+        placeholder: (el.getAttribute('placeholder') || '').slice(0, 80),
+        value: val.slice(0, 120),
+        required: Boolean(el.required || el.getAttribute('aria-required') === 'true'),
+        has_error: hasErr,
+        error_text: nearbyErr,
+        selector_hint: buildStableSelector(el),
+      };
+
+      if (el.tagName === 'SELECT') {
+        ctrlObj.options = Array.from(el.options)
+          .map((o) => (o.textContent || o.value || '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .slice(0, 15);
+      }
+
+      controls.push(ctrlObj);
+    });
+
+    const rawButtons = queryAllDeep('button, a, [role="button"], [role="tab"], input[type="submit"], input[type="button"]').filter(
+      (el) => {
+        if (!isVisible(el) || el.disabled || isOutsideMainForm(el)) return false;
+        const txt = (el.innerText || el.value || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return txt.length >= 1 && txt.length <= 70;
+      }
+    );
+
+    const buttons = [];
+    rawButtons.forEach((el, idx) => {
+      const ref = 'b' + idx;
+      try {
+        el.setAttribute('data-carto-ref', ref);
+      } catch (_e) {}
+      if (buttons.length >= 30) return;
+      buttons.push({
+        ref,
+        tag: el.tagName.toLowerCase(),
+        text: (el.innerText || el.value || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+      });
+    });
+
+    const rubricSec = findRubricSection();
+    return {
+      url: window.location.href || '',
+      errors: collectValidationErrors(),
+      photos_count: countUploadedPhotosInDom(),
+      rubric_selected: rubricSec ? !isRubricStillMissing(rubricSec) : true,
+      filled_fields: [...filled],
+      controls,
+      buttons,
+    };
+  }
+
+  // Layer C — Executable AI Repair Action Runner
+  async function executeAgentActions(actions, card, marketplace, coreElements, filled, logList) {
+    if (!Array.isArray(actions) || actions.length === 0) return 0;
+    let executed = 0;
+
+    for (const action of actions) {
+      if (window.__cartoAppCancelled) throw new Error('CANCELLED_BY_USER');
+      if (!action || typeof action !== 'object') continue;
+
+      const op = String(action.op || '').toLowerCase().trim();
+      const ref = String(action.ref || '').trim();
+      const selectorHint = String(action.selector_hint || '').trim();
+      const fieldRole = String(action.field_role || '').trim();
+      const reason = String(action.reason || `${op} ${fieldRole || ref || ''}`).trim();
+
+      showHud(card.title_uk || 'Товар', `🧠 AI виправляє: ${reason.slice(0, 110)}`, 'info');
+
+      if (op === 'pick_rubric') {
+        const preCtrls = snapshotVisibleFormControls();
+        await fillCategoryOrRubric(card, marketplace, coreElements, filled);
+        await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preCtrls);
+        if (Array.isArray(logList)) logList.push(`AI [pick_rubric]: ${reason}`);
+        executed++;
+        await sleep(220);
+        continue;
+      }
+
+      let el = null;
+      if (ref) {
+        try {
+          el = safeQuerySelectorDeep(`[data-carto-ref="${CSS.escape(ref)}"]`);
+        } catch (_e) {
+          el = safeQuerySelectorDeep(`[data-carto-ref="${escapeAttrVal(ref)}"]`);
+        }
+      }
+      if (!el && selectorHint) {
+        el = safeQuerySelectorDeep(selectorHint);
+      }
+      if (!el || isOutsideMainForm(el)) continue;
+
+      if (op === 'fill') {
+        const valStr = action.value !== undefined && action.value !== null ? String(action.value) : '';
+        if (el.tagName === 'SELECT') {
+          highlightAiEl(el);
+          selectBestOption(el, valStr, 10);
+        } else if (
+          el.tagName === 'TEXTAREA' ||
+          el.isContentEditable ||
+          el.getAttribute('contenteditable') === 'true' ||
+          el.tagName === 'IFRAME'
+        ) {
+          highlightAiEl(el);
+          const htmlVal = /<[a-z][\s\S]*>/i.test(valStr)
+            ? valStr
+            : `<p>${escapeHtml(valStr).replace(/\n+/g, '</p><p>')}</p>`;
+          setRichEditorContent(el, htmlVal, stripHtmlToPlain(valStr));
+        } else {
+          highlightAiEl(el);
+          setNativeValue(el, valStr);
+        }
+        coreElements.add(el);
+        if (fieldRole && !filled.includes(fieldRole)) filled.push(fieldRole);
+        if (Array.isArray(logList)) logList.push(`AI [fill]: ${reason}`);
+        executed++;
+      } else if (op === 'translate_and_fill') {
+        const targetLang = String(action.target_lang || 'ru').toLowerCase().trim();
+        const isRich = el.isContentEditable || el.getAttribute('contenteditable') === 'true' || el.tagName === 'IFRAME';
+        const srcText =
+          action.value !== undefined && action.value !== null && String(action.value).trim()
+            ? String(action.value)
+            : isRich
+            ? el.innerHTML || card.description_html_uk || card.description_uk || ''
+            : String(el.value || card.title_uk || '');
+        let translated = await requestTranslation(srcText, targetLang, isRich);
+        if (!translated && targetLang === 'ru') {
+          translated = await ensureRussianText(card.title_ru, srcText || card.title_uk, isRich);
+        }
+        if (translated) {
+          highlightAiEl(el);
+          if (isRich || el.tagName === 'TEXTAREA') {
+            const htmlVal = /<[a-z][\s\S]*>/i.test(translated)
+              ? translated
+              : `<p>${escapeHtml(translated).replace(/\n+/g, '</p><p>')}</p>`;
+            setRichEditorContent(el, htmlVal, stripHtmlToPlain(translated));
+          } else {
+            setNativeValue(el, translated);
+          }
+          coreElements.add(el);
+          if (fieldRole && !filled.includes(fieldRole)) filled.push(fieldRole);
+          if (Array.isArray(logList)) logList.push(`AI [translate_and_fill]: ${reason}`);
+          executed++;
+        }
+      } else if (op === 'clear') {
+        highlightAiEl(el);
+        if (el.isContentEditable || el.getAttribute('contenteditable') === 'true') {
+          el.innerHTML = '';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          setNativeValue(el, '');
+        }
+        coreElements.add(el);
+        if (Array.isArray(logList)) logList.push(`AI [clear]: ${reason}`);
+        executed++;
+      } else if (op === 'select') {
+        const targetVal = action.value !== undefined && action.value !== null ? String(action.value) : '';
+        highlightAiEl(el);
+        if (el.tagName === 'SELECT') {
+          selectBestOption(el, targetVal, 10);
+        } else {
+          clickLikeHuman(el);
+          await sleep(250);
+          const ddBox = (el.closest && el.closest('.field, .form-group')) || document;
+          const optEls = Array.from(
+            ddBox.querySelectorAll('[role="listbox"] [role="option"], .dropdown-menu li, .dropdown-menu a, .dropdown-menu button, .select-options li, .select-option')
+          ).filter(isVisible);
+          let bestOpt = null;
+          let bestScore = 0;
+          for (const o of optEls) {
+            const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), targetVal);
+            if (s > bestScore) {
+              bestScore = s;
+              bestOpt = o;
+            }
+          }
+          if (bestOpt && bestScore >= 15) {
+            clickLikeHuman(bestOpt);
+          }
+        }
+        coreElements.add(el);
+        if (fieldRole && !filled.includes(fieldRole)) filled.push(fieldRole);
+        if (Array.isArray(logList)) logList.push(`AI [select]: ${reason}`);
+        executed++;
+      } else if (op === 'check' || op === 'uncheck') {
+        highlightAiEl(el);
+        setCheckboxState(el, op === 'check');
+        coreElements.add(el);
+        if (Array.isArray(logList)) logList.push(`AI [${op}]: ${reason}`);
+        executed++;
+      } else if (op === 'click') {
+        highlightAiEl(el);
+        clickLikeHuman(el);
+        await sleep(450);
+        if (Array.isArray(logList)) logList.push(`AI [click]: ${reason}`);
+        executed++;
+      }
+
+      await sleep(160);
+    }
+
+    return executed;
+  }
+
+  // Layer D — Pre-Save Self-Audit (Local Integrity Checks + AI Server AGENT_AUDIT)
+  async function runPreSaveAudit(
+    domain,
+    card,
+    settings,
+    marketplace,
+    accountPlan,
+    coreElements,
+    filled,
+    preRubricControls,
+    auditIssuesFixed
+  ) {
+    await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
+    await sleep(300);
+
+    showHud(card.title_uk || 'Товар', '🧠 Перевіряю всі поля картки перед збереженням...', 'info');
+
+    // 1. Verify `Код товару` (`articul`) is empty when card.sku == ""
+    if (!String(card.sku || '').trim()) {
+      const skuEl = findBestInput(
+        (ctx, el) => {
+          const own = `${el.name || ''} ${el.id || ''}`;
+          return (
+            /(\barticul\b|\bartikul\b|\barticle\b|\bsku\b|код\s*товар|код\s*позиц|артикул|\bcode\b)/i.test(ctx) ||
+            /(\barticul\b|\bartikul\b|\barticle\b|\bsku\b)/i.test(own)
+          );
+        },
+        (ctx) => /(zip|пошт|promo|промо|sms|телефон|phone|пошук|поиск|mpn|виробник|производ|gtin|ean|barcode|штрих)/i.test(ctx)
+      );
+      if (skuEl && String(skuEl.value || '').trim() !== '') {
+        highlightAiEl(skuEl);
+        setNativeValue(skuEl, '');
+        auditIssuesFixed.push('Очищено зайвий Код товару (articul), оскільки SKU порожній');
+        await sleep(120);
+      }
+    }
+
+    // 2. Verify `Назва (ua)` non-empty & `Назва (ru)` has zero Ukrainian characters [іїєґІЇЄҐ]
+    const allInputs = getVisibleTextInputs();
+    const hasPpUk = allInputs.some((el) => String(el.name || '').toLowerCase() === 'pp_uk');
+
+    if (settings.fill_title !== false && String(card.title_uk || '').trim()) {
+      const ukTitleEl =
+        allInputs.find((el) => String(el.name || '').toLowerCase() === 'pp_uk') ||
+        allInputs.find((el) => /(name_uk|title_uk|name_ua|title_ua|назва\s*\(?\s*(ua|укр)\s*\)?)/i.test(getTightFieldContext(el)));
+      if (ukTitleEl && !String(ukTitleEl.value || '').trim()) {
+        highlightAiEl(ukTitleEl);
+        setNativeValue(ukTitleEl, String(card.title_uk).trim());
+        coreElements.add(ukTitleEl);
+        if (!filled.includes('title_uk')) filled.push('title_uk');
+        auditIssuesFixed.push('Дозаповнено порожню Назву (ua) перед збереженням');
+      }
+
+      const ruTitleEl =
+        (hasPpUk ? allInputs.find((el) => String(el.name || '').toLowerCase() === 'pp') : null) ||
+        allInputs.find((el) => /(name_ru|title_ru|назва\s*\(?\s*(ru|рос|рус)\s*\)?)/i.test(getTightFieldContext(el)));
+      if (ruTitleEl) {
+        const curRuVal = String(ruTitleEl.value || '').trim();
+        if (!curRuVal || hasUkrainianChars(curRuVal)) {
+          const pureRu = await ensureRussianText(
+            curRuVal && !hasUkrainianChars(curRuVal) ? curRuVal : card.title_ru,
+            card.title_uk,
+            false
+          );
+          if (pureRu && pureRu !== curRuVal) {
+            highlightAiEl(ruTitleEl);
+            setNativeValue(ruTitleEl, pureRu);
+            coreElements.add(ruTitleEl);
+            if (!filled.includes('title_ru')) filled.push('title_ru');
+            auditIssuesFixed.push(
+              curRuVal ? 'Виправлено українські літери у Назві (ru) перед збереженням' : 'Дозаповнено порожню Назву (ru) перед збереженням'
+            );
+          }
+        }
+      }
+    }
+
+    // 3. Verify `Опис (ru)` has zero Ukrainian characters [іїєґІЇЄҐ]
+    if (settings.fill_description !== false) {
+      const ruDescEditors = findDescriptionEditors(null).filter((ed) => {
+        const dl = String(ed.getAttribute('data-lang') || '').toLowerCase().trim();
+        if (dl === 'ru') return true;
+        return /(_ru\b|\[ru\]|\(\s*ru\s*\)|рос|рус|російськ|на русском)/i.test(getTightFieldContext(ed));
+      });
+      for (const ruEd of ruDescEditors) {
+        const curPlain =
+          ruEd.tagName === 'TEXTAREA'
+            ? String(ruEd.value || '')
+            : ruEd.tagName === 'IFRAME'
+            ? String((ruEd.contentDocument && ruEd.contentDocument.body && ruEd.contentDocument.body.innerText) || '')
+            : String(ruEd.innerText || '');
+        if (curPlain.trim() && hasUkrainianChars(curPlain)) {
+          const fixedHtml = await ensureRussianText(card.description_html_ru || card.description_ru, card.description_html_uk || card.description_uk || curPlain, true);
+          const fixedPlain = stripHtmlToPlain(fixedHtml);
+          if (fixedHtml && !hasUkrainianChars(fixedPlain)) {
+            highlightAiEl(ruEd);
+            setRichEditorContent(ruEd, fixedHtml, fixedPlain);
+            auditIssuesFixed.push('Виправлено українські літери в Описі (ru) перед збереженням');
+          }
+        }
+      }
+    }
+
+    // 4. Verify `Ціна` actually has a numeric value matching card.price
+    if (settings.fill_price !== false && card.price !== null && card.price !== undefined && String(card.price).trim() !== '') {
+      const priceEl = findBestInput(
+        (ctx) => /(price|цін|цен|вартіст|стоимост)/i.test(ctx),
+        (ctx) =>
+          /(old|стар|discount|зниж|скид|опт|wholesale|bulk|opt_|from|від|до\b|max|min|пошук|поиск|кільк|колич|qty|шт|націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн)/i.test(
+            ctx
+          )
+      );
+      if (priceEl) {
+        const curNum = Number(String(priceEl.value || '').replace(',', '.'));
+        const expectedNum = Number(String(card.price).replace(',', '.'));
+        if (!String(priceEl.value || '').trim() || (Number.isFinite(expectedNum) && curNum !== expectedNum)) {
+          highlightAiEl(priceEl);
+          setNativeValue(priceEl, String(card.price));
+          if (!filled.includes('price')) filled.push('price');
+          auditIssuesFixed.push(`Виправлено Ціну на ${card.price} перед збереженням`);
+        }
+      }
+    }
+
+    // 5. Verify `Оптові ціни` filled if card.wholesale_prices.length > 0
+    if (
+      settings.fill_price !== false &&
+      Array.isArray(card.wholesale_prices) &&
+      card.wholesale_prices.length > 0 &&
+      !filled.some((f) => f.startsWith('wholesale_prices:'))
+    ) {
+      await fillPriceAndWholesale(card, coreElements, filled);
+      if (filled.some((f) => f.startsWith('wholesale_prices:'))) {
+        auditIssuesFixed.push('Дозаповнено оптові ціни перед збереженням');
+      }
+    }
+
+    // 6. Verify `Мінімальне замовлення` never contains invalid `< 2` value
+    const wantMinOrder = Number(card.min_order_qty);
+    if (!(Number.isFinite(wantMinOrder) && wantMinOrder >= 2)) {
+      const minOrderEl = findBestInput(
+        (ctx) => /(мінімальн\s*замовлен|минимальн\s*заказ|min_order|minorder)/i.test(ctx),
+        (ctx) => /(оптов|wholesale|цін|цен|price|націнк|наценк|markup)/i.test(ctx)
+      );
+      if (minOrderEl && String(minOrderEl.value || '').trim() !== '' && Number(minOrderEl.value) < 2) {
+        highlightAiEl(minOrderEl);
+        setNativeValue(minOrderEl, '');
+        auditIssuesFixed.push('Очищено невалідне мінімальне замовлення (< 2)');
+      }
+    }
+
+    // 7. Verify `Рубрика` is actually selected (if still missing, re-run Rubric + Characteristics!)
+    if (settings.fill_category !== false) {
+      const rubricSec = findRubricSection();
+      if (rubricSec && isRubricStillMissing(rubricSec)) {
+        const picked = await fillCategoryOrRubric(card, marketplace, coreElements, filled);
+        if (picked) {
+          if (settings.fill_specs !== false) {
+            await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls);
+          }
+          auditIssuesFixed.push('Дообрано Рубрику та характеристики перед збереженням');
+        }
+      }
+    }
+
+    // 8. Capture compact DOM snapshot and call Server AI Pre-Save Audit (`AGENT_AUDIT`)
+    const auditSnapshot = captureAgentDomSnapshot(filled);
+    const auditRes = await askBackground({
+      type: 'AGENT_AUDIT',
+      domain,
+      marketplace,
+      card,
+      dom_snapshot: auditSnapshot,
+    });
+
+    if (
+      auditRes &&
+      auditRes.ok !== false &&
+      auditRes.passed === false &&
+      Array.isArray(auditRes.repair_actions) &&
+      auditRes.repair_actions.length > 0
+    ) {
+      await executeAgentActions(auditRes.repair_actions, card, marketplace, coreElements, filled, auditIssuesFixed);
+    }
+  }
+
+  function queueUniqueLearnedRules(pendingRules, incomingRules, diagActions = []) {
+    if (!Array.isArray(incomingRules)) return;
+    const refToSelector = new Map();
+    if (Array.isArray(diagActions)) {
+      for (const act of diagActions) {
+        if (!act || !act.ref) continue;
+        const el = safeQuerySelectorDeep(`[data-carto-ref="${escapeAttrVal(act.ref)}"]`);
+        if (el) {
+          const stable = buildStableSelector(el);
+          if (stable) refToSelector.set(String(act.ref), stable);
+        }
+      }
+    }
+
+    const existingKeys = new Set(
+      pendingRules.map((r) => `${r.rule_type || ''}|${r.field_role || ''}|${r.selector_hint || ''}|${r.instruction || ''}`)
+    );
+
+    for (const rawRule of incomingRules) {
+      if (!rawRule || typeof rawRule !== 'object') continue;
+      const rule = Object.assign({}, rawRule);
+      if (!rule.selector_hint && rule.ref && refToSelector.has(String(rule.ref))) {
+        rule.selector_hint = refToSelector.get(String(rule.ref));
+      }
+      if (!rule.selector_hint && rule.field_role && Array.isArray(diagActions)) {
+        const matchAct = diagActions.find((a) => a && a.field_role === rule.field_role && a.ref);
+        if (matchAct && refToSelector.has(String(matchAct.ref))) {
+          rule.selector_hint = refToSelector.get(String(matchAct.ref));
+        }
+      }
+      const key = `${rule.rule_type || ''}|${rule.field_role || ''}|${rule.selector_hint || ''}|${rule.instruction || ''}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
+        pendingRules.push(rule);
+      }
+    }
+  }
+
+  // =========================================================================
+  // 8. MAIN ORCHESTRATOR: fillCardForm() — v3.0 Autonomous AI-Agent
   // =========================================================================
 
   async function fillCardForm(payload) {
@@ -3312,6 +4236,10 @@
     const warnings = [];
     const validationErrorsSeen = [];
     const validationErrorsFixed = [];
+    const auditIssuesFixed = [];
+    const pendingLearnedRules = [];
+    const lessonsLearned = [];
+    let lastAgentDiagnosis = '';
     const coreElements = new Set();
     const stepDelay = Math.max(150, Math.min(800, (Number(settings.human_delay_min_sec) || 0.5) * 320));
 
@@ -3335,6 +4263,10 @@
         warnings,
         validation_errors_seen: [],
         validation_errors_fixed: [],
+        agent_diagnosis: '',
+        audit_issues_fixed: [],
+        lessons_applied: [],
+        lessons_learned: [],
         error: `Не знайдено полів форми товару. Діагностика DOM: ${diag}`,
       };
     }
@@ -3350,8 +4282,15 @@
     // Ensure we start on «Основне» tab
     await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
 
+    // Layer A: Load & Apply Persistent Self-Learning Memory FIRST (before standard heuristics!)
+    const memoryState = await loadAndApplyLearnedMemory(card, marketplace, coreElements, filled);
+    const domain = memoryState.domain;
+    const lessonsApplied = memoryState.lessonsApplied;
+    const usedLessonIds = memoryState.usedLessonIds;
+    const failedLessonOutcomes = memoryState.failedLessonOutcomes;
+
     // 1. Тип (Товар / Послуга)
-    if (fillProductType(card, coreElements)) {
+    if (!filled.includes('product_type') && fillProductType(card, coreElements)) {
       filled.push('product_type');
       await sleep(stepDelay);
     }
@@ -3370,7 +4309,7 @@
     if (skuEl) {
       coreElements.add(skuEl);
       const skuVal = String(card.sku || '').trim();
-      if (settings.fill_sku !== false && skuVal) {
+      if (settings.fill_sku !== false && skuVal && !filled.includes('sku')) {
         highlightEl(skuEl);
         setNativeValue(skuEl, skuVal);
         filled.push('sku');
@@ -3396,7 +4335,7 @@
     }
 
     // 4. Top-level Brand / Виробник (if outside dynamic specs)
-    if (settings.fill_specs !== false && card.brand) {
+    if (settings.fill_specs !== false && card.brand && !filled.includes('brand')) {
       const brandEl = findBestInput(
         (ctx) => /(brand|vendor|manufacturer|бренд|виробник|производ|торгов)/i.test(ctx),
         (ctx, el) => coreElements.has(el) || /(country|країн|стран|пошук|поиск|mpn|код)/i.test(ctx)
@@ -3444,13 +4383,17 @@
 
     // 10. Наявність (segmented buttons / radio / select) + Залишок (ONLY if stock_quantity provided!)
     if (settings.fill_stock !== false) {
-      fillAvailability(card, coreElements, filled);
-      fillStockQuantity(card, coreElements, filled);
+      if (!filled.includes('availability')) {
+        fillAvailability(card, coreElements, filled);
+      }
+      if (!filled.includes('stock_quantity')) {
+        fillStockQuantity(card, coreElements, filled);
+      }
       await sleep(stepDelay);
     }
 
     // 11. Keywords / Ключові слова (main tab)
-    if (settings.fill_keywords !== false && card.keywords_uk && card.keywords_uk.length) {
+    if (settings.fill_keywords !== false && !filled.includes('keywords') && card.keywords_uk && card.keywords_uk.length) {
       const kwStr = Array.isArray(card.keywords_uk) ? card.keywords_uk.join(', ') : String(card.keywords_uk);
       const kwEl =
         findBestInput(
@@ -3480,16 +4423,25 @@
     // 14. Paid-Plan Tabs («Мета-теги», «Інструкції», «Супутні товари»)
     await fillPaidTabs(card, accountPlan, coreElements, filled, warnings);
 
-    // Switch back to «Основне» tab before saving
-    await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
-    await sleep(250);
+    // Layer D (Part 1): Pre-Save Self-Audit BEFORE clicking Save!
+    await runPreSaveAudit(
+      domain,
+      card,
+      settings,
+      marketplace,
+      accountPlan,
+      coreElements,
+      filled,
+      preRubricControls,
+      auditIssuesFixed
+    );
 
-    // 15. Active Error Detection & 3-Attempt Self-Healing Save Loop
+    // Layer D (Part 2): 3-Attempt Save → Diagnose → Repair → Learn Loop
     const saveMode = String(settings.save_mode || 'draft');
     let saveConfirmed = false;
     let saveAttempts = 0;
 
-    if (saveMode !== 'fill_only_no_submit' && filled.length > 0) {
+    if (saveMode !== 'fill_only_no_submit') {
       for (let attempt = 1; attempt <= 3; attempt++) {
         saveAttempts = attempt;
         const submitBtn = findSubmitButton(saveMode);
@@ -3519,6 +4471,40 @@
         }
 
         if (attempt < 3) {
+          // Capture fresh DOM snapshot (now containing ALL red post-submit validation errors!)
+          const diagSnapshot = captureAgentDomSnapshot(filled);
+          const diagRes = await askBackground({
+            type: 'AGENT_DIAGNOSE',
+            domain,
+            marketplace,
+            url: window.location.href || '',
+            card,
+            errors: currentErrors,
+            dom_snapshot: diagSnapshot,
+          });
+
+          if (diagRes && diagRes.ok !== false) {
+            if (diagRes.diagnosis) {
+              lastAgentDiagnosis = diagRes.diagnosis;
+              showHud(card.title_uk || 'Товар', `🧠 Діагноз AI: ${diagRes.diagnosis.slice(0, 120)}`, 'warn');
+              await sleep(250);
+            }
+            if (Array.isArray(diagRes.actions) && diagRes.actions.length > 0) {
+              await executeAgentActions(
+                diagRes.actions,
+                card,
+                marketplace,
+                coreElements,
+                filled,
+                validationErrorsFixed
+              );
+            }
+            if (Array.isArray(diagRes.learned_rules) && diagRes.learned_rules.length > 0) {
+              queueUniqueLearnedRules(pendingLearnedRules, diagRes.learned_rules, diagRes.actions || []);
+            }
+          }
+
+          // Safety net: classic local validation healer for any remaining standard empty required fields
           showHud(
             card.title_uk || 'Товар',
             `Виправляю помилки валідації (спроба ${attempt + 1}/3)...`,
@@ -3539,6 +4525,33 @@
       }
     }
 
+    // Layer D (Part 3): ON SAVE SUCCESS — COMMIT SELF-LEARNING (`AGENT_LEARN`)
+    const allLessonOutcomes = [
+      ...failedLessonOutcomes,
+      ...(saveConfirmed ? usedLessonIds.map((id) => ({ lesson_id: id, succeeded: true })) : []),
+    ];
+
+    if (saveConfirmed && (pendingLearnedRules.length > 0 || allLessonOutcomes.length > 0)) {
+      await askBackground({
+        type: 'AGENT_LEARN',
+        domain,
+        marketplace,
+        lessons: pendingLearnedRules,
+        lesson_outcomes: allLessonOutcomes,
+      });
+      for (const rule of pendingLearnedRules) {
+        const desc = `${rule.rule_type || 'rule'}:${rule.field_role || ''} (${rule.selector_hint || rule.instruction || ''})`.trim();
+        lessonsLearned.push(desc);
+      }
+      if (pendingLearnedRules.length > 0) {
+        showHud(
+          card.title_uk || 'Товар',
+          `🧠 Готово! Запам'ятав ${pendingLearnedRules.length} правил для ${domain}`,
+          'ok'
+        );
+      }
+    }
+
     const ok = saveMode === 'fill_only_no_submit' ? filled.length > 0 : saveConfirmed;
     let errorMsg = '';
     if (!ok) {
@@ -3550,11 +4563,13 @@
       }
     }
 
-    showHud(
-      card.title_uk || 'Товар',
-      ok ? `Готово! Збережено (${filled.length} полів)` : errorMsg.slice(0, 140),
-      ok ? 'ok' : 'err'
-    );
+    if (!(saveConfirmed && pendingLearnedRules.length > 0)) {
+      showHud(
+        card.title_uk || 'Товар',
+        ok ? `Готово! Збережено (${filled.length} полів)` : errorMsg.slice(0, 140),
+        ok ? 'ok' : 'err'
+      );
+    }
 
     return {
       success: ok,
@@ -3566,6 +4581,10 @@
       validation_errors_seen: validationErrorsSeen,
       validation_errors_fixed: validationErrorsFixed,
       save_attempts: saveAttempts,
+      agent_diagnosis: lastAgentDiagnosis,
+      audit_issues_fixed: auditIssuesFixed,
+      lessons_applied: lessonsApplied,
+      lessons_learned: lessonsLearned,
       error: errorMsg,
     };
   }
@@ -3588,6 +4607,10 @@
         filled_fields: [],
         validation_errors_seen: [],
         validation_errors_fixed: [],
+        agent_diagnosis: '',
+        audit_issues_fixed: [],
+        lessons_applied: [],
+        lessons_learned: [],
         error: msg,
       };
     }

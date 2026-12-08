@@ -1,8 +1,11 @@
 /**
- * CartoApp Chrome Extension v2.3.0 — Manifest V3 Background Service Worker.
+ * CartoApp Chrome Extension v3.0.0 — Manifest V3 Background Service Worker.
+ * True Autonomous Self-Auditing & Self-Learning AI-Agent Bridge.
  * Connects directly to CartoApp WebSocket (/ws/runner) and executes live,
- * strictly-isolated, self-healing product card autofill inside the user's Chrome.
+ * strictly-isolated, self-auditing, self-learning product card autofill inside the user's Chrome.
  */
+
+const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.0 AI-Agent (Ваш Chrome)';
 
 const MARKETPLACE_DEFAULT_URLS = {
   zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
@@ -242,7 +245,7 @@ function sendHeartbeat() {
   sendJson({
     type: 'heartbeat',
     cdp_connected: true,
-    browser_info: 'Chrome-розширення CartoApp v2.3 (Ваш Chrome)',
+    browser_info: BROWSER_INFO_LABEL,
   });
 }
 
@@ -404,6 +407,36 @@ async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
     }
   }
   return out;
+}
+
+async function getRunnerApi(path, timeoutMs = 12000) {
+  if (!activeConfig) {
+    await loadSavedConfig();
+  }
+  if (!activeConfig || !activeConfig.serverHttpUrl || !activeConfig.runnerToken) {
+    return { ok: false, error: 'Не налаштовано підключення до сервера CartoApp.' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const url = `${activeConfig.serverHttpUrl.replace(/\/+$/, '')}${path}`;
+    const resp = await fetch(url, {
+      method: 'GET',
+      headers: {
+        'X-Runner-Token': activeConfig.runnerToken,
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      return { ok: false, error: `HTTP ${resp.status}` };
+    }
+    const data = await resp.json();
+    return Object.assign({ ok: true }, data);
+  } catch (err) {
+    clearTimeout(timer);
+    return { ok: false, error: String(err && err.message ? err.message : err) };
+  }
 }
 
 async function postRunnerApi(path, body, timeoutMs = 18000) {
@@ -583,7 +616,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         serverHttpUrl: activeConfig.serverHttpUrl,
         displayName: activeConfig.displayName,
-        browserInfo: 'Chrome-розширення CartoApp v2.3 (Ваш Chrome)',
+        browserInfo: BROWSER_INFO_LABEL,
         lastError,
         lastJobSummary,
       });
@@ -601,7 +634,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         serverHttpUrl: (activeConfig && activeConfig.serverHttpUrl) || '',
         displayName: (activeConfig && activeConfig.displayName) || '',
-        browserInfo: 'Chrome-розширення CartoApp v2.3 (Ваш Chrome)',
+        browserInfo: BROWSER_INFO_LABEL,
         lastError,
         lastJobSummary,
       });
@@ -669,6 +702,128 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         translated: resp && typeof resp.translated === 'string' ? resp.translated : '',
         error: resp && resp.error ? resp.error : '',
       });
+    })();
+    return true;
+  }
+
+  // AI Agent v3.0: Persistent Self-Learning Memory Fetch
+  if (msg.type === 'AGENT_GET_MEMORY') {
+    (async () => {
+      try {
+        const domain = encodeURIComponent(String(msg.domain || ''));
+        const marketplace = encodeURIComponent(String(msg.marketplace || 'universal'));
+        const resp = await getRunnerApi(
+          `/api/runner/agent-memory?domain=${domain}&marketplace=${marketplace}`,
+          10000
+        );
+        sendResponse({
+          ok: Boolean(resp && resp.ok !== false),
+          lessons: resp && Array.isArray(resp.lessons) ? resp.lessons : [],
+          error: resp && resp.error ? resp.error : '',
+        });
+      } catch (err) {
+        sendResponse({ ok: false, lessons: [], error: String(err && err.message ? err.message : err) });
+      }
+    })();
+    return true;
+  }
+
+  // AI Agent v3.0: Pre-Save Self-Audit
+  if (msg.type === 'AGENT_AUDIT') {
+    (async () => {
+      try {
+        const resp = await postRunnerApi(
+          '/api/runner/agent-audit',
+          {
+            domain: String(msg.domain || ''),
+            marketplace: String(msg.marketplace || 'universal'),
+            card: msg.card || {},
+            dom_snapshot: msg.dom_snapshot || {},
+          },
+          22000
+        );
+        sendResponse({
+          ok: Boolean(resp && resp.ok !== false),
+          passed: resp && typeof resp.passed === 'boolean' ? resp.passed : true,
+          issues: resp && Array.isArray(resp.issues) ? resp.issues : [],
+          repair_actions: resp && Array.isArray(resp.repair_actions) ? resp.repair_actions : [],
+          error: resp && resp.error ? resp.error : '',
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          passed: true,
+          issues: [],
+          repair_actions: [],
+          error: String(err && err.message ? err.message : err),
+        });
+      }
+    })();
+    return true;
+  }
+
+  // AI Agent v3.0: Post-Error DOM Diagnosis & Repair Plan
+  if (msg.type === 'AGENT_DIAGNOSE') {
+    (async () => {
+      try {
+        const resp = await postRunnerApi(
+          '/api/runner/agent-diagnose',
+          {
+            domain: String(msg.domain || ''),
+            marketplace: String(msg.marketplace || 'universal'),
+            url: String(msg.url || ''),
+            card: msg.card || {},
+            errors: Array.isArray(msg.errors) ? msg.errors : [],
+            dom_snapshot: msg.dom_snapshot || {},
+          },
+          26000
+        );
+        sendResponse({
+          ok: Boolean(resp && resp.ok !== false),
+          diagnosis: resp && typeof resp.diagnosis === 'string' ? resp.diagnosis : '',
+          actions: resp && Array.isArray(resp.actions) ? resp.actions : [],
+          learned_rules: resp && Array.isArray(resp.learned_rules) ? resp.learned_rules : [],
+          error: resp && resp.error ? resp.error : '',
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          diagnosis: '',
+          actions: [],
+          learned_rules: [],
+          error: String(err && err.message ? err.message : err),
+        });
+      }
+    })();
+    return true;
+  }
+
+  // AI Agent v3.0: Commit Self-Learning Rules & Lesson Outcomes
+  if (msg.type === 'AGENT_LEARN') {
+    (async () => {
+      try {
+        const resp = await postRunnerApi(
+          '/api/runner/agent-learn',
+          {
+            domain: String(msg.domain || ''),
+            marketplace: String(msg.marketplace || 'universal'),
+            lessons: Array.isArray(msg.lessons) ? msg.lessons : [],
+            lesson_outcomes: Array.isArray(msg.lesson_outcomes) ? msg.lesson_outcomes : [],
+          },
+          15000
+        );
+        sendResponse({
+          ok: Boolean(resp && resp.ok !== false),
+          saved_count: resp && typeof resp.saved_count === 'number' ? resp.saved_count : 0,
+          error: resp && resp.error ? resp.error : '',
+        });
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          saved_count: 0,
+          error: String(err && err.message ? err.message : err),
+        });
+      }
     })();
     return true;
   }

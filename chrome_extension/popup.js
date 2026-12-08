@@ -9,10 +9,10 @@
     const manifest = chrome.runtime.getManifest();
     if (manifest && manifest.version && versionBadge) {
       const parts = String(manifest.version).split('.');
-      versionBadge.textContent = 'v' + (parts.length >= 2 ? parts[0] + '.' + parts[1] : manifest.version);
+      versionBadge.textContent = 'v' + (parts.length >= 2 ? parts[0] + '.' + parts[1] : manifest.version) + ' AI';
     }
   } catch (_e) {
-    if (versionBadge) versionBadge.textContent = 'v2.3';
+    if (versionBadge) versionBadge.textContent = 'v3.0 AI';
   }
 
   function render(st) {

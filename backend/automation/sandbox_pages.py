@@ -2028,6 +2028,135 @@ def _bigl_sandbox() -> str:
     )
 
 
+def _alien_shop_sandbox() -> str:
+    """
+    AlienShop v3.0 Self-Learning Sandbox:
+    - Completely obfuscated field names (`fld_x99_ua`, `fld_x99_ru`, `cost_uah_val`)
+    - NO labels, NO placeholders, NO standard attributes matching heuristic rules
+    - Pure inline red `color: rgb(220, 38, 38)` validation messages (NO `.error` class, NO `role="alert"`, NO `aria-invalid`)
+    """
+    return f"""<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>AlienShop Custom CMS — Новий запис (v3.0 Self-Learning Sandbox)</title>
+  {_SHARED_CSS}
+</head>
+<body>
+<div class="shell" style="max-width: 780px;">
+  <div class="topbar" style="background: linear-gradient(135deg, #4338ca, #7c3aed);">
+    <h1>AlienShop CMS — Новий запис каталогу</h1>
+    <span class="badge">SANDBOX · ALIEN_SHOP v3.0</span>
+  </div>
+
+  <form id="alien-form" onsubmit="return false;" novalidate>
+    <div class="panel">
+      <h2>Параметри запису</h2>
+
+      <div class="field">
+        <div style="font-size:13px;font-weight:600;color:#334155;margin-bottom:5px;">Реквізит #1</div>
+        <input type="text" id="x99_field_ua" name="fld_x99_ua" autocomplete="off">
+        <div id="err_x99_ua" style="display:none;color:rgb(220, 38, 38);font-size:12.5px;font-weight:600;margin-top:4px;"></div>
+      </div>
+
+      <div class="field">
+        <div style="font-size:13px;font-weight:600;color:#334155;margin-bottom:5px;">Реквізит #2</div>
+        <input type="text" id="x99_field_ru" name="fld_x99_ru" autocomplete="off">
+        <div id="err_x99_ru" style="display:none;color:rgb(220, 38, 38);font-size:12.5px;font-weight:600;margin-top:4px;"></div>
+      </div>
+
+      <div class="field">
+        <div style="font-size:13px;font-weight:600;color:#334155;margin-bottom:5px;">Показник #3</div>
+        <input type="number" id="x99_field_cost" name="cost_uah_val" step="0.01" autocomplete="off">
+        <div id="err_cost_uah" style="display:none;color:rgb(220, 38, 38);font-size:12.5px;font-weight:600;margin-top:4px;"></div>
+      </div>
+
+      <div class="actions">
+        <button type="button" id="alien_save_btn" class="btn btn-publish" style="background:#7c3aed;">Зберегти запис</button>
+      </div>
+    </div>
+  </form>
+
+  <div id="save-success-banner">
+    <strong>✅ Запис успішно збережено в AlienShop CMS!</strong>
+    <pre id="submitted-payload"></pre>
+  </div>
+</div>
+
+<script>
+  const ALIEN_UK_RX = /[\\u0456\\u0457\\u0454\\u0491\\u0406\\u0407\\u0404\\u0490]/;
+
+  function setInlineErr(inp, errDiv, msg) {{
+    if (msg) {{
+      errDiv.textContent = msg;
+      errDiv.style.display = 'block';
+      inp.style.borderColor = 'rgb(220, 38, 38)';
+    }} else {{
+      errDiv.textContent = '';
+      errDiv.style.display = 'none';
+      inp.style.borderColor = '#cbd5e1';
+    }}
+  }}
+
+  document.getElementById('alien_save_btn').addEventListener('click', () => {{
+    const inpUa = document.getElementById('x99_field_ua');
+    const inpRu = document.getElementById('x99_field_ru');
+    const inpCost = document.getElementById('x99_field_cost');
+
+    const errUa = document.getElementById('err_x99_ua');
+    const errRu = document.getElementById('err_x99_ru');
+    const errCost = document.getElementById('err_cost_uah');
+    const okBanner = document.getElementById('save-success-banner');
+
+    let bad = false;
+
+    const uaVal = inpUa.value.trim();
+    if (!uaVal) {{
+      setInlineErr(inpUa, errUa, 'Поле fld_x99_ua обовʼязкове: введіть українську назву товару');
+      bad = true;
+    }} else {{
+      setInlineErr(inpUa, errUa, '');
+    }}
+
+    const ruVal = inpRu.value.trim();
+    if (!ruVal) {{
+      setInlineErr(inpRu, errRu, 'Поле fld_x99_ru обовʼязкове: введіть російську назву товару');
+      bad = true;
+    }} else if (ALIEN_UK_RX.test(ruVal)) {{
+      setInlineErr(inpRu, errRu, 'Поле fld_x99_ru допускає тільки російську мову');
+      bad = true;
+    }} else {{
+      setInlineErr(inpRu, errRu, '');
+    }}
+
+    const costRaw = inpCost.value.trim();
+    if (!costRaw || Number(costRaw) <= 0) {{
+      setInlineErr(inpCost, errCost, 'Поле cost_uah_val обовʼязкове: вкажіть ціну в гривнях більше 0');
+      bad = true;
+    }} else {{
+      setInlineErr(inpCost, errCost, '');
+    }}
+
+    if (bad) {{
+      okBanner.style.display = 'none';
+      return;
+    }}
+
+    const payload = {{
+      marketplace: 'alien_shop',
+      fld_x99_ua: uaVal,
+      fld_x99_ru: ruVal,
+      cost_uah_val: Number(costRaw)
+    }};
+    document.getElementById('submitted-payload').textContent = JSON.stringify(payload, null, 2);
+    okBanner.style.display = 'block';
+    window.location.hash = '#saved';
+  }});
+</script>
+</body>
+</html>"""
+
+
 def get_sandbox_html(marketplace: str) -> str:
     """Returns full interactive seller cabinet HTML for the requested marketplace."""
     mp = (marketplace or "prom").strip().lower()
@@ -2041,4 +2170,6 @@ def get_sandbox_html(marketplace: str) -> str:
         return _zakupka_sandbox()
     if mp == "bigl":
         return _bigl_sandbox()
+    if mp in ("alien_shop", "alien"):
+        return _alien_shop_sandbox()
     return _horoshop_sandbox()

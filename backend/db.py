@@ -16,6 +16,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+from urllib.parse import urlparse
 
 from .config import DB_PATH, DEFAULT_OWNER_MASTER_CODE
 from .security import (
@@ -162,6 +163,30 @@ class Database:
                     mapping_json TEXT NOT NULL DEFAULT '{}',
                     updated_at INTEGER NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS agent_lessons (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    domain TEXT NOT NULL,
+                    marketplace TEXT NOT NULL DEFAULT 'universal',
+                    rule_type TEXT NOT NULL,
+                    field_role TEXT NOT NULL DEFAULT '',
+                    selector_hint TEXT NOT NULL DEFAULT '',
+                    error_pattern TEXT NOT NULL DEFAULT '',
+                    fix_action_json TEXT NOT NULL DEFAULT '{}',
+                    note TEXT NOT NULL DEFAULT '',
+                    confidence REAL NOT NULL DEFAULT 0.7,
+                    times_applied INTEGER NOT NULL DEFAULT 0,
+                    times_succeeded INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(domain, rule_type, field_role, selector_hint)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_agent_lessons_domain
+                    ON agent_lessons(domain, confidence DESC, times_succeeded DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_agent_lessons_marketplace
+                    ON agent_lessons(marketplace, confidence DESC);
                 """
             )
             # Migration: the Windows connector has its own machine fingerprint, separate
@@ -842,6 +867,228 @@ class Database:
                     int(time.time()),
                 ),
             )
+
+    # ------------------------------------------------------------------
+    # Persistent Self-Learning Agent Memory (`agent_lessons`)
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _normalize_domain(domain: str) -> str:
+        raw = (domain or "").strip().lower()
+        if not raw:
+            return ""
+        if "://" in raw:
+            parsed = urlparse(raw)
+            host = (parsed.hostname or "").strip().lower()
+        else:
+            host = raw.split("/")[0].split(":")[0].strip().lower()
+        if host.startswith("www."):
+            host = host[4:]
+        return host
+
+    @staticmethod
+    def _hydrate_lesson(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        d = dict(row)
+        raw_fix = d.get("fix_action_json") or "{}"
+        try:
+            parsed_fix = json.loads(raw_fix) if isinstance(raw_fix, str) else raw_fix
+            if not isinstance(parsed_fix, dict):
+                parsed_fix = {}
+        except Exception:
+            parsed_fix = {}
+        d["fix_action"] = parsed_fix
+        return d
+
+    def upsert_agent_lesson(
+        self,
+        domain: str,
+        marketplace: str = "universal",
+        rule_type: str = "selector_map",
+        field_role: str = "",
+        selector_hint: str = "",
+        error_pattern: str = "",
+        fix_action: dict[str, Any] | None = None,
+        note: str = "",
+        succeeded: bool = True,
+    ) -> dict[str, Any]:
+        norm_domain = self._normalize_domain(domain) or (marketplace or "universal").strip().lower() or "universal"
+        norm_mp = (marketplace or "universal").strip().lower() or "universal"
+        norm_rule = (rule_type or "selector_map").strip().lower()
+        if norm_rule not in ("selector_map", "avoid_action", "field_constraint", "validation_fix"):
+            norm_rule = "validation_fix"
+        norm_role = (field_role or "").strip()[:120]
+        norm_sel = (selector_hint or "").strip()[:300]
+        norm_err = (error_pattern or "").strip()[:300]
+        norm_note = (note or "").strip()[:500]
+        fix_dict = fix_action if isinstance(fix_action, dict) else {}
+        fix_json = json.dumps(fix_dict, ensure_ascii=False)
+        now = int(time.time())
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM agent_lessons
+                WHERE domain = ? AND rule_type = ? AND field_role = ? AND selector_hint = ?
+                """,
+                (norm_domain, norm_rule, norm_role, norm_sel),
+            ).fetchone()
+
+            if existing:
+                old_conf = float(existing["confidence"])
+                new_conf = (
+                    round(min(0.99, old_conf + 0.08), 4)
+                    if succeeded
+                    else round(max(0.05, old_conf - 0.25), 4)
+                )
+                new_applied = int(existing["times_applied"]) + 1
+                new_succeeded = int(existing["times_succeeded"]) + (1 if succeeded else 0)
+                eff_mp = norm_mp if norm_mp != "universal" else str(existing["marketplace"])
+                eff_err = norm_err or str(existing["error_pattern"])
+                eff_fix = fix_json if fix_dict else str(existing["fix_action_json"])
+                eff_note = norm_note or str(existing["note"])
+                conn.execute(
+                    """
+                    UPDATE agent_lessons
+                    SET marketplace = ?,
+                        error_pattern = ?,
+                        fix_action_json = ?,
+                        note = ?,
+                        confidence = ?,
+                        times_applied = ?,
+                        times_succeeded = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        eff_mp,
+                        eff_err,
+                        eff_fix,
+                        eff_note,
+                        new_conf,
+                        new_applied,
+                        new_succeeded,
+                        now,
+                        int(existing["id"]),
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM agent_lessons WHERE id = ?", (int(existing["id"]),)
+                ).fetchone()
+                return self._hydrate_lesson(row)  # type: ignore[arg-type]
+
+            init_conf = 0.78 if succeeded else 0.35
+            cur = conn.execute(
+                """
+                INSERT INTO agent_lessons (
+                    domain, marketplace, rule_type, field_role, selector_hint,
+                    error_pattern, fix_action_json, note, confidence,
+                    times_applied, times_succeeded, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    norm_domain,
+                    norm_mp,
+                    norm_rule,
+                    norm_role,
+                    norm_sel,
+                    norm_err,
+                    fix_json,
+                    norm_note,
+                    init_conf,
+                    1,
+                    1 if succeeded else 0,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM agent_lessons WHERE id = ?", (int(cur.lastrowid),)
+            ).fetchone()
+            return self._hydrate_lesson(row)  # type: ignore[arg-type]
+
+    def get_agent_lessons(
+        self,
+        domain: str,
+        marketplace: str = "",
+        min_confidence: float = 0.35,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        norm_domain = self._normalize_domain(domain)
+        norm_mp = (marketplace or "").strip().lower()
+        lim = max(1, min(int(limit), 200))
+        min_c = float(min_confidence)
+
+        with self._lock, self._connect() as conn:
+            if norm_mp and norm_mp != "universal":
+                rows = conn.execute(
+                    """
+                    SELECT * FROM agent_lessons
+                    WHERE (domain = ? OR marketplace = ?)
+                      AND confidence >= ?
+                    ORDER BY
+                        CASE WHEN domain = ? THEN 1 ELSE 0 END DESC,
+                        confidence DESC,
+                        times_succeeded DESC,
+                        updated_at DESC
+                    LIMIT ?
+                    """,
+                    (norm_domain, norm_mp, min_c, norm_domain, lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM agent_lessons
+                    WHERE domain = ? AND confidence >= ?
+                    ORDER BY confidence DESC, times_succeeded DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (norm_domain, min_c, lim),
+                ).fetchall()
+            return [self._hydrate_lesson(r) for r in rows]
+
+    def record_lesson_outcome(self, lesson_id: int, succeeded: bool) -> dict[str, Any] | None:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM agent_lessons WHERE id = ?", (int(lesson_id),)
+            ).fetchone()
+            if not existing:
+                return None
+            old_conf = float(existing["confidence"])
+            new_conf = (
+                round(min(0.99, old_conf + 0.08), 4)
+                if succeeded
+                else round(max(0.05, old_conf - 0.25), 4)
+            )
+            new_applied = int(existing["times_applied"]) + 1
+            new_succeeded = int(existing["times_succeeded"]) + (1 if succeeded else 0)
+            conn.execute(
+                """
+                UPDATE agent_lessons
+                SET confidence = ?,
+                    times_applied = ?,
+                    times_succeeded = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (new_conf, new_applied, new_succeeded, now, int(lesson_id)),
+            )
+            row = conn.execute(
+                "SELECT * FROM agent_lessons WHERE id = ?", (int(lesson_id),)
+            ).fetchone()
+            return self._hydrate_lesson(row) if row else None
+
+    def list_all_agent_lessons(self, limit: int = 100) -> list[dict[str, Any]]:
+        lim = max(1, min(int(limit), 500))
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_lessons
+                ORDER BY updated_at DESC, confidence DESC, id DESC
+                LIMIT ?
+                """,
+                (lim,),
+            ).fetchall()
+            return [self._hydrate_lesson(r) for r in rows]
 
     def get_financial_summary(self, license_id: int | None = None) -> dict[str, Any]:
         """Computes transparent card volume, UAH revenue, Partner share & Owner share."""

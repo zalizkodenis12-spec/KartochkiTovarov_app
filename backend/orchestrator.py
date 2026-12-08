@@ -120,6 +120,57 @@ class BatchOrchestrator:
         t = self._tasks.get(batch_id)
         return bool(t and not t.done())
 
+    @staticmethod
+    def _format_lesson_items(raw_items: Any) -> str:
+        if isinstance(raw_items, str):
+            return raw_items.strip()
+        if not isinstance(raw_items, list):
+            return ""
+        parts: list[str] = []
+        for it in raw_items[:6]:
+            if isinstance(it, str) and it.strip():
+                parts.append(it.strip())
+            elif isinstance(it, dict):
+                txt = (
+                    str(it.get("note") or "").strip()
+                    or f"{it.get('field_role', '')} ({it.get('selector_hint', '')})".strip(" ()")
+                )
+                if txt:
+                    parts.append(txt)
+        return "; ".join(parts)
+
+    def _log_agent_learning(
+        self, batch_id: int, seq: int, autofill_dict: dict[str, Any]
+    ) -> None:
+        if not isinstance(autofill_dict, dict):
+            return
+        applied_raw = autofill_dict.get("lessons_applied")
+        if applied_raw:
+            summary = self._format_lesson_items(applied_raw)
+            if summary:
+                self.db.add_batch_log(
+                    batch_id,
+                    f"🧠 [#{seq}] Застосовано вивчені правила: {summary}",
+                    "info",
+                )
+        diagnosis = str(autofill_dict.get("agent_diagnosis") or "").strip()
+        if diagnosis:
+            diag_level = "info" if autofill_dict.get("success") else "warning"
+            self.db.add_batch_log(
+                batch_id,
+                f"🧠 [#{seq}] AI-діагноз: {diagnosis}",
+                diag_level,
+            )
+        learned_raw = autofill_dict.get("lessons_learned")
+        if learned_raw:
+            summary = self._format_lesson_items(learned_raw)
+            if summary:
+                self.db.add_batch_log(
+                    batch_id,
+                    f"🧠 [#{seq}] AI-Агент запам'ятав нове правило: {summary}",
+                    "success",
+                )
+
     async def start_batch(self, batch_id: int, server_base_url: str | None = None) -> bool:
         if server_base_url:
             self.server_base_url = server_base_url.rstrip("/")
@@ -407,6 +458,7 @@ class BatchOrchestrator:
                                     settings_payload=settings.model_dump(),
                                     image_download_urls=img_dl_urls,
                                 )
+                                self._log_agent_learning(batch_id, seq, autofill_dict)
                                 if not autofill_dict.get("success"):
                                     err_txt = str(
                                         autofill_dict.get("error")

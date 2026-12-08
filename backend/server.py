@@ -120,6 +120,26 @@ class RunnerTranslateRequest(BaseModel):
     target_lang: str
     is_html: bool = False
 
+class RunnerAgentAuditRequest(BaseModel):
+    domain: str
+    marketplace: str = "universal"
+    card: dict[str, Any] = Field(default_factory=dict)
+    dom_snapshot: dict[str, Any] = Field(default_factory=dict)
+
+class RunnerAgentDiagnoseRequest(BaseModel):
+    domain: str
+    marketplace: str = "universal"
+    url: str = ""
+    card: dict[str, Any] = Field(default_factory=dict)
+    errors: list[str] = Field(default_factory=list)
+    dom_snapshot: dict[str, Any] = Field(default_factory=dict)
+
+class RunnerAgentLearnRequest(BaseModel):
+    domain: str
+    marketplace: str = "universal"
+    lessons: list[dict[str, Any]] = Field(default_factory=list)
+    lesson_outcomes: list[dict[str, Any]] = Field(default_factory=list)
+
 
 def _get_real_client_ip(request: Request) -> str:
     """Extracts the real client IP behind Render/Cloudflare/Vercel proxies."""
@@ -756,6 +776,117 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             is_html=body.is_html,
         )
         return {"ok": True, "translated": translated, "target_lang": norm_lang}
+
+    # ------------------------------------------------------------------
+    # CartoApp Agentic Brain v3.0 — Memory, Pre-Save Audit & Self-Learning
+    # ------------------------------------------------------------------
+    @app.get("/api/runner/agent-memory")
+    async def api_runner_agent_memory(
+        request: Request,
+        domain: str = Query(default=""),
+        marketplace: str = Query(default="universal"),
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        lessons = db.get_agent_lessons(domain=domain, marketplace=marketplace)
+        return {"ok": True, "lessons": lessons}
+
+    @app.post("/api/runner/agent-audit")
+    async def api_runner_agent_audit(
+        body: RunnerAgentAuditRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        from .ai.gemini_engine import GeminiCardEngine
+
+        existing_lessons = db.get_agent_lessons(domain=body.domain, marketplace=body.marketplace)
+        engine = GeminiCardEngine(db)
+        res = await engine.audit_filled_card(
+            domain=body.domain,
+            marketplace=body.marketplace,
+            card=body.card,
+            dom_snapshot=body.dom_snapshot,
+            existing_lessons=existing_lessons,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/runner/agent-diagnose")
+    async def api_runner_agent_diagnose(
+        body: RunnerAgentDiagnoseRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        from .ai.gemini_engine import GeminiCardEngine
+
+        existing_lessons = db.get_agent_lessons(domain=body.domain, marketplace=body.marketplace)
+        engine = GeminiCardEngine(db)
+        res = await engine.diagnose_and_plan_repair(
+            domain=body.domain,
+            marketplace=body.marketplace,
+            url=body.url,
+            card=body.card,
+            errors=body.errors,
+            dom_snapshot=body.dom_snapshot,
+            existing_lessons=existing_lessons,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/runner/agent-learn")
+    async def api_runner_agent_learn(
+        body: RunnerAgentLearnRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+
+        saved: list[dict[str, Any]] = []
+        for item in body.lessons:
+            if not isinstance(item, dict):
+                continue
+            rule_type = str(item.get("rule_type") or "").strip()
+            if not rule_type:
+                continue
+            saved_lesson = db.upsert_agent_lesson(
+                domain=str(item.get("domain") or body.domain),
+                marketplace=str(item.get("marketplace") or body.marketplace),
+                rule_type=rule_type,
+                field_role=str(item.get("field_role") or ""),
+                selector_hint=str(item.get("selector_hint") or ""),
+                error_pattern=str(item.get("error_pattern") or ""),
+                fix_action=item.get("fix_action") if isinstance(item.get("fix_action"), dict) else None,
+                note=str(item.get("note") or ""),
+                succeeded=bool(item.get("succeeded", True)),
+            )
+            saved.append(saved_lesson)
+
+        for outcome in body.lesson_outcomes:
+            if not isinstance(outcome, dict) or outcome.get("lesson_id") is None:
+                continue
+            try:
+                lid = int(outcome["lesson_id"])
+            except (ValueError, TypeError):
+                continue
+            updated = db.record_lesson_outcome(lid, succeeded=bool(outcome.get("succeeded", True)))
+            if updated is not None and not any(s.get("id") == updated.get("id") for s in saved):
+                saved.append(updated)
+
+        return {"ok": True, "saved_count": len(saved), "lessons": saved}
+
+    @app.get("/api/agent/lessons")
+    async def api_agent_lessons(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return {"ok": True, "lessons": db.list_all_agent_lessons(limit=100)}
 
     # ------------------------------------------------------------------
     # Browser CDP, Sandbox Polygon & Windows Connector Download
