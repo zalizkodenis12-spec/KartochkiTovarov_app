@@ -136,7 +136,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.3 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.4 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -1066,9 +1066,23 @@
         if (btn.tagName === 'A' && btn.href && !btn.href.startsWith('javascript:') && btn.href !== window.location.href && !btn.href.endsWith('#')) {
           return { needs_login: false, add_button_href: btn.href };
         }
+        // Zakupka's "Додати товар" <a> sometimes has href === current list URL (/cabinet/tovary-foto/) instead of /new/
+        if (/zakupka\.com$/i.test(window.location.hostname) && /\/cabinet\/tovary-foto\/?$/i.test(window.location.pathname)) {
+          return { needs_login: false, add_button_href: `${window.location.origin}/cabinet/tovary-foto/new/` };
+        }
         clickLikeHuman(btn);
         return { needs_login: false, clicked_add_button: true, clicked_label: labelTxt };
       }
+    }
+
+    if (/zakupka\.com$/i.test(window.location.hostname) && /\/cabinet\/tovary-foto\/?$/i.test(window.location.pathname)) {
+      return { needs_login: false, add_button_href: `${window.location.origin}/cabinet/tovary-foto/new/` };
+    }
+    if (/olx\.ua$/i.test(window.location.hostname) && /\/myaccount/i.test(window.location.pathname)) {
+      return { needs_login: false, add_button_href: 'https://www.olx.ua/d/uk/adding/' };
+    }
+    if (/shafa\.ua$/i.test(window.location.hostname) && !/\/new\/?$/i.test(window.location.pathname)) {
+      return { needs_login: false, add_button_href: 'https://shafa.ua/uk/new' };
     }
 
     const hrefBtn = clickables.find(
@@ -6323,11 +6337,87 @@
     };
   }
 
+  function scanExistingCatalogItems() {
+    const urlL = (window.location.href || '').toLowerCase();
+    const hasPassword = queryAllDeep('input[type="password"]').some(isVisible);
+    const isAuthUrl = /\/(login|signin|auth|registration\/login|passport)/.test(urlL);
+    if (hasPassword || isAuthUrl) {
+      return { needs_login: true, items: [] };
+    }
+
+    const items = [];
+    const seenTitles = new Set();
+    const ignoreRx =
+      /^(керування товарами|додати товар|додати папку|імпорт|експорт|фільтри|всі товари|по папках|налаштування|оголошення|активні|очікуючі|неоплачені|неактивні|відхилені|створити оголошення|статистика|редагувати|видалити|зняти з публікації|просувати|в наявності|немає в наявності|під замовлення|новинка|хіт продажу|знижка)$/i;
+
+    function pushItem(rawTitle, rawSku = '') {
+      const title = String(rawTitle || '').replace(/\s+/g, ' ').trim();
+      const sku = String(rawSku || '').replace(/\s+/g, ' ').trim();
+      if (!title || title.length < 4 || title.length > 220) return;
+      if (ignoreRx.test(title) || /^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(title)) return;
+      const key = title.toLowerCase();
+      if (seenTitles.has(key)) return;
+      seenTitles.add(key);
+      items.push({ title, sku });
+    }
+
+    // 1. Table rows (Zakupka, Prom, OpenCart, Horoshop)
+    const rows = queryAllDeep('table tbody tr, [data-product-id], [data-item-id], [data-testid*="ad-card" i], .product-row, .b-product-list__item, .goods-item').filter(
+      (el) => isVisible(el) && !isOutsideMainForm(el)
+    );
+    for (const row of rows) {
+      if (row.closest && row.closest('aside, nav, header, footer')) continue;
+      const links = Array.from(row.querySelectorAll('a[href*="/edit/" i], a[href*="/product/" i], a[href*="/tovary" i], a[href*="/obyavlenie" i], a[href*="/ad/" i], h3, h4, .title, .name, [class*="title" i], [class*="name" i]')).filter(
+        (el) => isVisible(el)
+      );
+      let title = '';
+      for (const l of links) {
+        const t = (l.innerText || l.textContent || '').replace(/\s+/g, ' ').trim();
+        if (t.length >= 4 && t.length <= 200 && !ignoreRx.test(t) && !/^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(t)) {
+          if (t.length > title.length) title = t;
+        }
+      }
+      if (!title) {
+        const cells = Array.from(row.querySelectorAll('td, a')).filter(isVisible);
+        for (const c of cells) {
+          const t = (c.innerText || '').split('\n')[0].replace(/\s+/g, ' ').trim();
+          if (t.length >= 6 && t.length <= 180 && !ignoreRx.test(t) && !/^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(t)) {
+            title = t;
+            break;
+          }
+        }
+      }
+      const skuEl = row.querySelector('[class*="sku" i], [class*="articul" i], [class*="code" i], [data-sku]');
+      const sku = skuEl ? (skuEl.getAttribute('data-sku') || skuEl.innerText || '').trim() : '';
+      if (title) pushItem(title, sku);
+    }
+
+    // 2. Fallback: product edit/view links anywhere in main content (React card grids like Zakupka / OLX / Shafa)
+    const editLinks = queryAllDeep(
+      'a[href*="/tovary-foto/edit/" i], a[href*="/product/edit/" i], a[href*="/goods/edit/" i], a[href*="/d/uk/obyavlenie/" i], a[href*="/uk/p/" i], a[href*="/items/" i]'
+    ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
+    for (const a of editLinks) {
+      if (a.closest && a.closest('aside, nav, header, footer')) continue;
+      const t = (a.innerText || a.textContent || a.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      if (t) pushItem(t);
+    }
+
+    return { needs_login: false, items, scanned_url: window.location.href };
+  }
+
   window.__cartoAppRunAutofill = async function (payload) {
     window.__cartoAppCancelled = false;
     try {
       if (payload && payload.phase === 'inspect') {
         return await inspectPage();
+      }
+      if (payload && payload.phase === 'scan_existing') {
+        return scanExistingCatalogItems();
+      }
+      if (payload && payload.phase === 'skip_duplicate') {
+        const title = String((payload.card && payload.card.title_uk) || 'Товар');
+        showHud(title, '⏭️ Вже є на сайті — пропущено (без дубля)', 'ok');
+        return { success: true, skipped_duplicate: true };
       }
       return await fillCardForm(payload || {});
     } catch (err) {

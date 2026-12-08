@@ -556,6 +556,7 @@ class BatchOrchestrator:
                             )
                             return
 
+                    is_dup_skip = bool(autofill_dict.get("skipped_duplicate"))
                     self.db.update_product_progress(
                         product_id=pid,
                         batch_id=batch_id,
@@ -563,16 +564,23 @@ class BatchOrchestrator:
                         generated=card.model_dump(),
                         autofill_result=autofill_dict,
                         error_message="",
-                        increment_license_counter_id=license_id,
+                        increment_license_counter_id=None if is_dup_skip else license_id,
                     )
-                    fixed_note = ""
-                    if autofill_dict.get("validation_errors_fixed"):
-                        fixed_note = f" [Авто-виправлено: {', '.join(autofill_dict['validation_errors_fixed'])}]"
-                    self.db.add_batch_log(
-                        batch_id,
-                        f"[#{seq}/{batch['total_items']}] Готово: {card.title_uk}{fixed_note}",
-                        "success",
-                    )
+                    if is_dup_skip:
+                        self.db.add_batch_log(
+                            batch_id,
+                            f"⏭️ [#{seq}/{batch['total_items']}] Пропущено дубль (товар вже існує на сайті): {card.title_uk}",
+                            "warning",
+                        )
+                    else:
+                        fixed_note = ""
+                        if autofill_dict.get("validation_errors_fixed"):
+                            fixed_note = f" [Авто-виправлено: {', '.join(autofill_dict['validation_errors_fixed'])}]"
+                        self.db.add_batch_log(
+                            batch_id,
+                            f"[#{seq}/{batch['total_items']}] Готово: {card.title_uk}{fixed_note}",
+                            "success",
+                        )
 
                     if use_browser and settings.between_cards_delay_sec > 0:
                         jitter = random.uniform(0.75, 1.2)

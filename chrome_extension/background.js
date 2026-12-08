@@ -5,7 +5,7 @@
  * strictly-isolated, self-auditing, self-learning product card autofill inside the user's Chrome.
  */
 
-const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.3 AI-Контролер (Ваш Chrome)';
+const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.4 AI-Контролер (Ваш Chrome)';
 
 const MARKETPLACE_DEFAULT_URLS = {
   zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
@@ -17,6 +17,17 @@ const MARKETPLACE_DEFAULT_URLS = {
   horoshop: 'https://admin.horoshop.ua/',
   opencart: 'https://demo.opencart.com/admin/',
 };
+
+const MARKETPLACE_LIST_URLS = {
+  zakupka: 'https://zakupka.com/cabinet/tovary-foto/',
+  prom: 'https://my.prom.ua/cms/product',
+  bigl: 'https://my.prom.ua/cms/product',
+  rozetka: 'https://seller.rozetka.com.ua/main/goods',
+  olx: 'https://www.olx.ua/uk/myaccount/',
+  shafa: 'https://shafa.ua/uk/my-clothes',
+};
+
+const existingCatalogCache = new Map(); // cacheKey -> { ts, items: [{title, sku}] }
 
 let ws = null;
 let wsConnected = false;
@@ -506,6 +517,44 @@ async function runEngineInTab(tabId, payload) {
   return (results && results[0] && results[0].result) || { success: false, error: 'Порожня відповідь вкладки.' };
 }
 
+function normalizeTitleForDup(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isDuplicateProduct(card, existingItems) {
+  if (!Array.isArray(existingItems) || existingItems.length === 0) return null;
+  const cardSku = String(card.sku || '').trim().toLowerCase();
+  const cardTitles = [card.title_uk, card.title_ru, card.raw_title]
+    .map(normalizeTitleForDup)
+    .filter((t) => t.length >= 4);
+
+  for (const ex of existingItems) {
+    const exSku = String(ex.sku || '').trim().toLowerCase();
+    if (cardSku && exSku && cardSku === exSku) {
+      return ex.title || cardSku;
+    }
+    const exTitle = normalizeTitleForDup(ex.title || '');
+    if (exTitle.length < 4) continue;
+    for (const ct of cardTitles) {
+      if (ct === exTitle) return ex.title;
+      // Token-set overlap >= 90% (handles minor punctuation/ordering differences)
+      const cTokens = new Set(ct.split(' ').filter((w) => w.length >= 2));
+      const eTokens = new Set(exTitle.split(' ').filter((w) => w.length >= 2));
+      if (cTokens.size >= 3 && eTokens.size >= 3) {
+        let common = 0;
+        for (const t of cTokens) if (eTokens.has(t)) common++;
+        const ratio = common / Math.max(cTokens.size, eTokens.size);
+        if (ratio >= 0.9) return ex.title;
+      }
+    }
+  }
+  return null;
+}
+
 async function handleAutofillJob(job) {
   const started = Date.now();
   const card = job.card || {};
@@ -515,10 +564,59 @@ async function handleAutofillJob(job) {
   const configuredTarget = String(settings.target_admin_url || '').trim();
   const defaultMpUrl = MARKETPLACE_DEFAULT_URLS[marketplace] || MARKETPLACE_DEFAULT_URLS.zakupka;
 
+  // Determine seller catalog list URL for anti-duplicate check (skip for /sandbox/ test pages)
+  const isSandbox = /\/sandbox\//i.test(configuredTarget);
+  let originKey = marketplace;
+  try {
+    originKey = `${new URL(configuredTarget || defaultMpUrl).origin.toLowerCase()}|${marketplace}`;
+  } catch (_e) {}
+
+  let listUrl = MARKETPLACE_LIST_URLS[marketplace] || '';
+  if (configuredTarget && !looksLikeCreateFormUrl(configuredTarget) && !isSandbox) {
+    listUrl = configuredTarget;
+  }
+
+  // Anti-Duplicate Check: scan seller's existing product list once every 4 minutes per (origin, marketplace)
+  if (listUrl && !isSandbox) {
+    const cached = existingCatalogCache.get(originKey);
+    const cacheFresh = cached && Date.now() - cached.ts < 4 * 60 * 1000;
+    if (!cacheFresh) {
+      try {
+        const listTab = await ensureSellerTab(listUrl, { forceFresh: false });
+        const scanRes = await runEngineInTab(listTab.id, { phase: 'scan_existing', marketplace });
+        if (scanRes && !scanRes.needs_login && Array.isArray(scanRes.items)) {
+          existingCatalogCache.set(originKey, { ts: Date.now(), items: scanRes.items });
+        }
+      } catch (_e) {}
+    }
+
+    const cachedAfter = existingCatalogCache.get(originKey);
+    const dupMatch = cachedAfter ? isDuplicateProduct(card, cachedAfter.items) : null;
+    if (dupMatch) {
+      if (workingTabId !== null) {
+        await runEngineInTab(workingTabId, { phase: 'skip_duplicate', card }).catch(() => {});
+      }
+      return {
+        success: true,
+        skipped_duplicate: true,
+        marketplace,
+        product_url: listUrl,
+        filled_fields: ['skipped_duplicate'],
+        warnings: [`Товар вже існує на сайті («${dupMatch}») — пропущено без створення дубля.`],
+        validation_errors_seen: [],
+        validation_errors_fixed: [],
+        duration_sec: Math.round(((Date.now() - started) / 1000) * 100) / 100,
+      };
+    }
+  }
+
   // Strict per-card fresh form URL selection:
   // If we previously discovered the exact /new/ form URL for this marketplace & origin,
   // navigate directly to it when targetUrl is a list page or unset.
   let targetUrl = configuredTarget || defaultMpUrl;
+  if (marketplace === 'zakupka' && /zakupka\.com\/cabinet\/tovary-foto\/?$/i.test(targetUrl)) {
+    targetUrl = 'https://zakupka.com/cabinet/tovary-foto/new/';
+  }
   if (
     lastMarketplace === marketplace &&
     lastKnownNewFormUrl &&
@@ -601,6 +699,12 @@ async function handleAutofillJob(job) {
 
   fillRes.duration_sec = Math.round(((Date.now() - started) / 1000) * 100) / 100;
   fillRes.marketplace = marketplace;
+  if (fillRes.success && !fillRes.skipped_duplicate && existingCatalogCache.has(originKey)) {
+    const entry = existingCatalogCache.get(originKey);
+    if (entry && Array.isArray(entry.items)) {
+      entry.items.push({ title: card.title_uk || card.raw_title || '', sku: card.sku || '' });
+    }
+  }
   return fillRes;
 }
 
