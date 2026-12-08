@@ -136,7 +136,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.5 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.6 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -6425,7 +6425,7 @@
     };
   }
 
-  function scanExistingCatalogItems() {
+  async function scanExistingCatalogItems() {
     const urlL = (window.location.href || '').toLowerCase();
     const hasPassword = queryAllDeep('input[type="password"]').some(isVisible);
     const isAuthUrl = /\/(login|signin|auth|registration\/login|passport)/.test(urlL);
@@ -6433,64 +6433,120 @@
       return { needs_login: true, items: [] };
     }
 
-    const items = [];
-    const seenTitles = new Set();
-    const ignoreRx =
-      /^(керування товарами|додати товар|додати папку|імпорт|експорт|фільтри|всі товари|по папках|налаштування|оголошення|активні|очікуючі|неоплачені|неактивні|відхилені|створити оголошення|статистика|редагувати|видалити|зняти з публікації|просувати|в наявності|немає в наявності|під замовлення|новинка|хіт продажу|знижка)$/i;
-
-    function pushItem(rawTitle, rawSku = '') {
-      const title = String(rawTitle || '').replace(/\s+/g, ' ').trim();
-      const sku = String(rawSku || '').replace(/\s+/g, ' ').trim();
-      if (!title || title.length < 4 || title.length > 220) return;
-      if (ignoreRx.test(title) || /^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(title)) return;
-      const key = title.toLowerCase();
-      if (seenTitles.has(key)) return;
-      seenTitles.add(key);
-      items.push({ title, sku });
+    // On Zakupka, switch from "По папках" to "Всі товари" so products inside subfolders are also scanned!
+    const allItemsTab = queryAllDeep('a, button, [role="tab"]').find(
+      (el) => isVisible(el) && !isOutsideMainForm(el) && /^(всі\s*товари|все\s*товары)$/i.test((el.innerText || '').trim())
+    );
+    if (allItemsTab) {
+      try {
+        clickLikeHuman(allItemsTab);
+        await sleep(500);
+      } catch (_e) {}
     }
 
-    // 1. Table rows (Zakupka, Prom, OpenCart, Horoshop)
-    const rows = queryAllDeep('table tbody tr, [data-product-id], [data-item-id], [data-testid*="ad-card" i], .product-row, .b-product-list__item, .goods-item').filter(
-      (el) => isVisible(el) && !isOutsideMainForm(el)
-    );
-    for (const row of rows) {
-      if (row.closest && row.closest('aside, nav, header, footer')) continue;
-      const links = Array.from(row.querySelectorAll('a[href*="/edit/" i], a[href*="/product/" i], a[href*="/tovary" i], a[href*="/obyavlenie" i], a[href*="/ad/" i], h3, h4, .title, .name, [class*="title" i], [class*="name" i]')).filter(
-        (el) => isVisible(el)
-      );
-      let title = '';
-      for (const l of links) {
-        const t = (l.innerText || l.textContent || '').replace(/\s+/g, ' ').trim();
-        if (t.length >= 4 && t.length <= 200 && !ignoreRx.test(t) && !/^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(t)) {
-          if (t.length > title.length) title = t;
+    const ignoreRx =
+      /^(керування товарами|додати товар|додати папку|імпорт|експорт|фільтри|дії|зміна рубрик і атрибутів|всі товари|по папках|по рубриках|налаштування|оголошення|активні|очікуючі|неоплачені|неактивні|відхилені|створити оголошення|статистика|редагувати|видалити|зняти з публікації|просувати|в наявності|немає в наявності|під замовлення|новинка|хіт продажу|немає мітки|знижка|створити варіанти|фото|назва|дата редагування|керування|ціна|наявність)$/i;
+
+    function extractOnce() {
+      const items = [];
+      const seenTitles = new Set();
+
+      function pushItem(rawTitle, rawSku = '') {
+        const title = String(rawTitle || '').replace(/\s+/g, ' ').trim();
+        const sku = String(rawSku || '').replace(/\s+/g, ' ').trim();
+        if (!title || title.length < 4 || title.length > 220) return;
+        if (
+          ignoreRx.test(title) ||
+          /^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(title) ||
+          /^(відредагован|редактирован|дата\s*створен|мітка\s*:|показано\s*на\s*сторінц|всього\s*:|\d+$)/i.test(title)
+        ) {
+          return;
         }
+        const key = title.toLowerCase();
+        if (seenTitles.has(key)) return;
+        seenTitles.add(key);
+        items.push({ title, sku });
       }
-      if (!title) {
-        const cells = Array.from(row.querySelectorAll('td, a')).filter(isVisible);
-        for (const c of cells) {
-          const t = (c.innerText || '').split('\n')[0].replace(/\s+/g, ' ').trim();
-          if (t.length >= 6 && t.length <= 180 && !ignoreRx.test(t) && !/^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(t)) {
-            title = t;
-            break;
+
+      // 1. Table rows (Zakupka, Prom, OpenCart, Horoshop) + React card rows
+      const rows = queryAllDeep(
+        'table tbody tr, [data-product-id], [data-item-id], [data-testid*="ad-card" i], .product-row, .b-product-list__item, .goods-item'
+      ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
+
+      for (const row of rows) {
+        if (row.closest && row.closest('aside, nav, header, footer')) continue;
+        // Skip table header rows
+        if (row.tagName === 'TR' && row.querySelectorAll('th').length > 0 && row.querySelectorAll('td').length === 0) {
+          continue;
+        }
+        const links = Array.from(
+          row.querySelectorAll(
+            'a[href*="/edit/" i], a[href*="/product/" i], a[href*="/tovary" i], a[href*="/obyavlenie" i], a[href*="/ad/" i], h3, h4, .title, .name, [class*="title" i], [class*="name" i]'
+          )
+        ).filter((el) => isVisible(el));
+        let title = '';
+        for (const l of links) {
+          const t = (l.innerText || l.textContent || '').split('\n')[0].replace(/\s+/g, ' ').trim();
+          if (
+            t.length >= 4 &&
+            t.length <= 200 &&
+            !ignoreRx.test(t) &&
+            !/^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(t) &&
+            !/^(відредагован|мітка\s*:|створити\s*варіант)/i.test(t)
+          ) {
+            if (t.length > title.length) title = t;
           }
         }
+        if (!title) {
+          const cells = Array.from(row.querySelectorAll('td, a, span, div')).filter(
+            (c) => isVisible(c) && !c.querySelector('table, tr')
+          );
+          for (const c of cells) {
+            const firstLine = (c.innerText || '').split('\n')[0].replace(/\s+/g, ' ').trim();
+            if (
+              firstLine.length >= 6 &&
+              firstLine.length <= 180 &&
+              !ignoreRx.test(firstLine) &&
+              !/^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(firstLine) &&
+              !/^(відредагован|мітка\s*:|створити\s*варіант|\d+$)/i.test(firstLine)
+            ) {
+              title = firstLine;
+              break;
+            }
+          }
+        }
+        const skuEl = row.querySelector('[class*="sku" i], [class*="articul" i], [class*="code" i], [data-sku]');
+        const sku = skuEl ? (skuEl.getAttribute('data-sku') || skuEl.innerText || '').trim() : '';
+        if (title) pushItem(title, sku);
       }
-      const skuEl = row.querySelector('[class*="sku" i], [class*="articul" i], [class*="code" i], [data-sku]');
-      const sku = skuEl ? (skuEl.getAttribute('data-sku') || skuEl.innerText || '').trim() : '';
-      if (title) pushItem(title, sku);
+
+      // 2. Fallback: product edit/view links anywhere in main content (React card grids like Zakupka / OLX / Shafa)
+      const editLinks = queryAllDeep(
+        'a[href*="/tovary-foto/edit/" i], a[href*="/product/edit/" i], a[href*="/goods/edit/" i], a[href*="/d/uk/obyavlenie/" i], a[href*="/uk/p/" i], a[href*="/items/" i]'
+      ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
+      for (const a of editLinks) {
+        if (a.closest && a.closest('aside, nav, header, footer')) continue;
+        const t = (a.innerText || a.textContent || a.getAttribute('title') || '').split('\n')[0].replace(/\s+/g, ' ').trim();
+        if (t) pushItem(t);
+      }
+
+      return items;
     }
 
-    // 2. Fallback: product edit/view links anywhere in main content (React card grids like Zakupka / OLX / Shafa)
-    const editLinks = queryAllDeep(
-      'a[href*="/tovary-foto/edit/" i], a[href*="/product/edit/" i], a[href*="/goods/edit/" i], a[href*="/d/uk/obyavlenie/" i], a[href*="/uk/p/" i], a[href*="/items/" i]'
-    ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
-    for (const a of editLinks) {
-      if (a.closest && a.closest('aside, nav, header, footer')) continue;
-      const t = (a.innerText || a.textContent || a.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
-      if (t) pushItem(t);
+    // Poll up to 3500ms for React SPA product list rows to finish mounting!
+    let items = [];
+    const pollEnd = Date.now() + 3500;
+    while (Date.now() < pollEnd) {
+      items = extractOnce();
+      if (items.length > 0) break;
+      const bodyTxt = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+      if (/(показано\s*0\s*оголошен|всього\s*:\s*0|товарів\s*не\s*знайдено|нет\s*товаров|нічого\s*не\s*знайдено)/i.test(bodyTxt)) {
+        return { needs_login: false, items: [], confirmed_empty: true, scanned_url: window.location.href };
+      }
+      await sleep(300);
     }
 
-    return { needs_login: false, items, scanned_url: window.location.href };
+    return { needs_login: false, items, confirmed_empty: false, scanned_url: window.location.href };
   }
 
   window.__cartoAppRunAutofill = async function (payload) {
@@ -6500,7 +6556,7 @@
         return await inspectPage();
       }
       if (payload && payload.phase === 'scan_existing') {
-        return scanExistingCatalogItems();
+        return await scanExistingCatalogItems();
       }
       if (payload && payload.phase === 'skip_duplicate') {
         const title = String((payload.card && payload.card.title_uk) || 'Товар');
