@@ -5,7 +5,7 @@
  * strictly-isolated, self-auditing, self-learning product card autofill inside the user's Chrome.
  */
 
-const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.6 AI-Контролер (Ваш Chrome)';
+const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.7 AI-Контролер (Ваш Chrome)';
 
 const MARKETPLACE_DEFAULT_URLS = {
   zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
@@ -356,9 +356,10 @@ async function ensureSellerTab(targetUrl, options = {}) {
       return await waitForTabComplete(newTab.id, 25000, false);
     }
 
-    // Non-forced (used by launch_chrome button)
+    // Non-forced (used by launch_chrome & anti-duplicate list scan):
+    // Compare EXACT normalized URL (never .includes(), otherwise /cabinet/tovary-foto/new/ falsely matches /cabinet/tovary-foto/!)
     const updateOpts = { active: true };
-    if (targetUrl && (!tab.url || !currentBase.includes(targetBase))) {
+    if (targetUrl && (!tab.url || currentBase !== targetBase)) {
       updateOpts.url = targetUrl;
     }
     tab = await chrome.tabs.update(tab.id, updateOpts);

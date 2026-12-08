@@ -136,7 +136,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.6 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.7 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -3279,15 +3279,39 @@
     for (const h of headings) {
       let cur = h.parentElement;
       let bestCard = null;
-      for (let depth = 1; depth <= 4 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+      for (let depth = 1; depth <= 7 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
         if (/^(FORM|MAIN|BODY|HTML)$/.test(cur.tagName)) break;
         if (cur.querySelector('input[name="pp_uk"], input[name="price"]')) break;
+        const txtL = (cur.innerText || '').toLowerCase();
         const hasAnyControl = Boolean(
-          cur.querySelector(
-            'input:not([type="hidden"]), select, [role="combobox"], [aria-haspopup], svg'
-          )
+          cur.querySelector('input:not([type="hidden"]), select, [role="combobox"], [aria-haspopup], svg')
         );
-        if (hasAnyControl) {
+        if (
+          hasAnyControl &&
+          (/(виробник|країн|гарант|колір|стан|вид\b|власне\s*виробництв|додати\s*атрибут)/i.test(txtL) ||
+            cur.querySelectorAll('input:not([type="hidden"]), select, svg').length >= 2)
+        ) {
+          bestCard = cur;
+        }
+        cur = cur.parentElement;
+      }
+      if (bestCard && !sections.includes(bestCard)) {
+        sections.push(bestCard);
+      }
+    }
+
+    // Fallback: locate via `Виробник` autocomplete input ("Почніть вводити виробника і виберіть зі списку")
+    const brandHintInp = queryAllDeep('input[placeholder*="Почніть вводити виробника" i], input[placeholder*="Начните вводить производителя" i]').find(
+      (el) => isVisible(el) && !isOutsideMainForm(el)
+    );
+    if (brandHintInp) {
+      let cur = brandHintInp.parentElement;
+      let bestCard = null;
+      for (let depth = 1; depth <= 7 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+        if (/^(FORM|MAIN|BODY|HTML)$/.test(cur.tagName)) break;
+        if (cur.querySelector('input[name="pp_uk"], input[name="price"]')) break;
+        const txtL = (cur.innerText || '').toLowerCase();
+        if (/(характеристик|країн|гарант|колір|стан|власне\s*виробництв)/i.test(txtL)) {
           bestCard = cur;
         }
         cur = cur.parentElement;
@@ -3369,11 +3393,11 @@
           const isFloating = st.position === 'fixed' || st.position === 'absolute';
           if (!isFloating) return false;
           const r = n.getBoundingClientRect();
-          if (r.height < 28 || r.width < 80 || r.height > window.innerHeight * 0.85) return false;
+          if (r.height < 28 || r.width < 80 || r.height > window.innerHeight * 0.88) return false;
           if (ddRect) {
             const distY = Math.min(Math.abs(r.top - ddRect.bottom), Math.abs(ddRect.top - r.bottom), Math.abs(r.top - ddRect.top));
             const distX = Math.abs(r.left - ddRect.left);
-            return distY <= 220 && distX <= 260;
+            return distY <= 420 && distX <= 420;
           }
           return true;
         } catch (_e) {
@@ -6522,12 +6546,46 @@
 
       // 2. Fallback: product edit/view links anywhere in main content (React card grids like Zakupka / OLX / Shafa)
       const editLinks = queryAllDeep(
-        'a[href*="/tovary-foto/edit/" i], a[href*="/product/edit/" i], a[href*="/goods/edit/" i], a[href*="/d/uk/obyavlenie/" i], a[href*="/uk/p/" i], a[href*="/items/" i]'
+        'a[href*="/tovary-foto/edit/" i], a[href*="/product/edit/" i], a[href*="/goods/edit/" i], a[href*="/d/uk/obyavlenie/" i], a[href*="/uk/p/" i], a[href*="/p/" i], a[href*="/items/" i]'
       ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
       for (const a of editLinks) {
         if (a.closest && a.closest('aside, nav, header, footer')) continue;
         const t = (a.innerText || a.textContent || a.getAttribute('title') || '').split('\n')[0].replace(/\s+/g, ' ').trim();
         if (t) pushItem(t);
+      }
+
+      // 3. Fallback for CSS-grid / div-based product tables (no <table><tr>, no /edit/ link on title)
+      if (items.length === 0) {
+        const priceMarkers = queryAllDeep('div, span, td').filter((el) => {
+          if (!isVisible(el) || isOutsideMainForm(el)) return false;
+          if (el.children && el.children.length > 2) return false;
+          const t = (el.innerText || '').trim();
+          return /^\d+([.,]\d+)?\s*(грн|uah|₴)(\s*\/\s*шт\.?)?$/i.test(t);
+        });
+        for (const pm of priceMarkers) {
+          let row = pm.parentElement;
+          for (let d = 0; d < 5 && row && row !== document.body; d++) {
+            const r = row.getBoundingClientRect();
+            if (r.width >= 420 && r.height >= 40 && r.height <= 220) {
+              const titleCand = Array.from(row.querySelectorAll('a, span, div, h3, h4')).find((c) => {
+                if (!isVisible(c) || (c.children && c.children.length > 1)) return false;
+                const ct = (c.innerText || '').split('\n')[0].replace(/\s+/g, ' ').trim();
+                return (
+                  ct.length >= 6 &&
+                  ct.length <= 180 &&
+                  !ignoreRx.test(ct) &&
+                  !/^\d+([.,]\d+)?\s*(грн|uah|₴)/i.test(ct) &&
+                  !/^(відредагован|мітка\s*:|створити\s*варіант|аксесуари\s*для|товари\s*загального)/i.test(ct)
+                );
+              });
+              if (titleCand) {
+                pushItem((titleCand.innerText || '').split('\n')[0]);
+                break;
+              }
+            }
+            row = row.parentElement;
+          }
+        }
       }
 
       return items;
