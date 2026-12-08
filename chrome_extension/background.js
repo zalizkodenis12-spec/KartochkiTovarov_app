@@ -360,6 +360,19 @@ async function ensureSellerTab(targetUrl, options = {}) {
     // Compare EXACT normalized URL (never .includes(), otherwise /cabinet/tovary-foto/new/ falsely matches /cabinet/tovary-foto/!)
     const updateOpts = { active: true };
     if (targetUrl && (!tab.url || currentBase !== targetBase)) {
+      // Neutralize beforeunload on dirty forms (e.g. leaving /new/ to scan catalog list)
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id, allFrames: true },
+          world: 'MAIN',
+          func: () => {
+            try {
+              window.onbeforeunload = null;
+              window.addEventListener('beforeunload', (e) => e.stopImmediatePropagation(), true);
+            } catch (_e) {}
+          },
+        });
+      } catch (_e) {}
       updateOpts.url = targetUrl;
     }
     tab = await chrome.tabs.update(tab.id, updateOpts);
@@ -519,8 +532,10 @@ async function runEngineInTab(tabId, payload) {
 }
 
 function normalizeTitleForDup(str) {
+  const map = { а: 'a', с: 'c', е: 'e', і: 'i', о: 'o', р: 'p', х: 'x', к: 'k', м: 'm', т: 't', н: 'h', в: 'b', у: 'y' };
   return String(str || '')
     .toLowerCase()
+    .replace(/[асеіорхкмптнву]/g, (ch) => map[ch] || ch)
     .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -580,17 +595,32 @@ async function handleAutofillJob(job) {
     listUrl = configuredTarget;
   }
 
-  // Anti-Duplicate Check: scan seller's existing product list once every 4 minutes per (origin, marketplace)
+  // Anti-Duplicate Check: scan seller's existing product list once every 5 minutes per (origin, marketplace)
   if (listUrl && !isSandbox) {
-    const cached = existingCatalogCache.get(originKey);
-    const cacheFresh = cached && Date.now() - cached.ts < 4 * 60 * 1000;
+    let cached = existingCatalogCache.get(originKey);
+    if (!cached) {
+      try {
+        const stored = await chrome.storage.local.get(`catalog_cache_${originKey}`);
+        if (stored && stored[`catalog_cache_${originKey}`]) {
+          cached = stored[`catalog_cache_${originKey}`];
+          existingCatalogCache.set(originKey, cached);
+        }
+      } catch (_e) {}
+    }
+    const cacheFresh = cached && Date.now() - cached.ts < 5 * 60 * 1000;
     if (!cacheFresh) {
       try {
-        const listTab = await ensureSellerTab(listUrl, { forceFresh: false });
-        const scanRes = await runEngineInTab(listTab.id, { phase: 'scan_existing', marketplace });
+        let listTab = await ensureSellerTab(listUrl, { forceFresh: false });
+        let scanRes = await runEngineInTab(listTab.id, { phase: 'scan_existing', marketplace });
+        if (scanRes && scanRes.switch_url) {
+          listTab = await ensureSellerTab(scanRes.switch_url, { forceFresh: false });
+          scanRes = await runEngineInTab(listTab.id, { phase: 'scan_existing', marketplace });
+        }
         if (scanRes && !scanRes.needs_login && Array.isArray(scanRes.items)) {
           if (scanRes.items.length > 0 || scanRes.confirmed_empty === true) {
-            existingCatalogCache.set(originKey, { ts: Date.now(), items: scanRes.items });
+            const cacheEntry = { ts: Date.now(), items: scanRes.items };
+            existingCatalogCache.set(originKey, cacheEntry);
+            chrome.storage.local.set({ [`catalog_cache_${originKey}`]: cacheEntry }).catch(() => {});
           }
         }
       } catch (_e) {}

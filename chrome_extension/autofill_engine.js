@@ -545,6 +545,9 @@
     const clean = String(txt || '').replace(/\s+/g, ' ').trim();
     if (!clean) return true;
     if (/^[?*•·\-—]+$/.test(clean)) return true;
+    if (/^(оберіть|виберіть|выберите|не\s*обрано|не\s*выбрано|начните\s*вводить|почніть\s*вводити|введіть\s*значення)$/i.test(clean)) {
+      return true;
+    }
     if (
       /(як\s+правильно|как\s+правильно|детальніше|подробнее|докладніше|поле\s+обов['’]?язкове|обязательное\s+поле|значення\s+має\s+бути)/i.test(
         clean
@@ -600,6 +603,7 @@
         break;
       }
       if (countVisibleTextNumberInputs(cur) > 1) break;
+      if (cur.querySelectorAll('[role="combobox"], [aria-haspopup="listbox"], [aria-haspopup="true"]').length > 1) break;
 
       const found = [];
       const seen = new Set();
@@ -618,12 +622,12 @@
         }
       }
 
-      // 2. Visible heading/label descendants that do NOT contain `el` and are NOT helper links/buttons
+      // 2. Visible heading/label descendants that do NOT contain `el` and are NOT inside `el`
       const labelCandidates = Array.from(
         cur.querySelectorAll('label, .label, [class*="label"], [class*="title"], th, dt, span, p, div')
       );
       for (const node of labelCandidates) {
-        if (node === el || node.contains(el)) continue;
+        if (node === el || node.contains(el) || el.contains(node)) continue;
         if (!isVisible(node)) continue;
         if (node.closest && node.closest('a, button, [role="button"], [role="radiogroup"], .segmented-bar')) continue;
         if (node.querySelector && node.querySelector('input, select, textarea, [role="radiogroup"]')) continue;
@@ -679,6 +683,18 @@
     const prev = el.previousElementSibling;
     if (isSafeLabelSibling(prev)) {
       parts.push(prev.innerText || prev.textContent || '');
+    }
+    if (el.type === 'checkbox' || el.type === 'radio') {
+      const next = el.nextElementSibling;
+      if (isSafeLabelSibling(next)) {
+        parts.push(next.innerText || next.textContent || '');
+      }
+      if (el.parentElement && countFormControls(el.parentElement) <= 1 && el.parentElement.nextElementSibling) {
+        const pnext = el.parentElement.nextElementSibling;
+        if (isSafeLabelSibling(pnext)) {
+          parts.push(pnext.innerText || pnext.textContent || '');
+        }
+      }
     }
     if (el.parentElement && countFormControls(el.parentElement) <= 1 && el.parentElement.previousElementSibling) {
       const pprev = el.parentElement.previousElementSibling;
@@ -3371,11 +3387,21 @@
     ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
 
     // v3.3 + v3.8: Locate hashed-class React `Характеристики` / `Основные характеристики` / `Дополнительные характеристики` cards
+    const specHeadingRx = /^((основн[іы]е?|додатков[іы]?|дополнительн[ые]?)\s+)?характеристик[иа]?(\s+товар[уа]?)?$/i;
     const headings = queryAllDeep('h1, h2, h3, h4, h5, div, span, p, legend, header').filter((el) => {
       if (!isVisible(el) || isOutsideMainForm(el)) return false;
-      if (el.querySelector && el.querySelector('input, select, textarea, button')) return false;
+      if (el.querySelector && el.querySelector('input, select, textarea, button')) {
+        // Also allow flex header wrapping `Характеристики` + `+ Згенерувати` if direct text node matches
+        const directTxt = Array.from(el.childNodes || [])
+          .filter((n) => n.nodeType === 3)
+          .map((n) => n.nodeValue || '')
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return specHeadingRx.test(directTxt);
+      }
       const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return /^((основн[іы]е?|додатков[іы]?|дополнительн[ые]?)\s+)?характеристик[иа]?(\s+товар[уа]?)?$/i.test(txt);
+      return specHeadingRx.test(txt);
     });
 
     for (const h of headings) {
@@ -3955,8 +3981,13 @@
           probedCustomCount++;
           const beforePopups = snapshotVisibleOverlayPopups();
           clickLikeHuman(el);
-          await sleep(250);
-          const liveOpts = collectVisibleDropdownOptions(el, beforePopups);
+          const probeEnd = Date.now() + 550;
+          let liveOpts = [];
+          while (Date.now() < probeEnd) {
+            await sleep(120);
+            liveOpts = collectVisibleDropdownOptions(el, beforePopups);
+            if (liveOpts.length > 0) break;
+          }
           options = liveOpts
             .map((o) => (o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim())
             .filter(Boolean)
@@ -6393,11 +6424,20 @@
         warnings.push(`Рубрика не обрана [${window.__cartoAppLastRubricResult.diag}]`);
       }
       if (rubricOk && settings.fill_specs !== false) {
-        // Wait up to 2400ms for SPA (Zakupka /new/, Shafa) to mount dynamic characteristics after rubric selection
-        const specMountEnd = Date.now() + 2400;
+        // Wait up to 2800ms for SPA (Zakupka /new/, Shafa) to finish mounting ALL dynamic characteristics
+        const specMountEnd = Date.now() + 2800;
+        let prevSpecCount = 0;
+        let stableHits = 0;
         while (Date.now() < specMountEnd) {
-          if (findCharacteristicControls(coreElements, preRubricControls).length > 0) break;
-          await sleep(250);
+          const curCount = findCharacteristicControls(coreElements, preRubricControls).length;
+          if (curCount > 0 && curCount === prevSpecCount) {
+            stableHits++;
+            if (curCount >= 2 || stableHits >= 2) break;
+          } else {
+            stableHits = 0;
+          }
+          prevSpecCount = curCount;
+          await sleep(300);
         }
       }
     }
@@ -6757,15 +6797,32 @@
     }
 
     // On Zakupka, switch from "По папках" to "Всі товари" so products inside subfolders are also scanned!
-    const allItemsTab = queryAllDeep('a, button, [role="tab"]').find(
-      (el) => isVisible(el) && !isOutsideMainForm(el) && /^(всі\s*товари|все\s*товары)$/i.test((el.innerText || '').trim())
-    );
+    const allItemsTab = queryAllDeep('a, button, [role="tab"]').find((el) => {
+      if (!isVisible(el) || (el.closest && el.closest('#__cartoapp_live_hud'))) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return /^(всі\s*товари|все\s*товары)(\s*\(?\d+\)?)?$/i.test(t);
+    });
     if (allItemsTab) {
-      try {
-        showHud('Анти-дубль', '🔍 Перевіряю всі наявні товари в кабінеті...', 'info');
-        clickLikeHuman(allItemsTab);
-        await sleep(1100);
-      } catch (_e) {}
+      const isAlreadyActive =
+        allItemsTab.getAttribute('aria-selected') === 'true' ||
+        /\b(active|selected|current)\b/i.test(allItemsTab.className || '');
+      const href = allItemsTab.tagName === 'A' ? String(allItemsTab.getAttribute('href') || '').trim() : '';
+      if (!isAlreadyActive && href && !href.startsWith('#') && !/^javascript:/i.test(href)) {
+        try {
+          const targetHref = new URL(href, window.location.href).href;
+          if (targetHref !== window.location.href) {
+            showHud('Анти-дубль', '🔍 Переходжу на «Всі товари» для повної перевірки...', 'info');
+            return { needs_login: false, switch_url: targetHref, items: [] };
+          }
+        } catch (_e) {}
+      }
+      if (!isAlreadyActive) {
+        try {
+          showHud('Анти-дубль', '🔍 Перевіряю всі наявні товари в кабінеті...', 'info');
+          clickLikeHuman(allItemsTab);
+          await sleep(1100);
+        } catch (_e) {}
+      }
     }
 
     const ignoreRx =
