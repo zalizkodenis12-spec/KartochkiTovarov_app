@@ -136,7 +136,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.0 AI · Автономний Агент</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.1 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -344,35 +344,28 @@
     if (!el || el.nodeType !== 1) return false;
     if (el.closest && el.closest('#__cartoapp_live_hud')) return true;
 
-    const chromeAncestor =
-      el.closest &&
-      el.closest(
-        'aside, nav, header, footer, [class*="sidebar"], [class*="left-menu"], [class*="side-menu"], [class*="nav-menu"]'
-      );
-    if (chromeAncestor) {
-      // CRITICAL: Many sites (like Zakupka.com) put `sidebar` on the OUTER page layout wrapper
-      // (e.g. `cabinet-with-sidebar`) that wraps the ENTIRE main product form!
-      // A real sidebar/nav is narrow (<= 440px) OR contains < 3 form inputs; never block a main form wrapper!
-      const rect = chromeAncestor.getBoundingClientRect ? chromeAncestor.getBoundingClientRect() : { width: 0 };
-      const formInputsInside = chromeAncestor.querySelectorAll
-        ? chromeAncestor.querySelectorAll('input:not([type="hidden"]), textarea').length
-        : 0;
-      const wrapsMainForm =
-        chromeAncestor.tagName === 'DIV' && (rect.width > 440 || formInputsInside >= 3);
-      if (!wrapsMainForm) {
-        const inModal =
-          el.closest && el.closest('[role="dialog"], .modal, [data-rubric-modal], [data-folder-modal]');
-        if (!inModal || chromeAncestor.contains(inModal) === false) {
-          return true;
-        }
-      }
-    }
-
+    // NEVER match generic `[class*="sidebar"]` or `[class*="menu"]` because sites like Zakupka.com
+    // put `sidebar` classes on `<body>`, `<main>`, or `<section>` wrapping the ENTIRE product form!
     const ph = String((el.getAttribute && el.getAttribute('placeholder')) || '');
     const aria = String((el.getAttribute && el.getAttribute('aria-label')) || '');
     if (/пошук\s*по\s*розділ|поиск\s*по\s*раздел|search\s*sections/i.test(`${ph} ${aria}`)) {
       return true;
     }
+
+    const semanticChrome = el.closest && el.closest('aside, nav, header, footer');
+    if (semanticChrome) {
+      const inputsInside = semanticChrome.querySelectorAll
+        ? semanticChrome.querySelectorAll('input:not([type="hidden"]), textarea').length
+        : 0;
+      if (inputsInside < 3) {
+        const inModal =
+          el.closest && el.closest('[role="dialog"], .modal, [data-rubric-modal], [data-folder-modal]');
+        if (!inModal || semanticChrome.contains(inModal) === false) {
+          return true;
+        }
+      }
+    }
+
     return false;
   }
 
@@ -3747,10 +3740,11 @@
         continue;
       }
 
-      // Apply selector_map lessons FIRST (before standard heuristics!)
+      // Apply selector_map lessons ONLY as fallback for fields NOT already filled by the deterministic script!
       if (ruleType === 'selector_map' && selectorHint && fieldRole) {
+        if (filled.includes(fieldRole)) continue;
         const el = safeQuerySelectorDeep(selectorHint);
-        const usable = el && isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el);
+        const usable = el && !coreElements.has(el) && isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el);
         if (!usable) {
           if (lesson.id !== undefined && lesson.id !== null) {
             failedLessonOutcomes.push({ lesson_id: lesson.id, succeeded: false });
@@ -4332,6 +4326,15 @@
     // Poll up to 8 seconds for SPA / iframe form fields to finish mounting
     for (let i = 0; i < 20; i++) {
       if (hasProductFormOpen()) break;
+      if (i === 1) {
+        // Scroll past top onboarding banners (e.g. Zakupka's "5 перших кроків") so lazy-mounted form tabs enter viewport
+        try {
+          window.scrollTo({ top: 480, behavior: 'instant' });
+        } catch (_e) {
+          window.scrollTo(0, 480);
+        }
+        await openTabIfAvailable([/^основн/i, /^main$/i], 'paid', false);
+      }
       await sleep(400);
     }
 
@@ -4365,13 +4368,15 @@
 
     // Ensure we start on «Основне» tab
     await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
+    const domain = String(window.location.hostname || '').toLowerCase().replace(/^www\./, '') || marketplace || 'unknown';
+    let lessonsApplied = [];
+    let usedLessonIds = [];
+    let failedLessonOutcomes = [];
 
-    // Layer A: Load & Apply Persistent Self-Learning Memory FIRST (before standard heuristics!)
-    const memoryState = await loadAndApplyLearnedMemory(card, marketplace, coreElements, filled);
-    const domain = memoryState.domain;
-    const lessonsApplied = memoryState.lessonsApplied;
-    const usedLessonIds = memoryState.usedLessonIds;
-    const failedLessonOutcomes = memoryState.failedLessonOutcomes;
+    // =========================================================================
+    // DETERMINISTIC SCRIPT RUNS FIRST (fast, direct, predictable clicks & inputs)
+    // AI Supervisor / Learned Memory runs AFTER to monitor, audit & fill any missed unknown fields!
+    // =========================================================================
 
     // 1. Тип (Товар / Послуга)
     if (!filled.includes('product_type') && fillProductType(card, coreElements)) {
@@ -4507,7 +4512,17 @@
     // 14. Paid-Plan Tabs («Мета-теги», «Інструкції», «Супутні товари»)
     await fillPaidTabs(card, accountPlan, coreElements, filled, warnings);
 
-    // Layer D (Part 1): Pre-Save Self-Audit BEFORE clicking Save!
+    // Return to «Основне» tab so AI Supervisor / Memory can inspect main fields cleanly
+    await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
+    await sleep(250);
+
+    // AI Supervisor Part 0: Apply learned memory ONLY for fields the deterministic script didn't find
+    const memoryState = await loadAndApplyLearnedMemory(card, marketplace, coreElements, filled);
+    lessonsApplied = memoryState.lessonsApplied;
+    usedLessonIds = memoryState.usedLessonIds;
+    failedLessonOutcomes = memoryState.failedLessonOutcomes;
+
+    // AI Supervisor Part 1: Pre-Save Monitoring & Quality Audit BEFORE clicking Save!
     await runPreSaveAudit(
       domain,
       card,
