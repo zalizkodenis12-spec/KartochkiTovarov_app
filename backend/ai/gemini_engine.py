@@ -3277,6 +3277,25 @@ class GeminiCardEngine:
             if val and cfo.field_id:
                 result[cfo.field_id] = val
 
+        # Multi-color enhancement: when card has 2+ colors (e.g. Синій + Білий), return ALL matching options
+        if extracted_colors:
+            for cfo in page_fields:
+                if resolve_synonym_group(cfo.label) == "color" and cfo.allowed_options:
+                    matched_colors: list[str] = []
+                    if len(extracted_colors) >= 2:
+                        combo = f"{extracted_colors[0]}-{extracted_colors[1].lower()}"
+                        mc_combo = match_value_to_allowed_options(combo, cfo.allowed_options)
+                        if mc_combo:
+                            matched_colors.append(mc_combo)
+                    for col in extracted_colors:
+                        mc = match_value_to_allowed_options(col, cfo.allowed_options)
+                        if mc and mc not in matched_colors:
+                            matched_colors.append(mc)
+                    if len(matched_colors) >= 2:
+                        result[cfo.field_id] = ", ".join(matched_colors)
+                    elif len(matched_colors) == 1:
+                        result[cfo.field_id] = matched_colors[0]
+
         # Pass 1b: Direct option substring check + smart Zakupka/marketplace defaults for still-unfilled fields
         has_brand = bool(
             brand

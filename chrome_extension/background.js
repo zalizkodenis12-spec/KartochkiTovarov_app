@@ -5,7 +5,7 @@
  * strictly-isolated, self-auditing, self-learning product card autofill inside the user's Chrome.
  */
 
-const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.4 AI-Контролер (Ваш Chrome)';
+const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.5 AI-Контролер (Ваш Chrome)';
 
 const MARKETPLACE_DEFAULT_URLS = {
   zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',

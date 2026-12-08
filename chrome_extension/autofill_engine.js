@@ -136,7 +136,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.4 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.5 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -2460,7 +2460,7 @@
     const actionBtnRx =
       /^(закрити|скасувати|відміна|отмена|закрыть|назад|вибрати|обрати|застосувати|зберегти|готово|підтвердити|выбрать|применить|сохранить|запропонувати.*|предложить.*|ok|ок|✕|×)$/i;
     const headingIgnoreRx =
-      /^(вибір\s*рубрики|выбор\s*рубрики|вибір\s*категорії|выбор\s*категории|оберіть\s*рубрику|оберіть\s*категорію|пошук|поиск|нічого не знайдено|не знайдено|ничего не найдено|рівень\s*\d+|завантаження\.{0,3}|loading\.{0,3})$/i;
+      /^(вибір\s*рубрики|выбор\s*рубрики|вибір\s*категорії|выбор\s*категории|оберіть\s*рубрику|оберіть\s*категорію|пошук|поиск|нічого не знайдено|не знайдено|ничего не найдено|рівень\s*\d+|завантаження(\s*даних)?\.{0,3}|loading(\s*data)?\.{0,3})$/i;
 
     // 1. Prefer the deepest / rightmost visible column if multi-column or stepped levels exist (OLX / Prom / Rozetka)
     const levelContainers = Array.from(
@@ -3484,14 +3484,23 @@
     const seenRadioGroups = new Set();
 
     function collectFromRoot(root, strictSpecMarker) {
-      // 1. Standard inputs & selects (including checkboxes inside visible <label> and readonly inputs inside custom dropdowns)
+      // 1. Standard inputs & selects (including custom-styled checkboxes with visible label/parent & chevron dropdown inner inputs)
       const controls = queryAllDeep(
         'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]), select',
         root
       ).filter((el) => {
         if (el.disabled || isOutsideMainForm(el)) return false;
         if (el.type === 'checkbox') {
-          return isVisible(el) || Boolean(el.closest && el.closest('label') && isVisible(el.closest('label')));
+          if (isVisible(el)) return true;
+          const lbl = el.closest && el.closest('label');
+          if (lbl && isVisible(lbl)) return true;
+          if (el.id) {
+            try {
+              const extLbl = (el.ownerDocument || document).querySelector(`label[for="${CSS.escape(el.id)}"]`);
+              if (extLbl && isVisible(extLbl)) return true;
+            } catch (_e) {}
+          }
+          return Boolean(el.parentElement && isVisible(el.parentElement));
         }
         return isVisible(el);
       });
@@ -3509,13 +3518,38 @@
 
         if (excludeCtxRx.test(ctx)) continue;
 
-        // v3.3: Readonly input inside Characteristics -> treat as custom React dropdown trigger!
-        if (el.tagName === 'INPUT' && el.readOnly) {
-          if (!strictSpecMarker) {
-            seen.add(el);
-            found.push({ kind: 'custom-dropdown', el });
+        // v3.5: If an <input> inside Характеристики (not Виробник / Країна) sits inside a box with a right-side `v` chevron,
+        // treat that box/input as a `custom-dropdown` (handles React-Select / AntD / Zakupka searchable selects)!
+        const ph = String(el.getAttribute('placeholder') || '');
+        const isBrandOrCountry =
+          /(почніть\s*вводити|начните\s*вводить|виберіть\s*зі\s*списку|выберите\s*из\s*списка)/i.test(ph) ||
+          /(виробник|производ|brand|manufacturer|країн|стран|country)/i.test(ctx);
+
+        if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio' && !isBrandOrCountry) {
+          let chevronBox = null;
+          let p = el.parentElement;
+          for (let d = 0; d < 3 && p && p !== root; d++) {
+            if (hasRightSideChevron(p) && p.getBoundingClientRect().height <= 68) {
+              chevronBox = p;
+              break;
+            }
+            p = p.parentElement;
           }
-          continue;
+          if (chevronBox && !seen.has(chevronBox)) {
+            seen.add(el);
+            seen.add(chevronBox);
+            if (!strictSpecMarker) {
+              found.push({ kind: 'custom-dropdown', el: chevronBox });
+            }
+            continue;
+          }
+          if (el.readOnly) {
+            if (!strictSpecMarker) {
+              seen.add(el);
+              found.push({ kind: 'custom-dropdown', el });
+            }
+            continue;
+          }
         }
 
         if (strictSpecMarker) {
@@ -3528,7 +3562,6 @@
         }
 
         // v3.3: `Виробник` autocomplete input ("Почніть вводити виробника і виберіть зі списку")
-        const ph = String(el.getAttribute('placeholder') || '');
         if (
           el.tagName === 'INPUT' &&
           el.type !== 'checkbox' &&
@@ -3571,11 +3604,11 @@
           found.push({ kind: 'custom-dropdown', el: dd });
         }
 
-        // Hashed-class React dropdown boxes (clickable div/button with right-side `v` chevron SVG)
+        // Hashed-class React dropdown boxes (clickable div/button with right-side `v` chevron SVG, allowing <= 1 inner input)
         const chevronCandidates = Array.from(root.querySelectorAll('div, button')).filter((el) => {
           if (!isVisible(el) || isOutsideMainForm(el) || seen.has(el) || coreElements.has(el)) return false;
           if (el.querySelector && el.querySelector('select, textarea, input[type="checkbox"], input[type="radio"]')) return false;
-          if (countVisibleTextNumberInputs(el) > 0) return false;
+          if (countVisibleTextNumberInputs(el) > 1) return false;
           if (Array.from(seen).some((s) => el.contains(s) || s.contains(el))) return false;
           if (!hasRightSideChevron(el)) return false;
           const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -3659,9 +3692,21 @@
     for (const entry of entries) {
       if (entry.kind === 'own-production-checkbox') {
         const hasBrand = Boolean(String(card.brand || '').trim());
-        setCheckboxState(entry.el, !hasBrand);
+        const targetChecked = !hasBrand;
+        if (entry.el.checked !== targetChecked) {
+          if (isVisible(entry.el)) {
+            setCheckboxState(entry.el, targetChecked);
+          } else {
+            const lbl =
+              (entry.el.closest && entry.el.closest('label')) ||
+              (entry.el.id && (entry.el.ownerDocument || document).querySelector(`label[for="${CSS.escape(entry.el.id)}"]`)) ||
+              entry.el.parentElement;
+            if (lbl) clickLikeHuman(lbl);
+            if (entry.el.checked !== targetChecked) setCheckboxState(entry.el, targetChecked);
+          }
+        }
         coreElements.add(entry.el);
-        if (!hasBrand) {
+        if (targetChecked) {
           filledCount++;
           if (!filled.includes('spec:own_production')) filled.push('spec:own_production');
         }
@@ -3818,27 +3863,44 @@
         const beforePopups = snapshotVisibleOverlayPopups();
         clickLikeHuman(el);
         await sleep(260);
-        const optEls = collectVisibleDropdownOptions(el, beforePopups);
-        let bestOpt = null;
-        let bestScore = 0;
-        for (const o of optEls) {
-          const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), String(val));
-          if (s > bestScore) {
-            bestScore = s;
-            bestOpt = o;
+        const valParts = String(val)
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        let pickedAny = false;
+        const clickedOpts = new Set();
+
+        for (let pIdx = 0; pIdx < Math.max(1, valParts.length); pIdx++) {
+          const targetPart = valParts[pIdx] || String(val);
+          const optEls = collectVisibleDropdownOptions(el, beforePopups);
+          if (optEls.length === 0) break;
+          let bestOpt = null;
+          let bestScore = 0;
+          for (const o of optEls) {
+            if (clickedOpts.has(o)) continue;
+            const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), targetPart);
+            if (s > bestScore) {
+              bestScore = s;
+              bestOpt = o;
+            }
+          }
+          if (bestOpt && bestScore >= 18) {
+            clickLikeHuman(bestOpt);
+            clickedOpts.add(bestOpt);
+            pickedAny = true;
+            await sleep(180);
+            // If dropdown closed itself (single-select), stop; if it stayed open (multi-select like Колір), continue!
+            if (collectVisibleDropdownOptions(el, beforePopups).length === 0) {
+              break;
+            }
           }
         }
-        if (bestOpt && bestScore >= 18) {
-          clickLikeHuman(bestOpt);
+        if (pickedAny) {
           filledCount++;
           const tag = `spec:${desc.label}`;
           if (!filled.includes(tag)) filled.push(tag);
-          await sleep(160);
-          // If multi-select popover (e.g. Колір) stayed open after selection, close it cleanly!
-          await closeReactDropdownCleanly(el, beforePopups);
-        } else {
-          await closeReactDropdownCleanly(el, beforePopups);
         }
+        await closeReactDropdownCleanly(el, beforePopups);
       } else if (el.tagName === 'SELECT') {
         let ok = selectBestOption(el, String(val), 15);
         if (!ok && desc.required && onlyEmpty && desc.options.length > 0) {
@@ -6192,14 +6254,40 @@
         );
         suppressBeforeUnload();
         clickLikeHuman(submitBtn);
-        await sleep(450);
-        await autoConfirmSaveModal();
-        await sleep(1750);
 
-        const currentErrors = collectValidationErrors();
-        const isSaved = checkSaveSuccess(initialUrl);
+        // Poll up to 3800ms for EITHER an in-page Save confirmation modal OR redirect/success banner
+        let isSaved = false;
+        let currentErrors = [];
+        const saveWaitEnd = Date.now() + 3800;
+        while (Date.now() < saveWaitEnd) {
+          await sleep(320);
+          const confirmedModal = await autoConfirmSaveModal();
+          if (confirmedModal) {
+            await sleep(700);
+          }
+          currentErrors = collectValidationErrors();
+          isSaved = checkSaveSuccess(initialUrl);
+          if (isSaved && currentErrors.length === 0) {
+            break;
+          }
+          // If Save errors clearly appeared and no modal is open, no need to keep waiting
+          if (currentErrors.length > 0 && Date.now() > saveWaitEnd - 2200) {
+            break;
+          }
+        }
 
         if (isSaved && currentErrors.length === 0) {
+          // If saved by redirecting from /new/ to /edit/12345/, also try clicking "Зберегти та закрити" once if still visible so item exits cleanly to list
+          if (/\/edit\/\d+/i.test(window.location.href || '') && /\/(new|create|add)/i.test(initialUrl)) {
+            const closeBtn = findSubmitButton('publish');
+            if (closeBtn && /закрити|закрыть|вийти|выйти/i.test((closeBtn.innerText || closeBtn.value || '').trim())) {
+              suppressBeforeUnload();
+              clickLikeHuman(closeBtn);
+              await sleep(600);
+              await autoConfirmSaveModal();
+              await sleep(400);
+            }
+          }
           saveConfirmed = true;
           break;
         }
