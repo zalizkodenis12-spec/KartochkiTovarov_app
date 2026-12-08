@@ -72,14 +72,96 @@ _COLOR_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:біл[а-яіїєґ]*|бел[а-яіїєґ]*|white)\b", re.I), "Білий"),
     (re.compile(r"\b(?:син[а-яіїєґ]*|блакитн[а-яіїєґ]*|голуб[а-яіїєґ]*|blue|navy)\b", re.I), "Синій"),
     (re.compile(r"\b(?:сір[а-яіїєґ]*|сер[а-яіїєґ]*|графіт[а-яіїєґ]*|gray|grey|space\s*gray)\b", re.I), "Сірий"),
-    (re.compile(r"\b(?:червон[а-яіїєґ]*|красн[а-яіїєґ]*|red)\b", re.I), "Червоний"),
-    (re.compile(r"\b(?:зелен[а-яіїєґ]*|хакі|оливков[а-яіїєґ]*|green|olive)\b", re.I), "Зелений"),
+    (re.compile(r"\b(?:червон[а-яіїєґ]*|красн[а-яіїєґ]*|бордов[а-яіїєґ]*|red|crimson)\b", re.I), "Червоний"),
+    (re.compile(r"\b(?:зелен[а-яіїєґ]*|хакі|оливков[а-яіїєґ]*|смарагдов[а-яіїєґ]*|green|olive)\b", re.I), "Зелений"),
     (re.compile(r"\b(?:рожев[а-яіїєґ]*|розов[а-яіїєґ]*|пудров[а-яіїєґ]*|pink|rose)\b", re.I), "Рожевий"),
-    (re.compile(r"\b(?:бежев[а-яіїєґ]*|кремов[а-яіїєґ]*|beige)\b", re.I), "Бежевий"),
-    (re.compile(r"\b(?:фіолетов[а-яіїєґ]*|бузков[а-яіїєґ]*|purple|violet)\b", re.I), "Фіолетовий"),
+    (re.compile(r"\b(?:бежев[а-яіїєґ]*|кремов[а-яіїєґ]*|beige|cream)\b", re.I), "Бежевий"),
+    (re.compile(r"\b(?:фіолетов[а-яіїєґ]*|бузков[а-яіїєґ]*|лавандов[а-яіїєґ]*|purple|violet)\b", re.I), "Фіолетовий"),
     (re.compile(r"\b(?:срібляст[а-яіїєґ]*|срібн[а-яіїєґ]*|серебр[а-яіїєґ]*|silver)\b", re.I), "Сріблястий"),
-    (re.compile(r"\b(?:золот[а-яіїєґ]*|жовт[а-яіїєґ]*|gold|yellow)\b", re.I), "Золотий"),
+    (re.compile(r"\b(?:золот[а-яіїєґ]*|gold)\b", re.I), "Золотий"),
+    (re.compile(r"\b(?:жовт[а-яіїєґ]*|желт[а-яіїєґ]*|yellow)\b", re.I), "Жовтий"),
+    (re.compile(r"\b(?:помаранчев[а-яіїєґ]*|оранжев[а-яіїєґ]*|orange)\b", re.I), "Помаранчевий"),
+    (re.compile(r"\b(?:коричнев[а-яіїєґ]*|шоколадн[а-яіїєґ]*|brown)\b", re.I), "Коричневий"),
+    (re.compile(r"\b(?:прозор[а-яіїєґ]*|прозрачн[а-яіїєґ]*|transparent|clear)\b", re.I), "Прозорий"),
 )
+
+# First-class marketplace SEO & formatting profiles
+_MARKETPLACE_PROFILES: dict[str, dict[str, Any]] = {
+    "zakupka": {
+        "display_name": "Zakupka.com",
+        "keywords_min": 8,
+        "keywords_max": 12,
+        "bilingual_keywords": False,
+        "supports_html": True,
+        "prompt_hint": "Формат Zakupka.com: чистий HTML-опис, точні характеристики, двомовні поля UK+RU.",
+    },
+    "prom": {
+        "display_name": "Prom.ua",
+        "keywords_min": 8,
+        "keywords_max": 15,
+        "bilingual_keywords": False,
+        "supports_html": True,
+        "prompt_hint": "Формат Prom.ua: структурований SEO-опис, ключові слова українською та російською.",
+    },
+    "bigl": {
+        "display_name": "Bigl.ua",
+        "keywords_min": 8,
+        "keywords_max": 15,
+        "bilingual_keywords": False,
+        "supports_html": True,
+        "prompt_hint": "Формат Bigl.ua (сумісний з Prom.ua): структурований SEO-опис і характеристики.",
+    },
+    "rozetka": {
+        "display_name": "Rozetka",
+        "keywords_min": 8,
+        "keywords_max": 12,
+        "bilingual_keywords": False,
+        "supports_html": True,
+        "prompt_hint": "Формат Rozetka: сувора модерація без спаму, точні технічні характеристики.",
+    },
+    "olx": {
+        "display_name": "OLX.ua",
+        "keywords_min": 20,
+        "keywords_max": 30,
+        "bilingual_keywords": True,
+        "supports_html": False,
+        "prompt_hint": "Формат OLX.ua: чистий текст без HTML-тегів, жива мова, 20-30 пошукових ключів UK+RU.",
+    },
+    "shafa": {
+        "display_name": "Shafa.ua",
+        "keywords_min": 20,
+        "keywords_max": 30,
+        "bilingual_keywords": True,
+        "supports_html": False,
+        "prompt_hint": (
+            "Формат Shafa.ua: чистий текст без HTML, акцент на стан/бренд/колір/розмір, "
+            "20-30 багатих пошукових тегів (UK + RU) у keywords_uk для максимального охоплення в пошуку Shafa."
+        ),
+    },
+    "horoshop": {
+        "display_name": "Хорошоп",
+        "keywords_min": 8,
+        "keywords_max": 15,
+        "bilingual_keywords": False,
+        "supports_html": True,
+        "prompt_hint": "Формат Хорошоп CMS: чистий SEO-опис і мета-теги.",
+    },
+}
+
+
+def _extract_all_colors(text: str) -> list[str]:
+    """Extracts all real canonical Ukrainian color names mentioned in text, ordered by first appearance."""
+    if not text:
+        return []
+    found: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for pat, canonical_color in _COLOR_PATTERNS:
+        m = pat.search(text)
+        if m and canonical_color not in seen:
+            seen.add(canonical_color)
+            found.append((m.start(), canonical_color))
+    found.sort(key=lambda x: x[0])
+    return [c for _, c in found]
 
 # Deterministic UK -> RU phrase & word dictionary for reliable bilingual generation even offline
 _UK_TO_RU_PHRASES: tuple[tuple[str, str], ...] = (
@@ -735,6 +817,215 @@ def _build_meta_fields(
     all_kw = clean_keywords([*keywords_uk[:7], *keywords_ru[:5], title_uk, title_ru, brand], settings)
     meta_keywords = ", ".join(all_kw[:12])
     return meta_title, meta_description, meta_keywords
+
+
+def _generate_rich_seo_keywords(
+    title_uk: str,
+    title_ru: str,
+    brand: str,
+    color: str,
+    category_hint: str,
+    specs: dict[str, str],
+    raw_description: str,
+    marketplace: str,
+    settings: FieldFillSettings,
+    existing_keywords: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """
+    Generates rich, clean, deduplicated SEO keywords.
+    For `shafa` and `olx` (when fill_keywords=True), produces 22-28 high-converting
+    bilingual (UK + RU) search tags for ANY product category with zero spam words.
+    """
+    mp = (marketplace or "universal").strip().lower()
+    profile = _MARKETPLACE_PROFILES.get(mp, {})
+    rich_mode = bool(profile.get("bilingual_keywords"))
+    target_min = int(profile.get("keywords_min", 8))
+    target_max = int(profile.get("keywords_max", 15))
+
+    base_uk = (title_uk or "").strip()
+    base_ru = (title_ru or "").strip() or _translate_uk_to_ru(base_uk)
+    cat_leaf = (category_hint or "").split(">")[-1].split("/")[-1].strip()
+    blob = f"{base_uk} {base_ru} {cat_leaf} {raw_description or ''}".lower()
+
+    stop_words = {
+        "для", "під", "под", "від", "от", "на", "до", "із", "из", "та", "або", "или",
+        "без", "про", "при", "над", "товар", "товари", "новий", "нова", "нове", "нові",
+        "новый", "новая", "новое", "новые", "купити", "купить", "ціна", "цена", "інше",
+    }
+    uk_words = [
+        w.lower()
+        for w in re.findall(r"[A-Za-zА-Яа-яІіЇїЄєҐґ0-9-]{3,}", base_uk)
+        if w.lower() not in stop_words
+    ]
+    ru_words = [
+        w.lower()
+        for w in re.findall(r"[A-Za-zА-Яа-яІіЇїЄєҐґ0-9-]{3,}", base_ru)
+        if w.lower() not in stop_words
+    ]
+
+    candidates_uk: list[str] = list(existing_keywords or [])
+    if base_uk:
+        candidates_uk.append(base_uk.lower())
+    if cat_leaf and cat_leaf.lower() not in {"товари загального призначення", "інше", "інші товари"}:
+        candidates_uk.append(cat_leaf.lower())
+
+    # Domain-specific rich SEO keyword banks (UK + RU for Shafa/OLX)
+    if any(k in blob for k in ("nfc", "rfid", "відгук", "отзыв", "qr-код", "qr код")):
+        nfc_bank = [
+            "nfc картка", "nfc карточка", "nfc табличка", "картка для відгуків",
+            "google відгуки", "qr картка", "nfc візитка", "безконтактна картка",
+            "табличка для бізнесу", "акрилова табличка", "картка для кафе",
+            "картка для салону", "картка для ресторану", "відгуки google",
+            "nfc мітка", "смарт картка", "табличка з qr кодом",
+            "пластикова картка nfc", "nfc для інстаграм", "nfc стенд",
+            "маркетинг для бізнесу", "подарунок для бізнесу", "карточка для отзывов",
+            "nfc визитка", "табличка для отзывов", "qr табличка",
+            "смарт карточка", "отзывы google",
+        ]
+        candidates_uk.extend(nfc_bank if rich_mode else nfc_bank[:6])
+    elif any(k in blob for k in ("футболк", "сукн", "платт", "куртк", "худі", "світшот", "джинс", "штан", "костюм", "пальто", "сорочк", "светр", "одяг", "одежд")):
+        fashion_bank = [
+            "стильний одяг", "модний одяг", "базовий гардероб", "повсякденний одяг",
+            "одяг україна", "якісний одяг", "тренд сезону", "сучасний стиль",
+            "комфортний одяг", "одяг на кожен день", "стильный образ",
+            "модная одежда", "базовая одежда", "повседневная одежда", "одежда украина",
+            "качественная одежда", "женская одежда", "чоловічий одяг",
+        ]
+        candidates_uk.extend(fashion_bank if rich_mode else fashion_bank[:4])
+    elif any(k in blob for k in ("кросівк", "кроссовк", "черевик", "ботинк", "кеди", "кеды", "туфл", "босоніжк", "чобот", "взутт", "обув")):
+        shoes_bank = [
+            "зручне взуття", "модне взуття", "повсякденне взуття", "спортивне взуття",
+            "взуття україна", "якісне взуття", "легке взуття", "стильне взуття",
+            "обувь украина", "удобная обувь", "модная обувь", "повседневная обувь",
+            "качественная обувь", "кросівки україна", "кроссовки украина",
+        ]
+        candidates_uk.extend(shoes_bank if rich_mode else shoes_bank[:4])
+    elif any(k in blob for k in ("навушник", "наушник", "tws", "гарнітур", "павербанк", "повербанк", "powerbank", "зарядк", "кабель", "смартфон", "гаджет")):
+        tech_bank = [
+            "бездротові гаджети", "мобільні аксесуари", "електроніка україна",
+            "аксесуари для телефону", "аксесуари для смартфона", "сучасна електроніка",
+            "якісні аксесуари", "гаджети для щоденного використання", "подарунок чоловіку",
+            "подарунок жінці", "мобильные аксессуары", "электроника украина",
+            "аксессуары для телефона", "качественная электроника", "гаджеты украина",
+        ]
+        candidates_uk.extend(tech_bank if rich_mode else tech_bank[:4])
+    elif any(k in blob for k in ("косметик", "крем", "шампун", "парфум", "сироватк", "макіяж", "догляд", "уход", "маска для")):
+        beauty_bank = [
+            "доглядова косметика", "краса та догляд", "оригінальна косметика",
+            "щоденний догляд", "косметика україна", "подарунок дівчині",
+            "подарунок жінці", "натуральний догляд", "професійна косметика",
+            "уходовая косметика", "косметика украина", "красота и уход",
+            "ежедневный уход", "подарок женщине", "профессиональная косметика",
+        ]
+        candidates_uk.extend(beauty_bank if rich_mode else beauty_bank[:4])
+    elif any(k in blob for k in ("інструмент", "инструмент", "дриль", "шуруповерт", "болгарк", "пила", "паяльник", "ключ")):
+        tools_bank = [
+            "надійний інструмент", "інструмент для ремонту", "інструмент для дому",
+            "будівельний інструмент", "професійний інструмент", "майстерня",
+            "інструмент україна", "товари для ремонту", "инструмент для дома",
+            "инструмент для ремонта", "строительный инструмент", "инструмент украина",
+        ]
+        candidates_uk.extend(tools_bank if rich_mode else tools_bank[:4])
+
+    # Extract meaningful noun / bigram anchors from title & specs
+    core_uk = uk_words[0] if uk_words else ""
+    core_ru = ru_words[0] if ru_words else (_translate_uk_to_ru(core_uk) if core_uk else "")
+    bigram_uk = f"{uk_words[0]} {uk_words[1]}" if len(uk_words) >= 2 else core_uk
+    bigram_ru = f"{ru_words[0]} {ru_words[1]}" if len(ru_words) >= 2 else core_ru
+
+    brand_l = (brand or "").strip().lower()
+    color_l = (color or "").strip().lower()
+    color_ru = _translate_uk_to_ru(color_l).lower() if color_l else ""
+    material_val = ""
+    for sk, sv in (specs or {}).items():
+        if resolve_synonym_group(sk) == "material" and sv:
+            material_val = str(sv).strip().lower()
+            break
+
+    if bigram_uk:
+        candidates_uk.append(bigram_uk)
+    if brand_l:
+        candidates_uk.append(brand_l)
+        if core_uk and core_uk != brand_l:
+            candidates_uk.append(f"{core_uk} {brand_l}")
+        if rich_mode and core_ru and core_ru != brand_l:
+            candidates_uk.append(f"{core_ru} {brand_l}")
+    if color_l and core_uk:
+        candidates_uk.append(f"{core_uk} {color_l}")
+        if rich_mode and color_ru and core_ru:
+            candidates_uk.append(f"{core_ru} {color_ru}")
+    if material_val and core_uk:
+        candidates_uk.append(f"{core_uk} {material_val}")
+
+    candidates_uk.extend(uk_words[:6])
+
+    if rich_mode:
+        # Universal high-converting UK + RU buyer search variations for ANY product
+        if base_ru:
+            candidates_uk.append(base_ru.lower())
+        if bigram_ru:
+            candidates_uk.append(bigram_ru)
+        if core_uk:
+            candidates_uk.extend([
+                f"купити {core_uk}",
+                f"{core_uk} україна",
+                f"{core_uk} новий",
+                f"{core_uk} якісний",
+                f"{core_uk} для щоденного використання",
+                f"{core_uk} на подарунок",
+                f"{core_uk} київ",
+                f"сучасний {core_uk}",
+                f"практичний {core_uk}",
+                f"надійний {core_uk}",
+                f"{core_uk} з доставкою",
+            ])
+        if core_ru:
+            candidates_uk.extend([
+                f"купить {core_ru}",
+                f"{core_ru} украина",
+                f"{core_ru} новый",
+                f"{core_ru} качественный",
+                f"{core_ru} в подарок",
+                f"{core_ru} киев",
+                f"современный {core_ru}",
+                f"практичный {core_ru}",
+                f"надежный {core_ru}",
+                f"{core_ru} с доставкой",
+            ])
+        if bigram_uk and bigram_uk != core_uk:
+            candidates_uk.extend([
+                f"купити {bigram_uk}",
+                f"{bigram_uk} україна",
+                f"{bigram_uk} на подарунок",
+            ])
+        if bigram_ru and bigram_ru != core_ru:
+            candidates_uk.extend([
+                f"купить {bigram_ru}",
+                f"{bigram_ru} украина",
+                f"{bigram_ru} в подарок",
+            ])
+        # Add clean spec-based phrases
+        for sk, sv in list((specs or {}).items())[:6]:
+            sv_clean = str(sv or "").strip().lower()
+            if 2 <= len(sv_clean) <= 28 and sv_clean not in {"новий", "новый", "так", "ні", "да", "нет"}:
+                if core_uk and sv_clean not in core_uk:
+                    candidates_uk.append(f"{core_uk} {sv_clean}")
+                else:
+                    candidates_uk.append(sv_clean)
+        candidates_uk.extend(ru_words[:6])
+
+    cleaned_uk = clean_keywords(candidates_uk, settings)
+    if rich_mode:
+        # Cap at 28-30 clean unique keywords (ensure at least target_min when possible)
+        cleaned_uk = cleaned_uk[: min(target_max, 28)]
+    else:
+        cleaned_uk = cleaned_uk[:target_max]
+
+    ru_candidates: list[str] = [base_ru.lower()] if base_ru else []
+    ru_candidates.extend(_translate_uk_to_ru(k) for k in cleaned_uk)
+    cleaned_ru = clean_keywords(ru_candidates, settings)[:target_max]
+
+    return cleaned_uk, cleaned_ru
 
 
 def _build_ru_offline_description(
@@ -1456,6 +1747,30 @@ class GeminiCardEngine:
             )
             card = sanitize_generated_card(card, settings=settings, raw_price=raw.raw_price)
 
+            # For Shafa & OLX, guarantee 20-30 rich, clean, deduplicated UK+RU SEO keywords
+            mp_low = (marketplace or "").strip().lower()
+            mp_prof = _MARKETPLACE_PROFILES.get(mp_low, {})
+            if settings.fill_keywords and mp_prof.get("bilingual_keywords"):
+                if len(card.keywords_uk) < int(mp_prof.get("keywords_min", 20)):
+                    colors_found = _extract_all_colors(f"{card.title_uk} {raw.raw_description}")
+                    rich_uk, rich_ru = _generate_rich_seo_keywords(
+                        title_uk=card.title_uk,
+                        title_ru=card.title_ru,
+                        brand=card.brand,
+                        color=colors_found[0] if colors_found else "",
+                        category_hint=card.category_hint,
+                        specs=card.specs,
+                        raw_description=raw.raw_description,
+                        marketplace=mp_low,
+                        settings=settings,
+                        existing_keywords=card.keywords_uk,
+                    )
+                    card.keywords_uk = rich_uk[: int(mp_prof.get("keywords_max", 30))]
+                    if rich_ru:
+                        card.keywords_ru = rich_ru[: int(mp_prof.get("keywords_max", 30))]
+                else:
+                    card.keywords_uk = card.keywords_uk[: int(mp_prof.get("keywords_max", 30))]
+
             if settings.fill_description and desc_ru_source.strip():
                 ru_bullets_eff = bullets_ru or (
                     [_translate_uk_to_ru(b) for b in card.bullets_uk] if settings.include_bullets else None
@@ -1619,9 +1934,17 @@ class GeminiCardEngine:
             if settings.include_bullets:
                 schema_parts.append('"bullets_uk": ["4-5 коротких переваг товару українською"]')
                 schema_parts.append('"bullets_ru": ["4-5 коротких преимуществ товара на русском"]')
+        mp_low = (marketplace or "universal").strip().lower()
+        mp_profile = _MARKETPLACE_PROFILES.get(mp_low, {})
         if settings.fill_keywords:
-            schema_parts.append('"keywords_uk": ["8-10 пошукових запитів українською"]')
-            schema_parts.append('"keywords_ru": ["8-10 поисковых запросов на русском"]')
+            if mp_profile.get("bilingual_keywords"):
+                schema_parts.append(
+                    '"keywords_uk": ["22-30 багатих пошукових запитів українською та російською (для пошуку на Shafa/OLX), без спам-слів акція/хіт і без дублікатів"]'
+                )
+                schema_parts.append('"keywords_ru": ["15-20 поисковых запросов на русском без дубликатов"]')
+            else:
+                schema_parts.append('"keywords_uk": ["8-10 пошукових запитів українською"]')
+                schema_parts.append('"keywords_ru": ["8-10 поисковых запросов на русском"]')
         if settings.fill_specs:
             schema_parts.append('"specs": {"Назва характеристики": "Значення"}')
 
@@ -1634,6 +1957,7 @@ class GeminiCardEngine:
                 compact_fields.append(f"- {df.label}{req}{opts}")
             discovered_hint = "\nПоля категорії на сторінці (заповни в specs точними значеннями):\n" + "\n".join(compact_fields)
 
+        mp_hint = f"\nОсобливості майданчика: {mp_profile['prompt_hint']}" if mp_profile.get("prompt_hint") else ""
         custom_rules = f"\nДодаткові вимоги: {settings.custom_prompt_rules}" if settings.custom_prompt_rules else ""
 
         return (
@@ -1645,7 +1969,7 @@ class GeminiCardEngine:
             f"- Категорія: {raw.raw_category or cat_info['category_hint']}\n"
             f"- Сирий опис: {raw.raw_description[:900]}\n"
             f"- Характеристики: {json.dumps(raw.raw_specs, ensure_ascii=False)}\n"
-            f"{discovered_hint}{custom_rules}\n"
+            f"{discovered_hint}{mp_hint}{custom_rules}\n"
             f"Обов'язково заповни обидві мови (чисту українську та чисту російську без українських літер і/ї/є/ґ у RU полях).\n"
             f"НІКОЛИ не вигадуй штрихкод GTIN/EAN, артикул SKU, код MPN, вагу, залишок чи упаковку, якщо їх немає в сирих даних.\n"
             f"Суворо без слів 'акція', 'хіт', 'суперціна', телефонів, посилань та емодзі.\n"
@@ -1832,30 +2156,17 @@ class GeminiCardEngine:
         keywords_uk: list[str] = []
         keywords_ru: list[str] = []
         if settings.fill_keywords:
-            title_words = [
-                w.lower()
-                for w in re.findall(r"[A-Za-zА-Яа-яІіЇїЄєҐґ0-9-]{3,}", base_title)
-            ]
-            kw_candidates = [
-                base_title.lower(),
-                cat_info["category_hint"].split(">")[-1].split("/")[-1].strip().lower(),
-            ]
-            if "nfc" in base_title.lower():
-                kw_candidates.extend(["nfc картка", "nfc карточка", "nfc табличка", "картка для відгуків"])
-            if brand:
-                kw_candidates.append(brand.lower())
-                if title_words:
-                    kw_candidates.append(f"{title_words[0]} {brand.lower()}")
-            if color:
-                kw_candidates.append(f"{title_words[0] if title_words else 'товар'} {color.lower()}")
-            kw_candidates.extend(title_words[:6])
-            keywords_uk = kw_candidates
-
-            ru_candidates = [title_ru_hint.lower()]
-            if "nfc" in title_ru_hint.lower():
-                ru_candidates.extend(["nfc карточка", "nfc табличка", "карточка для отзывов", "nfc визитка"])
-            ru_candidates.extend([_translate_uk_to_ru(k) for k in kw_candidates])
-            keywords_ru = ru_candidates
+            keywords_uk, keywords_ru = _generate_rich_seo_keywords(
+                title_uk=base_title,
+                title_ru=title_ru_hint,
+                brand=brand,
+                color=color,
+                category_hint=cat_info["category_hint"],
+                specs=specs,
+                raw_description=raw.raw_description,
+                marketplace=marketplace,
+                settings=settings,
+            )
 
         # 7. Real dimensions, wholesale, packaging & strict no-fake-data metadata
         dims = _resolve_card_dimensions(raw, specs, base_title)
@@ -2220,14 +2531,15 @@ class GeminiCardEngine:
         # 1. Domain-specific high-yield Ukrainian/Russian marketplace rubric search stems
         if any(k in blob for k in ("nfc", "rfid", "відгук", "отзыв", "qr-код", "qr код", "табличк", "візитк", "визитк")):
             for term in (
-                "пластикові картки",
+                "аксесуари для комп'ютерів",
+                "аксесуари для телефонів",
                 "таблички",
+                "пластикові картки",
                 "візитки",
+                "NFC",
+                "сувеніри",
                 "бейджі",
                 "рекламна продукція",
-                "сувеніри",
-                "NFC",
-                "аксесуари для телефонів",
             ):
                 _push_q(term)
         elif any(k in blob for k in ("навушник", "наушник", "гарнітур", "гарнитур", "tws")):
@@ -2276,7 +2588,7 @@ class GeminiCardEngine:
                 for q in ai_q["queries"][:6]:
                     _push_q(str(q))
 
-        return queries[:8]
+        return queries[:10]
 
     async def pick_best_rubric(
         self,
@@ -2337,20 +2649,22 @@ class GeminiCardEngine:
         tree_ctx = ("\n" + "\n".join(tree_ctx_lines)) if tree_ctx_lines else ""
 
         prompt = (
-            f"Ти експерт із категоризації товарів у багаторівневих деревах категорій маркетплейсів ({marketplace.upper()} — Zakupka, Prom, Rozetka, OLX, Horoshop).\n"
+            f"Ти експерт із категоризації товарів у багаторівневих деревах категорій маркетплейсів ({marketplace.upper()} — Zakupka, Prom, Rozetka, OLX, Shafa, Horoshop).\n"
             f"Товар:\n"
             f"- Назва (UK): {title_uk}\n"
             f"- Назва (RU): {title_ru}\n"
             f"- Група/категорія: {folder_group} | {cat_hint}\n"
             f"- Опис: {desc_short}\n"
             f"- Характеристики: {json.dumps(specs, ensure_ascii=False)[:350]}{tree_ctx}\n\n"
-            "ВАЖЛИВІ ПРАВИЛА БАГАТОРІВНЕВОГО ВИБОРУ:\n"
-            "1) На реальних маркетплейсах (Zakupka, Prom) часто НЕМАЄ буквальної рубрики 1-в-1 (наприклад, для NFC/QR-карток може не бути слова 'NFC' у списку).\n"
-            "2) Список може містити кореневі групи (Рівень 1), підгрупи (Рівень 2) або кінцеві листові рубрики (Рівень 3).\n"
-            "3) Якщо немає точного збігу слів, ОБОВ'ЯЗКОВО обери найближчу за змістом батьківську групу, підгрупу або кінцеву рубрику "
-            "(наприклад, для NFC/QR-карток для відгуків: 'Послуги та бізнес' / 'Товари для бізнесу' -> 'Реклама та поліграфія' / 'POS-матеріали' -> "
-            "'Візитки / Таблички / Бейджі' / 'Пластикові картки' / 'Сувеніри та подарунки', або якщо бізнес-розділу немає — 'Електроніка' -> 'Аксесуари для мобільних телефонів').\n"
-            "4) НІКОЛИ не повертай -1 — ЗАВЖДИ обери ОДИН найкращий індекс від 0 до "
+            "ВАЖЛИВІ ПРАВИЛА ЛОГІЧНОГО БАГАТОРІВНЕВОГО ВИБОРУ:\n"
+            "1) Уважно проаналізуй, ЧИМ САМЕ Є цей товар (назва + опис + характеристики), а не шукай випадковий збіг одного слова.\n"
+            "2) КАТЕГОРИЧНО ЗАБОРОНЕНО обирати промислове, телекомунікаційне або мережеве обладнання "
+            "('Кросове обладнання', 'Патч-панелі', 'Серверні шафи', 'Комутатори', 'Маршрутизатори', 'Кабеленесучі системи', 'Мережеве обладнання', 'Електрощити') "
+            "для споживчих товарів, NFC/QR-карток, табличок чи мобільних/комп'ютерних аксесуарів!\n"
+            "3) На реальних маркетплейсах (Zakupka, Prom) часто немає буквальної рубрики 1-в-1. Список може містити кореневі групи (Рівень 1), підгрупи (Рівень 2) або листові рубрики (Рівень 3).\n"
+            "4) Для NFC/QR-карток для відгуків найкращі логічні категорії: 'Аксесуари для комп'ютерів і ноутбуків', 'Аксесуари для мобільних телефонів', "
+            "'NFC', 'Смарт-картки', 'Пластикові картки', 'Таблички', 'Візитки', 'Бейджі', або кореневі гілки 'Комп'ютери та ПЗ', 'Електроніка', 'Послуги та бізнес' -> 'Реклама та поліграфія'.\n"
+            "5) НІКОЛИ не повертай -1 — ЗАВЖДИ обери ОДИН найкращий логічний індекс від 0 до "
             f"{len(limited_opts) - 1}.\n"
             f"Список доступних варіантів:\n{numbered}\n\n"
             'Поверни ТІЛЬКИ JSON: {"best_index": <ціле число>, "confidence": <число від 0.0 до 1.0>}'
@@ -2361,13 +2675,28 @@ class GeminiCardEngine:
                 pos = int(ai_res["best_index"])
                 if 0 <= pos < len(limited_opts):
                     orig_idx, orig_lbl = limited_opts[pos]
-                    conf = float(ai_res.get("confidence", 0.85))
-                    conf = max(0.0, min(1.0, conf))
-                    return {
-                        "best_index": orig_idx,
-                        "best_label": orig_lbl,
-                        "confidence": round(conf, 3),
-                    }
+                    # Safety guard: reject absurd industrial/telecom hardware picks for NFC/consumer accessories
+                    card_blob_low = f"{title_uk} {title_ru} {cat_hint} {folder_group} {desc_short}".lower()
+                    lbl_low = orig_lbl.lower()
+                    is_consumer_or_nfc = any(
+                        t in card_blob_low
+                        for t in ("nfc", "rfid", "відгук", "отзыв", "qr-код", "qr код", "табличк", "візитк", "навушник", "павербанк")
+                    )
+                    bad_industrial_stems = (
+                        "кросове обладнання", "кроссовое оборудование", "патч-панел", "серверн",
+                        "комутатор", "коммутатор", "маршрутизатор", "кабеленесуч", "мережеве обладнання",
+                        "телекомунікац", "електрощит", "промислов",
+                    )
+                    if is_consumer_or_nfc and any(b in lbl_low and b not in card_blob_low for b in bad_industrial_stems):
+                        pass  # Fall through to calibrated heuristic scorer
+                    else:
+                        conf = float(ai_res.get("confidence", 0.85))
+                        conf = max(0.0, min(1.0, conf))
+                        return {
+                            "best_index": orig_idx,
+                            "best_label": orig_lbl,
+                            "confidence": round(conf, 3),
+                        }
             except (ValueError, TypeError):
                 pass
 
@@ -2447,23 +2776,32 @@ class GeminiCardEngine:
                 "nfc_business",
                 ("nfc", "rfid", "відгук", "отзыв", "qr-код", "qr код", "візитк", "визитк", "табличк", "наліпк", "наклейк"),
                 (
-                    # Tier 1: Exact NFC / RFID / Smart card leaf rubrics
-                    ("nfc", 50.0),
-                    ("rfid", 44.0),
-                    ("смарт-карт", 44.0),
-                    ("смарт карт", 44.0),
-                    ("смарт-мітк", 42.0),
-                    ("смарт мітк", 42.0),
-                    ("смарт-метк", 42.0),
-                    ("безконтакт", 38.0),
-                    ("бесконтакт", 38.0),
+                    # Tier 1: Exact NFC / RFID / Smart card & high-converting Zakupka/Prom consumer tech rubrics
+                    ("nfc", 52.0),
+                    ("rfid", 46.0),
+                    ("смарт-карт", 46.0),
+                    ("смарт карт", 46.0),
+                    ("смарт-мітк", 44.0),
+                    ("смарт мітк", 44.0),
+                    ("смарт-метк", 44.0),
+                    ("безконтакт", 40.0),
+                    ("бесконтакт", 40.0),
+                    ("аксесуари для комп'ютерів і ноутбуків", 48.0),
+                    ("аксесуари для комп'ютерів", 46.0),
+                    ("аксессуары для компьютеров", 46.0),
+                    ("аксесуари для мобільних телефонів", 46.0),
+                    ("аксесуари для мобільн", 44.0),
+                    ("аксессуары для мобильн", 44.0),
+                    ("аксесуари для телефон", 44.0),
+                    ("аксессуары для телефон", 44.0),
+                    ("аксесуари для смартфон", 42.0),
                     # Tier 2: Direct leaf rubrics (signs, plastic cards, business cards, badges, stickers)
-                    ("пластикові карт", 42.0),
-                    ("пластиковые карт", 42.0),
-                    ("табличк", 40.0),
-                    ("візитк", 38.0),
-                    ("визитк", 38.0),
-                    ("бейдж", 34.0),
+                    ("пластикові карт", 46.0),
+                    ("пластиковые карт", 46.0),
+                    ("табличк", 44.0),
+                    ("візитк", 42.0),
+                    ("визитк", 42.0),
+                    ("бейдж", 38.0),
                     ("тейбл", 34.0),
                     ("наліпк", 32.0),
                     ("наклейк", 32.0),
@@ -2477,9 +2815,9 @@ class GeminiCardEngine:
                     ("цінник", 24.0),
                     ("ценник", 24.0),
                     # Tier 3: Mid-level category subgroups (Advertising / Printing / POS / Plastic cards / Souvenirs)
-                    ("реклам", 38.0),
-                    ("поліграф", 36.0),
-                    ("полиграф", 36.0),
+                    ("реклам", 40.0),
+                    ("поліграф", 38.0),
+                    ("полиграф", 38.0),
                     ("pos", 36.0),
                     ("маркетинг", 32.0),
                     ("пластиков", 28.0),
@@ -2489,36 +2827,32 @@ class GeminiCardEngine:
                     ("информац", 26.0),
                     ("друкован", 26.0),
                     ("печатн", 26.0),
-                    ("сувенір", 20.0),
-                    ("сувенир", 20.0),
-                    ("подарунк", 6.0),
-                    ("подарк", 6.0),
+                    ("сувенір", 22.0),
+                    ("сувенир", 22.0),
+                    ("подарунк", 8.0),
+                    ("подарк", 8.0),
                     ("акрил", 22.0),
-                    # Tier 4: Root-level groups (Business / Services / Trade / Office)
-                    ("бізнес", 34.0),
-                    ("бизнес", 34.0),
-                    ("торгов", 26.0),
-                    ("торгівл", 26.0),
+                    # Tier 4: Root-level groups (Computers & SW / Business / Trade / Office / Electronics)
+                    ("комп'ютери та пз", 40.0),
+                    ("компьютеры и по", 40.0),
+                    ("комп'ютер", 24.0),
+                    ("компьютер", 24.0),
+                    ("бізнес", 36.0),
+                    ("бизнес", 36.0),
+                    ("торгов", 24.0),
+                    ("торгівл", 24.0),
                     ("офіс", 24.0),
                     ("офис", 24.0),
                     ("канцтовар", 20.0),
                     ("канцеляр", 20.0),
                     ("послуг", 16.0),
                     ("услуг", 16.0),
-                    ("обладнан", 14.0),
-                    ("оборудован", 14.0),
-                    # Tier 5: Tech / Electronics fallback path (when business/advertising branches aren't present)
-                    ("аксесуари для мобільн", 28.0),
-                    ("аксессуары для мобильн", 28.0),
-                    ("аксесуари для телефон", 28.0),
-                    ("аксессуары для телефон", 28.0),
-                    ("аксесуари для смартфон", 28.0),
-                    ("смартфон", 18.0),
-                    ("мобільн", 16.0),
-                    ("мобильн", 16.0),
-                    ("електронік", 20.0),
-                    ("электроник", 20.0),
-                    ("гаджет", 16.0),
+                    ("смартфон", 20.0),
+                    ("мобільн", 18.0),
+                    ("мобильн", 18.0),
+                    ("електронік", 24.0),
+                    ("электроник", 24.0),
+                    ("гаджет", 18.0),
                     ("мітк", 22.0),
                     ("метк", 22.0),
                 ),
@@ -2631,8 +2965,9 @@ class GeminiCardEngine:
 
         # Breadcrumb-aware context boosts so multi-level drilling stays aligned with chosen branch
         if bc_low and "nfc_business" in active_domains:
-            if any(k in bc_low for k in ("електронік", "электроник", "смартфон", "телефон", "мобільн", "мобильн")):
+            if any(k in bc_low for k in ("електронік", "электроник", "смартфон", "телефон", "мобільн", "мобильн", "комп'ютер", "компьютер", "ноутбук")):
                 active_boosts.extend([
+                    ("аксесуари для комп'ютерів", 24.0),
                     ("аксесуар", 18.0),
                     ("аксессуар", 18.0),
                     ("мобільн", 18.0),
@@ -2672,6 +3007,28 @@ class GeminiCardEngine:
             "сад и огород", "будинок та сад", "меблі", "мебел", "спорт", "риболовл", "полюван",
             "косметик", "парфум", "краса і здоров", "медицин", "медичн", "ліки", "лекарств",
             "ритуальн", "антиквар", "книги", "музичн", "промислова хімія", "ремесл",
+        )
+        industrial_telecom_penalties = (
+            "кросове обладнання",
+            "кроссовое оборудование",
+            "кросов",
+            "кроссов",
+            "патч-панел",
+            "патч панел",
+            "серверн",
+            "комутатор",
+            "коммутатор",
+            "маршрутизатор",
+            "кабеленесуч",
+            "кабеленесущ",
+            "мережеве обладнання",
+            "сетевое оборудование",
+            "телекомунікац",
+            "телекоммуникац",
+            "електрощит",
+            "электрощит",
+            "промислов",
+            "промышлен",
         )
         catchall_leaves = {"інше", "інші", "різне", "прочее", "другое", "інші товари", "другие товары"}
 
@@ -2746,12 +3103,14 @@ class GeminiCardEngine:
 
             sem_bonus = min(80.0, sem_bonus)
 
-            # Penalty for catch-all buckets ("Інше") and blatantly unrelated domains
+            # Penalty for catch-all buckets ("Інше"), industrial/telecom hardware, and blatantly unrelated domains
             penalty = 0.0
             if leaf_low in catchall_leaves:
                 penalty += 12.0
-            if is_tech_or_nfc and sem_bonus == 0.0:
-                if any(u in opt_low and u not in card_blob for u in unrelated_for_tech):
+            if is_tech_or_nfc:
+                if any(ind in opt_low and ind not in card_blob for ind in industrial_telecom_penalties):
+                    penalty += 85.0
+                if sem_bonus == 0.0 and any(u in opt_low and u not in card_blob for u in unrelated_for_tech):
                     penalty += 18.0
 
             total = base + overlap_bonus + sem_bonus - penalty
@@ -2804,17 +3163,29 @@ class GeminiCardEngine:
 
         if brand and not any(resolve_synonym_group(k) == "brand" for k in enriched_specs):
             enriched_specs["Бренд"] = brand
-        if country and not any(resolve_synonym_group(k) == "country" for k in enriched_specs):
-            enriched_specs["Країна-виробник"] = country
         if not any(resolve_synonym_group(k) == "condition" for k in enriched_specs):
             enriched_specs["Стан"] = "Новий" if condition != "used" else "Вживаний"
         if packaging:
             enriched_specs.setdefault("Упаковка", packaging)
             enriched_specs.setdefault("Тип упаковки", packaging)
+            enriched_specs.setdefault("Спосіб упаковки", packaging)
 
-        # Infer material / shape / color / technology from specs & text if not explicitly keyed
-        text_blob = " ".join([title_uk, title_ru, desc_uk, " ".join(f"{k} {v}" for k, v in enriched_specs.items())])
+        # Infer country / material / shape / color / technology from specs & text if not explicitly keyed
+        donor_url = str(card.get("donor_url") or "")
+        text_blob = " ".join([title_uk, title_ru, desc_uk, donor_url, " ".join(f"{k} {v}" for k, v in enriched_specs.items())])
         low_blob = text_blob.lower()
+
+        if not country and not any(resolve_synonym_group(k) == "country" for k in enriched_specs):
+            is_uk_or_nfc = (
+                _has_ukrainian_letters(f"{title_uk} {desc_uk}")
+                or bool(_UK_WORD_HINT_RE.search(f"{title_uk} {desc_uk}"))
+                or any(tok in low_blob for tok in ("nfc", "україн", "украин", ".ua", "грн", "uah"))
+            )
+            if is_uk_or_nfc:
+                country = "Україна"
+        if country and not any(resolve_synonym_group(k) == "country" for k in enriched_specs):
+            enriched_specs["Країна-виробник"] = country
+            enriched_specs["Країна виробництва"] = country
 
         if not any(resolve_synonym_group(k) == "material" for k in enriched_specs):
             if "акрил" in low_blob:
@@ -2830,11 +3201,10 @@ class GeminiCardEngine:
             elif "дерев" in low_blob:
                 enriched_specs["Матеріал"] = "Дерево"
 
+        extracted_colors = _extract_all_colors(f"{title_uk} {title_ru} {desc_uk}")
         if not any(resolve_synonym_group(k) == "color" for k in enriched_specs):
-            for pat, canonical_color in _COLOR_PATTERNS:
-                if pat.search(text_blob):
-                    enriched_specs["Колір"] = canonical_color
-                    break
+            if extracted_colors:
+                enriched_specs["Колір"] = ", ".join(extracted_colors)
 
         if "форма" not in " ".join(k.lower() for k in enriched_specs):
             if "квадрат" in low_blob:
@@ -2907,11 +3277,171 @@ class GeminiCardEngine:
             if val and cfo.field_id:
                 result[cfo.field_id] = val
 
-        # Pass 1b: Direct option substring check against full text_blob for still-unfilled select/checkbox fields
+        # Pass 1b: Direct option substring check + smart Zakupka/marketplace defaults for still-unfilled fields
+        has_brand = bool(
+            brand
+            or any(
+                resolve_synonym_group(k) == "brand" and str(v).strip()
+                for k, v in enriched_specs.items()
+            )
+        )
+        is_flat_small_item = any(
+            tok in low_blob
+            for tok in (
+                "nfc", "rfid", "картк", "карточк", "наліпк", "наклейк",
+                "візитк", "визитк", "табличк", "стікер", "стикер", "бейдж",
+                "чохол", "чехол", "захисне скло", "захисна плівка",
+            )
+        )
+
         for cfo in page_fields:
             if cfo.field_id in result:
                 continue
             lbl_low = normalize_label(cfo.label)
+            fid_low = cfo.field_id.lower()
+
+            # 1. Власне виробництво (Own production checkbox when brand is empty)
+            if (
+                any(k in lbl_low for k in ("власне виробництв", "собственное производств", "own production"))
+                or fid_low in ("own_production", "own-production", "vlasne_vyrobnytstvo")
+            ):
+                if not has_brand:
+                    if cfo.allowed_options:
+                        m_own = (
+                            match_value_to_allowed_options("Так", cfo.allowed_options)
+                            or match_value_to_allowed_options("Власне виробництво", cfo.allowed_options)
+                        )
+                        result[cfo.field_id] = m_own or "true"
+                    else:
+                        result[cfo.field_id] = "true"
+                continue
+
+            # 2. Колір: match all extracted colors cleanly against options (or multi-color string)
+            if resolve_synonym_group(cfo.label) == "color" and extracted_colors:
+                if cfo.allowed_options:
+                    raw_t = field_meta_by_key.get(cfo.field_id, {}).get("type", "")
+                    if raw_t in ("multiselect", "checkbox_group"):
+                        matched_colors: list[str] = []
+                        for col in extracted_colors:
+                            mc = match_value_to_allowed_options(col, cfo.allowed_options)
+                            if mc and mc not in matched_colors:
+                                matched_colors.append(mc)
+                        if matched_colors:
+                            result[cfo.field_id] = ", ".join(matched_colors)
+                            continue
+                    else:
+                        # Try combined color first (e.g. "Синьо-білий"), then individual extracted colors
+                        if len(extracted_colors) >= 2:
+                            combo = f"{extracted_colors[0]}-{extracted_colors[1].lower()}"
+                            mc_combo = match_value_to_allowed_options(combo, cfo.allowed_options)
+                            if mc_combo:
+                                result[cfo.field_id] = mc_combo
+                                continue
+                        for col in extracted_colors:
+                            mc = match_value_to_allowed_options(col, cfo.allowed_options)
+                            if mc:
+                                result[cfo.field_id] = mc
+                                break
+                        if cfo.field_id in result:
+                            continue
+                else:
+                    result[cfo.field_id] = ", ".join(extracted_colors)
+                    continue
+
+            # 3. Стан (match exact option case e.g. "новий" / "Новий")
+            if resolve_synonym_group(cfo.label) == "condition":
+                cond_target = "Новий" if condition != "used" else "Вживаний"
+                if cfo.allowed_options:
+                    mc_cond = (
+                        match_value_to_allowed_options(cond_target, cfo.allowed_options)
+                        or match_value_to_allowed_options(_translate_uk_to_ru(cond_target), cfo.allowed_options)
+                    )
+                    if mc_cond:
+                        result[cfo.field_id] = mc_cond
+                        continue
+                else:
+                    result[cfo.field_id] = cond_target
+                    continue
+
+            # 4. Країна виробництва / Країна-виробник
+            if resolve_synonym_group(cfo.label) == "country" and country:
+                if cfo.allowed_options:
+                    mc_cnt = (
+                        match_value_to_allowed_options(country, cfo.allowed_options)
+                        or match_value_to_allowed_options(_translate_uk_to_ru(country), cfo.allowed_options)
+                    )
+                    if mc_cnt:
+                        result[cfo.field_id] = mc_cnt
+                        continue
+                else:
+                    result[cfo.field_id] = country
+                    continue
+
+            # 5. Спосіб упаковки / Упаковка (packaging_type)
+            if any(k in lbl_low for k in ("упаковк", "пакуван", "packaging")) or "packaging" in fid_low:
+                pref_order = (
+                    ["Пакет", "Конверт", "Поліетиленовий пакет", "Зіп-пакет", "Блістер", "Коробка", "Картонна коробка"]
+                    if is_flat_small_item
+                    else ["Коробка", "Картонна коробка", "Блістер", "Пакет", "Конверт"]
+                )
+                if packaging:
+                    pref_order = [packaging, *pref_order]
+                if cfo.allowed_options:
+                    for pref in pref_order:
+                        mpkg = (
+                            match_value_to_allowed_options(pref, cfo.allowed_options)
+                            or match_value_to_allowed_options(_translate_uk_to_ru(pref), cfo.allowed_options)
+                        )
+                        if mpkg:
+                            result[cfo.field_id] = mpkg
+                            break
+                else:
+                    result[cfo.field_id] = packaging or ("Пакет" if is_flat_small_item else "Коробка")
+                if cfo.field_id in result:
+                    continue
+
+            # 6. Гарантійний термін / Гарантія (dropdown: prefer explicit, else "1 міс." or shortest sensible option)
+            if "гарант" in lbl_low and cfo.allowed_options:
+                mw = re.search(
+                    r"гарант\w*[^0-9]{0,20}(\d+)\s*(міс\w*|мес\w*|рік|рок\w*|год\w*|дн\w*)",
+                    low_blob,
+                )
+                if mw:
+                    explicit_w = f"{mw.group(1)} {mw.group(2)}"
+                    mw_opt = match_value_to_allowed_options(explicit_w, cfo.allowed_options)
+                    if mw_opt:
+                        result[cfo.field_id] = mw_opt
+                        continue
+                # Prefer "1 міс." / "1 місяць" / "1 мес." first for Zakupka 95/100 quality score
+                picked_w: str | None = None
+                for preferred_w in ("1 міс.", "1 міс", "1 місяць", "1 мес.", "1 мес", "1 месяц"):
+                    for opt in cfo.allowed_options:
+                        if opt.strip().lower() == preferred_w:
+                            picked_w = opt.strip()
+                            break
+                    if picked_w:
+                        break
+                if not picked_w:
+                    # Pick shortest positive sensible warranty option
+                    scored_w: list[tuple[int, str]] = []
+                    for opt in cfo.allowed_options:
+                        ol = opt.strip().lower()
+                        if not ol or ol.startswith("-") or any(skip in ol for skip in ("оберіть", "выберите", "не обрано", "без гарант", "немає", "нет")):
+                            continue
+                        dm = re.search(r"(\d+)\s*(дн|тиж|нед|міс|мес|рік|рок|год)", ol)
+                        if dm:
+                            num = int(dm.group(1))
+                            unit = dm.group(2)
+                            days = num if unit == "дн" else (num * 7 if unit in ("тиж", "нед") else (num * 30 if unit in ("міс", "мес") else num * 365))
+                            if days > 0:
+                                scored_w.append((days, opt.strip()))
+                    if scored_w:
+                        scored_w.sort(key=lambda x: x[0])
+                        picked_w = scored_w[0][1]
+                if picked_w:
+                    result[cfo.field_id] = picked_w
+                    continue
+
             if cfo.allowed_options:
                 # Try matching any spec value whose text contains an option or matches option semantically
                 for sv in enriched_specs.values():
@@ -2934,6 +3464,14 @@ class GeminiCardEngine:
                             h in lbl_low
                             for h in ("матеріал", "материал", "форм", "колір", "цвет", "тип", "вид", "признач", "технолог", "інтерфейс", "кріплен", "креплени")
                         ):
+                            result[cfo.field_id] = opt.strip()
+                            break
+                if cfo.field_id in result:
+                    continue
+                # 7. Вид / Тип dropdown fallback: cleanly match "інше" / "Інше" / "другое" if offered
+                if lbl_low in ("вид", "тип", "вид товару", "тип товару", "вид виробу", "тип виробу") or lbl_low.startswith(("вид ", "тип ")):
+                    for opt in cfo.allowed_options:
+                        if opt.strip().lower() in ("інше", "інший", "інша", "інші", "другое", "другой", "другая", "прочее"):
                             result[cfo.field_id] = opt.strip()
                             break
             elif cfo.field_type == "checkbox":

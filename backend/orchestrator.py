@@ -251,6 +251,7 @@ class BatchOrchestrator:
                     "bigl": "https://my.prom.ua/cms/product/create",
                     "rozetka": "https://seller.rozetka.com.ua/main/goods/add",
                     "olx": "https://www.olx.ua/d/uk/adding/",
+                    "shafa": "https://shafa.ua/uk/new",
                     "horoshop": "https://admin.horoshop.ua/",
                 }
                 start_url = (settings.target_admin_url or "").strip() or default_mp_urls.get(

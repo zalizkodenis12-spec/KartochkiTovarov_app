@@ -111,6 +111,9 @@ def export_batch_cards(
     if mp == "horoshop":
         out_path = target_dir / f"carto_horoshop_batch_{batch_id}_{stamp}.xlsx"
         return export_horoshop_xlsx(cards, out_path)
+    if mp == "shafa":
+        out_path = target_dir / f"carto_shafa_batch_{batch_id}_{stamp}.xlsx"
+        return export_shafa_xlsx(cards, out_path)
 
     out_path = target_dir / f"carto_{safe_mp}_batch_{batch_id}_{stamp}.xlsx"
     return export_universal_xlsx(cards, out_path, marketplace_label=mp.upper())
@@ -585,5 +588,164 @@ def export_universal_xlsx(
                 ws.write_string(row_idx, col_i, card.specs.get(spec_key, ""), rfmt)
     finally:
         wb.close()
+
+    return output_path
+
+
+# ---------------------------------------------------------------------------
+# 5. Shafa.ua XLSX & CSV Exporters (20-30 SEO Keyword Tags + Brand/Condition/Color/Size)
+# ---------------------------------------------------------------------------
+
+_SHAFA_CORE_HEADERS = [
+    "Артикул",
+    "Назва (UA)",
+    "Назва (RU)",
+    "Категорія",
+    "Бренд",
+    "Стан",
+    "Розмір",
+    "Колір",
+    "Ціна",
+    "Валюта",
+    "Наявність",
+    "Ключові слова (теги Shafa)",
+    "Опис (UA)",
+    "Фото",
+]
+
+
+def _extract_shafa_spec(card: GeneratedCardData, keys: tuple[str, ...]) -> str:
+    for k, v in (card.specs or {}).items():
+        kl = k.strip().lower()
+        if any(target in kl for target in keys) and str(v or "").strip():
+            return str(v).strip()
+    return ""
+
+
+def export_shafa_xlsx(cards: list[GeneratedCardData], output_path: Path) -> Path:
+    """Export cards to a clean Shafa.ua-ready XLSX workbook with full 20-30 keyword tags."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    spec_cols = _resolve_dynamic_spec_columns(cards, _SHAFA_CORE_HEADERS)
+    headers = _SHAFA_CORE_HEADERS + [col_label for _, col_label in spec_cols]
+
+    wb = xlsxwriter.Workbook(str(output_path), {"strings_to_urls": False})
+    try:
+        ws = wb.add_worksheet("Shafa.ua Import")
+        header_fmt = wb.add_format(
+            {
+                "bold": True,
+                "bg_color": "#BE185D",
+                "font_color": "#FFFFFF",
+                "border": 1,
+                "valign": "vcenter",
+            }
+        )
+        even_fmt = wb.add_format({"valign": "top", "border": 1, "bg_color": "#FFFFFF"})
+        odd_fmt = wb.add_format({"valign": "top", "border": 1, "bg_color": "#FDF2F8"})
+        even_price_fmt = wb.add_format(
+            {"valign": "top", "border": 1, "bg_color": "#FFFFFF", "num_format": "#,##0.##"}
+        )
+        odd_price_fmt = wb.add_format(
+            {"valign": "top", "border": 1, "bg_color": "#FDF2F8", "num_format": "#,##0.##"}
+        )
+
+        ws.freeze_panes(1, 0)
+        ws.set_row(0, 26)
+
+        for col_idx, h_text in enumerate(headers):
+            ws.write_string(0, col_idx, h_text, header_fmt)
+
+        widths = [16, 40, 34, 24, 18, 16, 14, 16, 14, 10, 16, 48, 48, 42]
+        for idx, w in enumerate(widths):
+            ws.set_column(idx, idx, w)
+        if spec_cols:
+            ws.set_column(len(_SHAFA_CORE_HEADERS), len(headers) - 1, 20)
+
+        for row_idx, card in enumerate(cards, start=1):
+            rfmt = odd_fmt if (row_idx % 2 == 1) else even_fmt
+            pfmt = odd_price_fmt if (row_idx % 2 == 1) else even_price_fmt
+
+            desc_uk = card.description_uk or card.description_html_uk
+            photos_str = ", ".join(_card_images_for_export(card))
+            kw_str = ", ".join(k.strip() for k in card.keywords_uk[:30] if k.strip())
+            stock_str = "В наявності" if card.in_stock else "Немає"
+            cond_str = "Новий" if card.condition == "new" else "Вживаний"
+            size_str = _extract_shafa_spec(card, ("розмір", "размер", "size"))
+            color_str = _extract_shafa_spec(card, ("колір", "цвет", "color"))
+
+            ws.write_string(row_idx, 0, card.sku or "", rfmt)
+            ws.write_string(row_idx, 1, card.title_uk or "", rfmt)
+            ws.write_string(row_idx, 2, card.title_ru or "", rfmt)
+            ws.write_string(row_idx, 3, card.category_hint or "", rfmt)
+            ws.write_string(row_idx, 4, card.brand or "Інше", rfmt)
+            ws.write_string(row_idx, 5, cond_str, rfmt)
+            ws.write_string(row_idx, 6, size_str, rfmt)
+            ws.write_string(row_idx, 7, color_str, rfmt)
+
+            if card.price is not None:
+                ws.write_number(row_idx, 8, float(card.price), pfmt)
+            else:
+                ws.write_string(row_idx, 8, "", rfmt)
+
+            ws.write_string(row_idx, 9, card.currency or "UAH", rfmt)
+            ws.write_string(row_idx, 10, stock_str, rfmt)
+            ws.write_string(row_idx, 11, kw_str, rfmt)
+            ws.write_string(row_idx, 12, desc_uk or "", rfmt)
+            ws.write_string(row_idx, 13, photos_str, rfmt)
+
+            for offset, (spec_key, _) in enumerate(spec_cols):
+                col_i = len(_SHAFA_CORE_HEADERS) + offset
+                ws.write_string(row_idx, col_i, card.specs.get(spec_key, ""), rfmt)
+    finally:
+        wb.close()
+
+    return output_path
+
+
+def export_shafa_csv(
+    cards: list[GeneratedCardData],
+    output_path: Path,
+    delimiter: str = ";",
+    encoding: str = "utf-8-sig",
+) -> Path:
+    """Export cards to a Shafa.ua-ready CSV file (UTF-8 BOM by default)."""
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    spec_cols = _resolve_dynamic_spec_columns(cards, _SHAFA_CORE_HEADERS)
+    headers = _SHAFA_CORE_HEADERS + [col_label for _, col_label in spec_cols]
+
+    with output_path.open("w", encoding=encoding, newline="") as fh:
+        writer = csv.writer(fh, delimiter=delimiter)
+        writer.writerow(headers)
+        for card in cards:
+            desc_uk = card.description_uk or card.description_html_uk
+            photos_str = ", ".join(_card_images_for_export(card))
+            kw_str = ", ".join(k.strip() for k in card.keywords_uk[:30] if k.strip())
+            stock_str = "В наявності" if card.in_stock else "Немає"
+            cond_str = "Новий" if card.condition == "new" else "Вживаний"
+            size_str = _extract_shafa_spec(card, ("розмір", "размер", "size"))
+            color_str = _extract_shafa_spec(card, ("колір", "цвет", "color"))
+            price_str = _format_price_xml(card.price) if card.price is not None else ""
+
+            row = [
+                card.sku or "",
+                card.title_uk or "",
+                card.title_ru or "",
+                card.category_hint or "",
+                card.brand or "Інше",
+                cond_str,
+                size_str,
+                color_str,
+                price_str,
+                card.currency or "UAH",
+                stock_str,
+                kw_str,
+                desc_uk or "",
+                photos_str,
+            ]
+            for spec_key, _ in spec_cols:
+                row.append(card.specs.get(spec_key, ""))
+            writer.writerow(row)
 
     return output_path

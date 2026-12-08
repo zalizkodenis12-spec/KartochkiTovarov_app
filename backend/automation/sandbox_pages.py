@@ -604,6 +604,8 @@ def _olx_sandbox() -> str:
               <option value="">-- Оберіть рубрику --</option>
               <option value="Електроніка / Аудіотехніка / Навушники">Електроніка / Аудіотехніка / Навушники</option>
               <option value="Електроніка / Аксесуари для телефонів">Електроніка / Аксесуари для телефонів</option>
+              <option value="Електроніка / Аксесуари для комп'ютерів і ноутбуків">Електроніка / Аксесуари для комп'ютерів і ноутбуків</option>
+              <option value="Бізнес та послуги / Реклама і поліграфія">Бізнес та послуги / Реклама і поліграфія</option>
               <option value="Дім і сад">Дім і сад</option>
               <option value="Мода і стиль">Мода і стиль</option>
               <option value="Автозапчастини та аксесуари">Автозапчастини та аксесуари</option>
@@ -613,6 +615,10 @@ def _olx_sandbox() -> str:
           <div class="field">
             <label for="olx-description">Опис оголошення (чистий текст без HTML)</label>
             <textarea id="olx-description" name="description" rows="7" placeholder="Опишіть товар детально..."></textarea>
+          </div>
+          <div class="field">
+            <label for="olx-keywords">Ключові слова / пошукові теги (через кому)</label>
+            <input type="text" id="olx-keywords" name="keywords" placeholder="nfc картка, табличка для відгуків, google відгуки...">
           </div>
         </div>
 
@@ -732,7 +738,7 @@ def _olx_sandbox() -> str:
       category: document.getElementById('olx-category').value,
       brand: specs['Марка / Бренд'] || '',
       description: document.getElementById('olx-description').value.trim(),
-      keywords: '',
+      keywords: document.getElementById('olx-keywords').value.trim(),
       photos: Array.from(olxPhotos.files || []).map(f => f.name),
       specs: specs
     }};
@@ -2157,6 +2163,282 @@ def _alien_shop_sandbox() -> str:
 </html>"""
 
 
+def _shafa_sandbox() -> str:
+    return f"""<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <title>Shafa.ua — Додати товар (Sandbox)</title>
+  {_SHARED_CSS}
+  <style>
+    .tag-chips-box {{
+      display: flex; flex-wrap: wrap; gap: 6px; padding: 8px;
+      border: 1px solid #cbd5e1; border-radius: 8px; background: #fff;
+      min-height: 44px; align-items: center;
+    }}
+    .tag-chip {{
+      display: inline-flex; align-items: center; gap: 5px;
+      background: #fce7f3; color: #9d174d; border: 1px solid #f9a8d4;
+      border-radius: 999px; padding: 3px 10px; font-size: 12.5px; font-weight: 600;
+    }}
+    .tag-chip button {{
+      border: none; background: transparent; color: #9d174d; cursor: pointer;
+      font-weight: 700; padding: 0 2px; font-size: 13px; line-height: 1;
+    }}
+    .tag-counter {{
+      font-size: 12px; color: #64748b; margin-top: 5px; display: flex; justify-content: space-between;
+    }}
+  </style>
+</head>
+<body>
+<div class="shell">
+  <div class="topbar" style="background: linear-gradient(135deg, #be185d, #7e22ce);">
+    <h1>Shafa.ua — Додати новий товар</h1>
+    <span class="badge">SANDBOX · SHAFA.UA</span>
+  </div>
+
+  <div id="shafa-error-box" class="error-banner shafa-validation-error" role="alert"></div>
+
+  <form id="shafa-form" onsubmit="return false;">
+    <div class="grid">
+      <div>
+        <div class="panel">
+          <h2>1. Назва, категорія та опис</h2>
+          <div class="field">
+            <label for="shafa-title">Назва товару *</label>
+            <input type="text" id="shafa-title" name="title" required placeholder="Наприклад: NFC картка для відгуків Google">
+          </div>
+          <div class="field">
+            <label for="shafa-category">Категорія Shafa.ua *</label>
+            <select id="shafa-category" name="category">
+              <option value="">-- Оберіть категорію --</option>
+              <option value="Одяг / Жіночий одяг">Одяг / Жіночий одяг</option>
+              <option value="Одяг / Чоловічий одяг">Одяг / Чоловічий одяг</option>
+              <option value="Взуття / Кросівки та кеди">Взуття / Кросівки та кеди</option>
+              <option value="Аксесуари / Аксесуари для телефонів та гаджетів">Аксесуари / Аксесуари для телефонів та гаджетів</option>
+              <option value="Електроніка / Аксесуари для комп'ютерів і ноутбуків">Електроніка / Аксесуари для комп'ютерів і ноутбуків</option>
+              <option value="Краса та здоров'я / Косметика">Краса та здоров'я / Косметика</option>
+              <option value="Дім / Товари для дому та бізнесу">Дім / Товари для дому та бізнесу</option>
+              <option value="Інше">Інше</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="shafa-description">Опис товару (чистий текст без HTML)</label>
+            <textarea id="shafa-description" name="description" rows="7" placeholder="Опишіть товар, матеріал, переваги..."></textarea>
+          </div>
+          <div class="field">
+            <label for="shafa-keywords-input">Ключові слова / теги пошуку (20–30 тегів через кому)</label>
+            <input type="text" id="shafa-keywords-input" name="keywords" placeholder="Введіть теги через кому або натисніть Enter...">
+            <div id="shafa-tags-chips" class="tag-chips-box" style="margin-top:8px;"></div>
+            <div class="tag-counter">
+              <span>Підтримується до 30 унікальних пошукових тегів (UK + RU)</span>
+              <strong id="shafa-tags-counter">0 / 30 тегів</strong>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel" id="shafa-params-section" data-section="specs">
+          <h2>2. Характеристики товару</h2>
+          <div class="row-2">
+            <div class="field">
+              <label for="shafa-brand">Бренд</label>
+              <input type="text" id="shafa-brand" name="brand" data-spec-label="Бренд" placeholder="Наприклад: Zara, Baseus або Інше">
+            </div>
+            <div class="field">
+              <label for="shafa-condition">Стан *</label>
+              <select id="shafa-condition" name="condition" data-spec-label="Стан">
+                <option value="">-- Оберіть стан --</option>
+                <option value="Новий">Новий</option>
+                <option value="Ідеальний">Ідеальний</option>
+                <option value="Дуже хороший">Дуже хороший</option>
+                <option value="Хороший">Хороший</option>
+                <option value="Вживаний">Вживаний</option>
+              </select>
+            </div>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="shafa-color">Колір</label>
+              <select id="shafa-color" name="color" data-spec-label="Колір">
+                <option value="">-- Оберіть колір --</option>
+                <option value="Чорний">Чорний</option>
+                <option value="Білий">Білий</option>
+                <option value="Синій">Синій</option>
+                <option value="Сірий">Сірий</option>
+                <option value="Червоний">Червоний</option>
+                <option value="Зелений">Зелений</option>
+                <option value="Рожевий">Рожевий</option>
+                <option value="Бежевий">Бежевий</option>
+                <option value="Жовтий">Жовтий</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="shafa-size">Розмір</label>
+              <input type="text" id="shafa-size" name="size" data-spec-label="Розмір" placeholder="One Size / S / M / L / 42">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div class="panel">
+          <h2>Ціна та артикул</h2>
+          <div class="field">
+            <label for="shafa-price">Ціна, грн *</label>
+            <input type="number" id="shafa-price" name="price" step="1" placeholder="0">
+          </div>
+          <div class="field">
+            <label for="shafa-sku">Артикул (необов'язково)</label>
+            <input type="text" id="shafa-sku" name="sku" placeholder="SKU">
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Фотографії товару (до 10 фото)</h2>
+          <div class="field">
+            <label for="shafa-photos">Завантажити фото</label>
+            <input type="file" id="shafa-photos" name="photos" multiple accept="image/*">
+            <div id="shafa-photo-preview" class="photo-list">Файли не обрано</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="actions">
+            <button type="button" id="shafa-save-draft" class="btn btn-draft" data-save-mode="draft">Чернетка</button>
+            <button type="button" id="shafa-publish" class="btn btn-publish" style="background:#be185d;" data-save-mode="publish">Опублікувати</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </form>
+
+  <div id="save-success-banner">
+    <strong>✅ Товар успішно збережено на Shafa.ua!</strong>
+    <pre id="submitted-payload"></pre>
+  </div>
+</div>
+
+<script>
+  const shafaPhotos = document.getElementById('shafa-photos');
+  const kwInput = document.getElementById('shafa-keywords-input');
+  const chipsBox = document.getElementById('shafa-tags-chips');
+  const counterEl = document.getElementById('shafa-tags-counter');
+  let shafaTags = [];
+
+  shafaPhotos.addEventListener('change', () => {{
+    const names = Array.from(shafaPhotos.files || []).map(f => f.name);
+    document.getElementById('shafa-photo-preview').textContent = names.length ? names.join(', ') : 'Файли не обрано';
+  }});
+
+  function renderShafaTags() {{
+    chipsBox.innerHTML = '';
+    for (const tag of shafaTags) {{
+      const chip = document.createElement('span');
+      chip.className = 'tag-chip';
+      chip.textContent = tag;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => {{
+        shafaTags = shafaTags.filter(t => t !== tag);
+        renderShafaTags();
+      }});
+      chip.appendChild(rm);
+      chipsBox.appendChild(chip);
+    }}
+    counterEl.textContent = `${{shafaTags.length}} / 30 тегів`;
+  }}
+
+  function ingestTagString(rawStr) {{
+    const parts = String(rawStr || '').split(/[,;\\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean);
+    for (const p of parts) {{
+      if (shafaTags.length >= 30) break;
+      if (!shafaTags.includes(p)) shafaTags.push(p);
+    }}
+    renderShafaTags();
+  }}
+
+  kwInput.addEventListener('keydown', (e) => {{
+    if (e.key === 'Enter') {{
+      e.preventDefault();
+      ingestTagString(kwInput.value);
+      kwInput.value = '';
+    }}
+  }});
+  kwInput.addEventListener('change', () => {{
+    if (kwInput.value.trim()) {{
+      ingestTagString(kwInput.value);
+    }}
+  }});
+  kwInput.addEventListener('blur', () => {{
+    if (kwInput.value.trim()) {{
+      ingestTagString(kwInput.value);
+    }}
+  }});
+
+  function submitShafa(mode) {{
+    if (kwInput.value.trim()) {{
+      ingestTagString(kwInput.value);
+    }}
+    const errBox = document.getElementById('shafa-error-box');
+    const titleEl = document.getElementById('shafa-title');
+    const priceEl = document.getElementById('shafa-price');
+    const errors = [];
+
+    document.querySelectorAll('[aria-invalid="true"]').forEach(el => el.removeAttribute('aria-invalid'));
+
+    if (!titleEl.value.trim()) {{
+      titleEl.setAttribute('aria-invalid', 'true');
+      errors.push("Поле 'Назва товару' є обов'язковим");
+    }}
+    if (!priceEl.value.trim() || Number(priceEl.value) <= 0) {{
+      priceEl.setAttribute('aria-invalid', 'true');
+      errors.push("Поле 'Ціна' є обов'язковим");
+    }}
+
+    if (errors.length > 0) {{
+      errBox.textContent = errors.join(' | ');
+      errBox.style.display = 'block';
+      document.getElementById('save-success-banner').style.display = 'none';
+      return;
+    }}
+    errBox.style.display = 'none';
+
+    const specs = {{}};
+    document.querySelectorAll('#shafa-params-section [data-spec-label]').forEach(el => {{
+      const v = String(el.value || '').trim();
+      if (v) specs[el.dataset.specLabel] = v;
+    }});
+
+    const payload = {{
+      marketplace: 'shafa',
+      saved_as: mode,
+      title_uk: titleEl.value.trim(),
+      sku: document.getElementById('shafa-sku').value.trim(),
+      price: Number(priceEl.value),
+      category: document.getElementById('shafa-category').value,
+      brand: document.getElementById('shafa-brand').value.trim(),
+      condition: document.getElementById('shafa-condition').value,
+      color: document.getElementById('shafa-color').value,
+      size: document.getElementById('shafa-size').value.trim(),
+      description: document.getElementById('shafa-description').value.trim(),
+      keywords_list: shafaTags,
+      keywords_count: shafaTags.length,
+      keywords: shafaTags.join(', '),
+      photos: Array.from(shafaPhotos.files || []).map(f => f.name),
+      specs: specs
+    }};
+    document.getElementById('submitted-payload').textContent = JSON.stringify(payload, null, 2);
+    document.getElementById('save-success-banner').style.display = 'block';
+  }}
+
+  document.getElementById('shafa-save-draft').addEventListener('click', () => submitShafa('draft'));
+  document.getElementById('shafa-publish').addEventListener('click', () => submitShafa('publish'));
+</script>
+</body>
+</html>"""
+
+
 def get_sandbox_html(marketplace: str) -> str:
     """Returns full interactive seller cabinet HTML for the requested marketplace."""
     mp = (marketplace or "prom").strip().lower()
@@ -2166,6 +2448,8 @@ def get_sandbox_html(marketplace: str) -> str:
         return _prom_sandbox()
     if mp == "olx":
         return _olx_sandbox()
+    if mp == "shafa":
+        return _shafa_sandbox()
     if mp == "zakupka":
         return _zakupka_sandbox()
     if mp == "bigl":

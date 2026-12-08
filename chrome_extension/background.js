@@ -5,7 +5,7 @@
  * strictly-isolated, self-auditing, self-learning product card autofill inside the user's Chrome.
  */
 
-const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.2 AI-Контролер (Ваш Chrome)';
+const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.3 AI-Контролер (Ваш Chrome)';
 
 const MARKETPLACE_DEFAULT_URLS = {
   zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
@@ -13,6 +13,7 @@ const MARKETPLACE_DEFAULT_URLS = {
   bigl: 'https://my.prom.ua/cms/product/create',
   rozetka: 'https://seller.rozetka.com.ua/main/goods/add',
   olx: 'https://www.olx.ua/d/uk/adding/',
+  shafa: 'https://shafa.ua/uk/new',
   horoshop: 'https://admin.horoshop.ua/',
   opencart: 'https://demo.opencart.com/admin/',
 };
@@ -311,13 +312,29 @@ async function ensureSellerTab(targetUrl, options = {}) {
 
     if (forceFresh) {
       // ALWAYS open a brand-new clean tab and close the old dirty tab so `window.onbeforeunload`
-      // or server-cached file inputs can NEVER block reload or mix photos between two products!
+      // or React/Vue `addEventListener('beforeunload', ...)` can NEVER trigger Chrome's "Leave site?" modal
+      // or mix photos between two products!
       const oldTabId = tab.id;
       try {
         await chrome.scripting.executeScript({
-          target: { tabId: oldTabId },
+          target: { tabId: oldTabId, allFrames: true },
+          world: 'MAIN',
           func: () => {
-            window.onbeforeunload = null;
+            try {
+              window.onbeforeunload = null;
+              window.addEventListener(
+                'beforeunload',
+                (e) => {
+                  e.stopImmediatePropagation();
+                },
+                true
+              );
+              Object.defineProperty(window, 'onbeforeunload', {
+                configurable: true,
+                get: () => null,
+                set: () => {},
+              });
+            } catch (_e) {}
           },
         });
       } catch (_e) {}

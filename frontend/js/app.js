@@ -12,11 +12,24 @@
     prom: 'Prom.ua',
     rozetka: 'Rozetka',
     olx: 'OLX',
+    shafa: 'Shafa.ua (Шафа)',
     horoshop: 'Хорошоп',
     zakupka: 'Zakupka.com',
     bigl: 'Bigl.ua',
     opencart: 'OpenCart',
     universal: 'Універсальний',
+  };
+
+  const MARKETPLACE_DEFAULT_URLS = {
+    prom: 'https://my.prom.ua/cms/product/create',
+    rozetka: 'https://seller.rozetka.com.ua/main/goods/add',
+    olx: 'https://www.olx.ua/d/uk/adding/',
+    shafa: 'https://shafa.ua/uk/new',
+    horoshop: 'https://admin.horoshop.ua/products/add',
+    zakupka: 'https://my.zakupka.com/products/add',
+    bigl: 'https://my.bigl.ua/cms/product/create',
+    opencart: 'https://your-shop.ua/admin/index.php?route=catalog/product/add',
+    universal: '',
   };
 
   const MODE_LABELS = {
@@ -1784,8 +1797,22 @@
         const styleSel = $('#setDescStyle');
         if (styleSel) {
           if (mp === 'rozetka') styleSel.value = 'strict_rozetka';
-          else if (mp === 'olx') styleSel.value = 'compact_olx';
+          else if (mp === 'olx' || mp === 'shafa') styleSel.value = 'compact_olx';
           else styleSel.value = 'clean_selling';
+        }
+        const defaultUrl = MARKETPLACE_DEFAULT_URLS[mp] || '';
+        const targetUrlInp = $('#batchTargetUrlInput');
+        if (targetUrlInp) {
+          const prevVal = String(targetUrlInp.value || '').trim();
+          const isPrevDefault = prevVal && Object.values(MARKETPLACE_DEFAULT_URLS).includes(prevVal);
+          targetUrlInp.placeholder = defaultUrl || 'https://...';
+          if (isPrevDefault) {
+            targetUrlInp.value = defaultUrl;
+          }
+        }
+        const chromeStartInp = $('#chromeStartUrlInput');
+        if (chromeStartInp && defaultUrl) {
+          chromeStartInp.placeholder = defaultUrl;
         }
         refreshIngestCounterAndSummary();
       });
@@ -1865,7 +1892,7 @@
 
     // Sandbox URL helper
     $('#fillSandboxUrlBtn')?.addEventListener('click', () => {
-      const supported = ['prom', 'rozetka', 'olx', 'horoshop', 'zakupka', 'bigl'];
+      const supported = ['prom', 'rozetka', 'olx', 'shafa', 'horoshop', 'zakupka', 'bigl'];
       const slug = supported.includes(state.selectedMarketplace) ? state.selectedMarketplace : 'prom';
       const url = `${window.location.origin}/sandbox/${slug}`;
       if ($('#batchTargetUrlInput')) $('#batchTargetUrlInput').value = url;

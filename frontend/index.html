@@ -322,6 +322,10 @@
                   <span class="platform-name">OLX</span>
                   <span class="platform-sub">Швидкі оголошення</span>
                 </button>
+                <button type="button" class="platform-card" data-platform="shafa">
+                  <span class="platform-name">Shafa.ua</span>
+                  <span class="platform-sub">Шафа · Оголошення</span>
+                </button>
                 <button type="button" class="platform-card" data-platform="horoshop">
                   <span class="platform-name">Хорошоп</span>
                   <span class="platform-sub">Інтернет-магазин</span>
@@ -529,7 +533,7 @@
               <select id="setDescStyle" class="form-select">
                 <option value="clean_selling" selected>Продаючий по абзацах</option>
                 <option value="strict_rozetka">Суворий інформаційний (Rozetka)</option>
-                <option value="compact_olx">Лаконічний (OLX)</option>
+                <option value="compact_olx">Лаконічний (OLX / Шафа)</option>
               </select>
             </div>
             <div class="form-field">
@@ -699,7 +703,7 @@
             </div>
 
             <p class="block-paragraph">
-              Комбайн підключається по протоколу Chrome DevTools (CDP) до окремого робочого профілю Chrome. Ви один раз входите у свій кабінет Prom, Rozetka чи OLX — далі бот заповнює картки прямо у відкритій вкладці.
+              Комбайн підключається по протоколу Chrome DevTools (CDP) до окремого робочого профілю Chrome. Ви один раз входите у свій кабінет Prom, Rozetka, OLX чи Shafa — далі бот заповнює картки прямо у відкритій вкладці.
             </p>
 
             <div class="info-kv-list">
@@ -775,6 +779,17 @@
                 <div class="sandbox-btns">
                   <a href="/sandbox/olx" target="_blank" rel="noopener" class="btn btn--out btn--sm">ВІДКРИТИ</a>
                   <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="olx">АВТОТЕСТ</button>
+                </div>
+              </div>
+
+              <div class="sandbox-item">
+                <div class="sandbox-head">
+                  <span class="sandbox-name">Shafa.ua (Шафа) Полігон</span>
+                  <span class="sandbox-tag">Оголошення + Параметри</span>
+                </div>
+                <div class="sandbox-btns">
+                  <a href="/sandbox/shafa" target="_blank" rel="noopener" class="btn btn--out btn--sm">ВІДКРИТИ</a>
+                  <button type="button" class="btn btn--fill btn--sm js-run-sandbox" data-sandbox="shafa">АВТОТЕСТ</button>
                 </div>
               </div>
 
