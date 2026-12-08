@@ -542,14 +542,17 @@ function isDuplicateProduct(card, existingItems) {
     if (exTitle.length < 4) continue;
     for (const ct of cardTitles) {
       if (ct === exTitle) return ex.title;
-      // Token-set overlap >= 90% (handles minor punctuation/ordering differences)
+      if (ct.length >= 12 && exTitle.length >= 12 && (exTitle.includes(ct) || ct.includes(exTitle))) {
+        return ex.title;
+      }
+      // Token-set overlap >= 80% (handles minor punctuation/ordering differences)
       const cTokens = new Set(ct.split(' ').filter((w) => w.length >= 2));
       const eTokens = new Set(exTitle.split(' ').filter((w) => w.length >= 2));
       if (cTokens.size >= 3 && eTokens.size >= 3) {
         let common = 0;
         for (const t of cTokens) if (eTokens.has(t)) common++;
         const ratio = common / Math.max(cTokens.size, eTokens.size);
-        if (ratio >= 0.9) return ex.title;
+        if (ratio >= 0.8) return ex.title;
       }
     }
   }

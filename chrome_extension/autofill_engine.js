@@ -3811,6 +3811,9 @@
     }
 
     // 2. Genuine card fields ONLY — NEVER invent fake data for unknown fields!
+    if (/(зроблено\s*в\s*україн|сделано\s*в\s*украин)/i.test(labelL)) {
+      return 'Производство';
+    }
     if (/(виробник|бренд|марка|brand|manufacturer|vendor)/i.test(labelL) && !/(країн|стран|country)/i.test(labelL)) {
       return String(card.brand || '').trim();
     }
@@ -3824,17 +3827,38 @@
       return card.condition === 'used' ? 'Вживаний' : 'Новий';
     }
     if (/(гарант|warranty)/i.test(labelL)) {
-      return String(specs['Гарантія'] || specs['Гарантия'] || specs['Гарантійний термін'] || '').trim();
+      const explicitW = String(specs['Гарантія'] || specs['Гарантия'] || specs['Гарантійний термін'] || '').trim();
+      if (explicitW) return explicitW;
+      const opts = Array.isArray(field.options) ? field.options : [];
+      const opt1m = opts.find((o) => /^(1\s*міс|1\s*мес)/i.test(String(o).trim()));
+      if (opt1m) return opt1m;
+      return '';
     }
-    if (/(зроблено\s*в\s*україн|сделано\s*в\s*украин|виробництв|производств)/i.test(labelL)) {
-      return 'Производство';
+    if (/^(вид|тип\s*виробу|тип\s*товару)$/i.test(labelL) || /\bвид\b/i.test(labelL)) {
+      const opts = Array.isArray(field.options) ? field.options : [];
+      const optOther = opts.find((o) => /^(інше|другое|иное)$/i.test(String(o).trim()));
+      if (optOther) return optOther;
     }
     if (/(колір|цвет|color)/i.test(labelL)) {
-      const textBlob = `${card.title_uk || ''} ${card.description_uk || ''}`.toLowerCase();
-      const colors = ['Чорний', 'Білий', 'Синій', 'Сірий', 'Червоний', 'Зелений', 'Рожевий', 'Золотий', 'Сріблястий', 'Бежевий'];
-      for (const c of colors) {
-        if (textBlob.includes(c.toLowerCase().slice(0, 4))) return c;
+      const textBlob = `${card.title_uk || ''} ${card.title_ru || ''} ${card.description_uk || ''}`.toLowerCase();
+      const colors = [
+        ['Чорний', 'чорн', 'черн', 'black'],
+        ['Білий', 'біл', 'бел', 'white'],
+        ['Синій', 'син', 'сине', 'blue'],
+        ['Сірий', 'сір', 'сер', 'gray', 'grey'],
+        ['Червоний', 'червон', 'красн', 'red'],
+        ['Зелений', 'зелен', 'green'],
+        ['Рожевий', 'рожев', 'розов', 'pink'],
+        ['Фіолетовий', 'фіолет', 'фиолет', 'purple'],
+        ['Золотий', 'золот', 'gold'],
+        ['Сріблястий', 'срібл', 'серебр', 'silver'],
+        ['Бежевий', 'бежев', 'beige'],
+      ];
+      const matched = [];
+      for (const [canon, ...stems] of colors) {
+        if (stems.some((st) => textBlob.includes(st))) matched.push(canon);
       }
+      if (matched.length > 0) return matched.join(', ');
     }
     return '';
   }
@@ -3962,13 +3986,29 @@
 
     showHud(card.title_uk || 'Товар', `Заповнюю ${fieldDescriptors.length} характеристик рубрики...`, 'info');
 
-    const aiResp = await askBackground({
-      type: 'FILL_CHARACTERISTICS',
-      card,
-      fields: fieldDescriptors,
-      marketplace,
-    });
-    const aiValues = (aiResp && aiResp.values && typeof aiResp.values === 'object' ? aiResp.values : {}) || {};
+    // Local-first resolution: only query AI for fields we couldn't resolve deterministically (saves Gemini quota!)
+    const localResolvedByIdx = {};
+    const unresolvedDescriptors = [];
+    for (let idx = 0; idx < fieldDescriptors.length; idx++) {
+      const desc = fieldDescriptors[idx];
+      const localVal = resolveLocalCharacteristicValue(desc, card);
+      if (localVal !== '' && localVal !== null && localVal !== undefined) {
+        localResolvedByIdx[idx] = localVal;
+      } else {
+        unresolvedDescriptors.push(desc);
+      }
+    }
+
+    let aiValues = {};
+    if (unresolvedDescriptors.length > 0) {
+      const aiResp = await askBackground({
+        type: 'FILL_CHARACTERISTICS',
+        card,
+        fields: unresolvedDescriptors,
+        marketplace,
+      });
+      aiValues = (aiResp && aiResp.values && typeof aiResp.values === 'object' ? aiResp.values : {}) || {};
+    }
 
     const aiValuesLower = {};
     for (const [k, v] of Object.entries(aiValues)) {
@@ -3983,6 +4023,7 @@
       const desc = fieldDescriptors[i];
 
       let val =
+        localResolvedByIdx[i] ??
         aiValues[desc.key] ??
         aiValues[desc.id] ??
         aiValues[desc.label] ??
@@ -6351,6 +6392,14 @@
       if (!rubricOk && window.__cartoAppLastRubricResult && window.__cartoAppLastRubricResult.diag) {
         warnings.push(`Рубрика не обрана [${window.__cartoAppLastRubricResult.diag}]`);
       }
+      if (rubricOk && settings.fill_specs !== false) {
+        // Wait up to 2400ms for SPA (Zakupka /new/, Shafa) to mount dynamic characteristics after rubric selection
+        const specMountEnd = Date.now() + 2400;
+        while (Date.now() < specMountEnd) {
+          if (findCharacteristicControls(coreElements, preRubricControls).length > 0) break;
+          await sleep(250);
+        }
+      }
     }
 
     // 8. ALL Dynamic Category Filters / Characteristics (AI FILL_CHARACTERISTICS + React dropdowns + strict no-fake-data)
@@ -6713,8 +6762,9 @@
     );
     if (allItemsTab) {
       try {
+        showHud('Анти-дубль', '🔍 Перевіряю всі наявні товари в кабінеті...', 'info');
         clickLikeHuman(allItemsTab);
-        await sleep(500);
+        await sleep(1100);
       } catch (_e) {}
     }
 
@@ -6841,9 +6891,9 @@
       return items;
     }
 
-    // Poll up to 3500ms for React SPA product list rows to finish mounting!
+    // Poll up to 5000ms for React SPA product list rows to finish mounting!
     let items = [];
-    const pollEnd = Date.now() + 3500;
+    const pollEnd = Date.now() + 5000;
     while (Date.now() < pollEnd) {
       items = extractOnce();
       if (items.length > 0) break;
@@ -6851,9 +6901,12 @@
       if (/(показано\s*0\s*оголошен|всього\s*:\s*0|товарів\s*не\s*знайдено|нет\s*товаров|нічого\s*не\s*знайдено)/i.test(bodyTxt)) {
         return { needs_login: false, items: [], confirmed_empty: true, scanned_url: window.location.href };
       }
-      await sleep(300);
+      await sleep(350);
     }
 
+    if (items.length > 0) {
+      showHud('Анти-дубль', `✓ Знайдено ${items.length} товарів на сайті`, 'info');
+    }
     return { needs_login: false, items, confirmed_empty: false, scanned_url: window.location.href };
   }
 
