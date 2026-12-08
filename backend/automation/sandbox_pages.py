@@ -948,9 +948,25 @@ def _zakupka_sandbox() -> str:
 <html lang="uk">
 <head>
 <meta charset="UTF-8">
-<title>Zakupka.com — Кабінет продавця · Додати товар (Sandbox v2.2 Real DOM)</title>
+<title>Zakupka.com — Кабінет продавця · Додати товар (Sandbox v2.3 Real DOM)</title>
 {_SHARED_CSS}
 <style>
+  .zk-layout {{
+    display: grid; grid-template-columns: 230px 1fr; gap: 18px; max-width: 1320px; margin: 0 auto;
+  }}
+  .zk-sidebar {{
+    background: #1e293b; color: #e2e8f0; border-radius: 12px; padding: 14px;
+    align-self: start;
+  }}
+  .zk-sidebar input {{
+    width: 100%; padding: 8px 10px; border-radius: 7px; border: 1px solid #475569;
+    background: #0f172a; color: #f8fafc; font-size: 13px; margin-bottom: 12px;
+  }}
+  .zk-sidebar .left-menu a {{
+    display: block; padding: 7px 9px; color: #cbd5e1; text-decoration: none;
+    border-radius: 6px; font-size: 13px; margin-bottom: 4px;
+  }}
+  .zk-sidebar .left-menu a:hover {{ background: #334155; }}
   .zk-tabs {{
     display: flex; gap: 6px; border-bottom: 2px solid #dce2ee; margin-bottom: 16px; flex-wrap: wrap;
   }}
@@ -967,6 +983,9 @@ def _zakupka_sandbox() -> str:
   }}
   .tab-pane {{ display: none; }}
   .tab-pane.active {{ display: block; }}
+  .field-label {{ display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; color: #334155; }}
+  .helper-link {{ display: inline-block; font-size: 12px; color: #0284c7; margin-bottom: 6px; text-decoration: underline; }}
+  .field-error-msg {{ color: #b91c1c; font-size: 12px; font-weight: 600; margin-top: 5px; }}
   .segmented-bar {{
     display: inline-flex; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden;
   }}
@@ -980,8 +999,8 @@ def _zakupka_sandbox() -> str:
   }}
   .inline-row {{ display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }}
   .rubric-display {{
-    flex: 1; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 8px;
-    background: #f8fafc; font-size: 13.5px; color: #0f172a; min-width: 200px;
+    flex: 1; padding: 9px 12px; border: 1px solid #0f766e; border-radius: 8px;
+    background: #f0fdfa; font-size: 13.5px; font-weight: 600; color: #0f172a; min-width: 200px;
   }}
   .rubric-suggestions {{
     display: none; margin-top: 8px; padding: 10px; background: #f0fdfa;
@@ -994,14 +1013,14 @@ def _zakupka_sandbox() -> str:
   }}
   .rubric-suggestions button:hover {{ background: #ccfbf1; border-color: #0f766e; }}
   .wholesale-box {{
-    display: none; margin-top: 10px; padding: 12px; background: #f8fafc;
+    display: none; margin-top: 8px; margin-bottom: 12px; padding: 12px; background: #f8fafc;
     border: 1px solid #cbd5e1; border-radius: 8px;
   }}
   .zk-ws-row {{
     display: flex; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 13px; color: #334155;
   }}
   .zk-ws-row input {{
-    width: 90px !important; padding: 6px 8px !important;
+    width: 90px !important; padding: 6px 8px !important; border: 1px solid #cbd5e1; border-radius: 6px;
   }}
   .link-action {{
     display: inline-block; color: #0284c7; font-size: 13px; font-weight: 600;
@@ -1022,10 +1041,10 @@ def _zakupka_sandbox() -> str:
   }}
   .modal-backdrop.open {{ display: flex; }}
   .modal-card {{
-    background: #fff; padding: 20px; border-radius: 12px; max-width: 480px; width: 92%;
+    background: #fff; padding: 20px; border-radius: 12px; max-width: 540px; width: 92%;
     box-shadow: 0 20px 40px rgba(0,0,0,0.25);
   }}
-  .tree-list {{ list-style: none; padding: 0; margin: 10px 0; max-height: 240px; overflow-y: auto; }}
+  .tree-list {{ list-style: none; padding: 0; margin: 10px 0; max-height: 220px; overflow-y: auto; }}
   .tree-list li {{ margin-bottom: 6px; }}
   .tree-list button {{
     width: 100%; text-align: left; padding: 8px 12px; border: 1px solid #cbd5e1;
@@ -1037,281 +1056,307 @@ def _zakupka_sandbox() -> str:
 </style>
 </head>
 <body>
-<div class="shell">
-  <div class="topbar" style="background: linear-gradient(135deg, #0f766e, #115e59);">
-    <h1>Zakupka.com — Додавання товару в каталог</h1>
-    <div style="display:flex;gap:8px;align-items:center;">
-      <span id="zk-plan-badge" class="badge">Пакет: Стандарт</span>
-      <button type="button" id="zk-switch-plan-btn" class="badge" style="border:none;color:#fff;cursor:pointer;">Перемкнути тариф</button>
+<div class="zk-layout">
+  <!-- REAL ZAKUPKA LEFT SIDEBAR (MUST NEVER BE TOUCHED BY AUTOFILL!) -->
+  <aside class="zk-sidebar">
+    <input type="text" id="zk_sidebar_search" name="" placeholder="Пошук по розділах">
+    <nav class="left-menu">
+      <a href="javascript:void(0)">Товари і послуги</a>
+      <a href="javascript:void(0)">Замовлення</a>
+      <a href="javascript:void(0)">Повідомлення</a>
+      <a href="javascript:void(0)">Налаштування сайту</a>
+    </nav>
+  </aside>
+
+  <div class="shell" style="margin:0;max-width:100%;">
+    <div class="topbar" style="background: linear-gradient(135deg, #0f766e, #115e59);">
+      <h1>Zakupka.com — Додавання товару в каталог</h1>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span id="zk-plan-badge" class="badge">Пакет: Стандарт</span>
+        <button type="button" id="zk-switch-plan-btn" class="badge" style="border:none;color:#fff;cursor:pointer;">Перемкнути тариф</button>
+      </div>
     </div>
-  </div>
 
-  <div id="zk-error-box" class="error-banner validation-error" role="alert"></div>
+    <div id="zk-error-box" class="error-banner validation-error" role="alert"></div>
 
-  <div class="zk-tabs" role="tablist">
-    <button type="button" class="tab-btn active" role="tab" data-tab="main">Основне</button>
-    <button type="button" class="tab-btn" role="tab" data-tab="additional">Додаткове</button>
-    <button type="button" class="tab-btn" role="tab" data-tab="related" data-paid-tab="true">Супутні товари</button>
-    <button type="button" class="tab-btn" role="tab" data-tab="meta" data-paid-tab="true">Мета-теги</button>
-    <button type="button" class="tab-btn" role="tab" data-tab="instructions" data-paid-tab="true">Інструкції</button>
-  </div>
+    <div class="zk-tabs" role="tablist">
+      <button type="button" class="tab-btn active" role="tab" data-tab="main">Основне</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="additional">Додаткове</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="related" data-paid-tab="true">Супутні товари</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="meta" data-paid-tab="true">Мета-теги</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="instructions" data-paid-tab="true">Інструкції</button>
+    </div>
 
-  <form id="zk-form" onsubmit="return false;" novalidate>
-    <!-- TAB 1: ОСНОВНЕ -->
-    <div id="tab-main" class="tab-pane active" data-tab-panel="main" role="tabpanel">
-      <div class="grid">
-        <div>
-          <div class="panel">
-            <h2>Основні відомості</h2>
-            <!-- Row 1: Тип toggle buttons + Код товару right next to it (Screenshot 1) -->
-            <div class="row-2">
-              <div class="field" id="zk-type-field">
-                <label>Тип *</label>
-                <div class="segmented-bar" role="radiogroup" aria-label="Тип">
-                  <button type="button" id="zk_type_product" data-type-val="product" role="radio">Товар</button>
-                  <button type="button" id="zk_type_service" data-type-val="service" role="radio">Послуга</button>
+    <form id="zk-form" onsubmit="return false;" novalidate>
+      <!-- TAB 1: ОСНОВНЕ -->
+      <div id="tab-main" class="tab-pane active" data-tab-panel="main" role="tabpanel">
+        <div class="grid">
+          <div>
+            <div class="panel">
+              <h2>Основні відомості</h2>
+              <!-- Row 1: Тип toggle buttons + Код товару (`name="articul"`) -->
+              <div class="row-2">
+                <div class="field" id="zk-type-field">
+                  <label>Тип *</label>
+                  <div class="segmented-bar" role="radiogroup" aria-label="Тип">
+                    <button type="button" id="zk_type_product" data-type-val="product" role="radio">Товар</button>
+                    <button type="button" id="zk_type_service" data-type-val="service" role="radio">Послуга</button>
+                  </div>
+                  <input type="hidden" id="zk_type_value" name="product_type" value="">
                 </div>
-                <input type="hidden" id="zk_type_value" name="product_type" value="">
+                <div class="field">
+                  <div class="field-label">Код товару</div>
+                  <div class="input-wrap">
+                    <input type="text" id="zk_sku" name="articul" placeholder="">
+                  </div>
+                </div>
+              </div>
+
+              <!-- Real Zakupka `name="pp_uk"` with helper link right between label and wrapped input -->
+              <div class="field">
+                <div class="field-label">Назва (ua) *</div>
+                <a href="javascript:void(0)" class="helper-link">Як правильно підібрати назву?</a>
+                <div class="input-wrap">
+                  <input type="text" id="zk_title_uk" name="pp_uk" required placeholder="">
+                </div>
+              </div>
+              <!-- Real Zakupka `name="pp"` (Russian title) -->
+              <div class="field">
+                <div class="field-label">Назва (ru) *</div>
+                <div class="input-wrap">
+                  <input type="text" id="zk_title_ru" name="pp" required placeholder="">
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h2>Опис товару</h2>
+              <div class="field">
+                <label>Опис</label>
+                <div id="zk_desc_uk" class="rte-box" contenteditable="true" data-lang="uk" role="textbox"></div>
+              </div>
+              <div class="field" style="margin-top: 8px;">
+                <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
+                  <input type="checkbox" id="zk_desc_ru_cb" name="product[has_desc_ru]"> Опис (російською мовою)
+                </label>
+              </div>
+              <div id="zk_desc_ru_wrap" class="field" style="display:none;">
+                <label>Опис (російською мовою)</label>
+                <div id="zk_desc_ru" class="rte-box" contenteditable="true" data-lang="ru" role="textbox"></div>
               </div>
               <div class="field">
-                <label for="zk_sku">Код товару</label>
-                <input type="text" id="zk_sku" name="product[code]" placeholder="">
+                <label for="zk_keywords">Ключові слова</label>
+                <input type="text" id="zk_keywords" name="product[keywords]" placeholder="ключові слова через кому">
               </div>
             </div>
 
-            <div class="field">
-              <label for="zk_title_uk">Назва (ua) *</label>
-              <input type="text" id="zk_title_uk" name="product[name_ua]" required placeholder="Назва українською">
-            </div>
-            <div class="field">
-              <label for="zk_title_ru">Назва (ru) *</label>
-              <input type="text" id="zk_title_ru" name="product[name_ru]" required placeholder="Название на русском">
-            </div>
-          </div>
-
-          <div class="panel">
-            <h2>Опис товару</h2>
-            <div class="field">
-              <label>Опис</label>
-              <div id="zk_desc_uk" class="rte-box" contenteditable="true" data-lang="uk" role="textbox"></div>
-            </div>
-            <!-- Real Zakupka Screenshot 4: Checkbox `☐ Опис (російською мовою)` -->
-            <div class="field" style="margin-top: 8px;">
-              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
-                <input type="checkbox" id="zk_desc_ru_cb" name="product[has_desc_ru]"> Опис (російською мовою)
-              </label>
-            </div>
-            <div id="zk_desc_ru_wrap" class="field" style="display:none;">
-              <label>Опис (російською мовою)</label>
-              <div id="zk_desc_ru" class="rte-box" contenteditable="true" data-lang="ru" role="textbox"></div>
-            </div>
-            <div class="field">
-              <label for="zk_keywords">Ключові слова</label>
-              <input type="text" id="zk_keywords" name="product[keywords]" placeholder="ключові слова через кому">
-            </div>
-          </div>
-
-          <div class="panel">
-            <h2>Рубрика в каталозі Zakupka.com</h2>
-            <div class="field">
-              <label>Рубрика в каталозі Zakupka.com *</label>
-              <div class="inline-row">
-                <div id="zk_rubric_display" class="rubric-display" data-selected-rubric="true">Не обрано</div>
+            <div class="panel" id="zk-rubric-panel">
+              <h2>Рубрика в каталозі Zakupka.com</h2>
+              <div class="field" id="zk-rubric-field">
+                <label>Рубрика *</label>
+                <div class="inline-row">
+                  <button type="button" id="zk_manual_rubric_btn" class="btn-secondary">Вибрати рубрику</button>
+                  <span style="font-size:13px;color:#64748b;">або</span>
+                  <button type="button" id="zk_auto_rubric_btn" class="btn-secondary">Підібрати автоматично</button>
+                </div>
+                <div id="zk_rubric_required_msg" class="field-error field-error-msg">Поле обов'язкове до заповнення</div>
+                <div id="zk_rubric_display" class="rubric-display" data-selected-rubric="true" style="display:none;margin-top:8px;"></div>
                 <input type="hidden" id="zk_rubric_value" name="product[rubric]" value="">
-                <button type="button" id="zk_auto_rubric_btn" class="btn-secondary">Автопідбір</button>
-                <button type="button" id="zk_manual_rubric_btn" class="btn-secondary">Вибрати вручну</button>
+                <div id="zk_rubric_suggestions" class="rubric-suggestions" data-rubric-suggestions="true"></div>
               </div>
-              <div id="zk_rubric_suggestions" class="rubric-suggestions" data-rubric-suggestions="true"></div>
-            </div>
 
-            <div data-section="specs" style="margin-top: 14px;">
-              <h3 style="font-size:14px;margin:0 0 10px;color:#0f172a;">Характеристики рубрики</h3>
-              <div id="zk-dynamic-specs">
-                <p style="color:#64748b;font-size:13px;margin:0;">Оберіть рубрику вище для завантаження фільтрів та характеристик...</p>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div>
-          <!-- Screenshot 2: Ціна + Націнка + ☑ Оптові ціни (5 rows) + Вказати розмір мінімального замовлення -->
-          <div class="panel">
-            <h2>Ціна та оптові ціни</h2>
-            <div class="row-2">
-              <div class="field">
-                <label for="zk_price">Ціна, грн *</label>
-                <input type="number" id="zk_price" name="product[price]" step="0.01" required placeholder="0">
-              </div>
-              <div class="field">
-                <label for="zk_markup">Націнка, %</label>
-                <input type="number" id="zk_markup" name="product[markup]" step="0.1" placeholder="">
-              </div>
-            </div>
-            <div class="field">
-              <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
-                <input type="checkbox" id="zk_wholesale_toggle" name="product[has_wholesale]"> Оптові ціни
-              </label>
-              <div id="zk_wholesale_section" class="wholesale-box" data-wholesale="true">
-                <div id="zk_wholesale_rows">
-                  <div class="zk-ws-row"><input type="number" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" class="ws-qty"> <span>шт.</span></div>
-                  <div class="zk-ws-row"><input type="number" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" class="ws-qty"> <span>шт.</span></div>
-                  <div class="zk-ws-row"><input type="number" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" class="ws-qty"> <span>шт.</span></div>
-                  <div class="zk-ws-row"><input type="number" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" class="ws-qty"> <span>шт.</span></div>
-                  <div class="zk-ws-row"><input type="number" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" class="ws-qty"> <span>шт.</span></div>
+              <div data-section="specs" style="margin-top: 14px;">
+                <h3 style="font-size:14px;margin:0 0 10px;color:#0f172a;">Характеристики рубрики</h3>
+                <div id="zk-dynamic-specs">
+                  <p style="color:#64748b;font-size:13px;margin:0;">Оберіть рубрику вище для завантаження фільтрів та характеристик...</p>
                 </div>
               </div>
-              <div>
-                <a href="javascript:void(0)" id="zk_min_order_link" class="link-action">Вказати розмір мінімального замовлення</a>
+            </div>
+          </div>
+
+          <div>
+            <!-- Real Zakupka Ціна + Націнка + ☑ Оптові ціни (5 sibling rows OUTSIDE checkbox wrapper!) + Мінімальне замовлення >= 2 -->
+            <div class="panel">
+              <h2>Ціна та оптові ціни</h2>
+              <div class="row-2">
+                <div class="field">
+                  <label for="zk_price">Ціна, грн *</label>
+                  <input type="number" id="zk_price" name="price" step="0.01" required placeholder="">
+                </div>
+                <div class="field">
+                  <label for="zk_markup">Націнка, %</label>
+                  <input type="number" id="zk_markup" name="markup" step="0.1" placeholder="">
+                </div>
               </div>
-              <div id="zk_min_order_wrap" class="field" style="display:none;margin-top:8px;">
-                <label for="zk_min_order">Мінімальне замовлення, шт.</label>
-                <input type="number" id="zk_min_order" name="product[min_order_qty]" min="1" placeholder="">
+              <div class="field" id="zk_wholesale_checkbox_wrap">
+                <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;">
+                  <input type="checkbox" id="zk_wholesale_toggle" name="has_wholesale"> Оптові ціни
+                </label>
+              </div>
+              <!-- 5 sibling wholesale rows OUTSIDE the checkbox .field wrapper! -->
+              <div id="zk_wholesale_section" class="wholesale-box">
+                <div id="zk_wholesale_rows">
+                  <div class="zk-ws-row"><input type="number" name="wholesale_price_0" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" name="wholesale_qty_0" class="ws-qty"> <span>шт.</span></div>
+                  <div class="zk-ws-row"><input type="number" name="wholesale_price_1" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" name="wholesale_qty_1" class="ws-qty"> <span>шт.</span></div>
+                  <div class="zk-ws-row"><input type="number" name="wholesale_price_2" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" name="wholesale_qty_2" class="ws-qty"> <span>шт.</span></div>
+                  <div class="zk-ws-row"><input type="number" name="wholesale_price_3" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" name="wholesale_qty_3" class="ws-qty"> <span>шт.</span></div>
+                  <div class="zk-ws-row"><input type="number" name="wholesale_price_4" class="ws-price"> <span>грн при мін. замовленні</span> <input type="number" name="wholesale_qty_4" class="ws-qty"> <span>шт.</span></div>
+                </div>
+              </div>
+              <div class="field">
+                <div>
+                  <a href="javascript:void(0)" id="zk_min_order_link" class="link-action">Вказати розмір мінімального замовлення</a>
+                </div>
+                <div id="zk_min_order_wrap" class="field" style="display:none;margin-top:8px;">
+                  <label for="zk_min_order">Мінімальне замовлення, шт.</label>
+                  <input type="number" id="zk_min_order" name="min_order_qty" min="2" placeholder="">
+                  <div id="zk_min_order_err" class="field-error field-error-msg" style="display:none;">Значення має бути не менше 2</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h2>Наявність та папка на сайті</h2>
+              <div class="field">
+                <label>Наявність *</label>
+                <div class="segmented-bar" id="zk_availability_bar" role="radiogroup" aria-label="Наявність">
+                  <button type="button" data-avail="in_stock" role="radio">В наявності</button>
+                  <button type="button" data-avail="out_of_stock" role="radio">Немає в наявності</button>
+                  <button type="button" data-avail="on_order" role="radio">Під замовлення</button>
+                </div>
+                <input type="hidden" id="zk_availability_val" name="product[availability]" value="">
+              </div>
+              <div class="field">
+                <label for="zk_stock_qty">Залишок</label>
+                <input type="number" id="zk_stock_qty" name="product[stock_quantity]" placeholder="">
+              </div>
+              <div class="field">
+                <label>Папка на сайті</label>
+                <div>
+                  <a href="javascript:void(0)" id="zk_folder_link" class="folder-link" data-folder-trigger="true">📁 Коренева папка</a>
+                  <input type="hidden" id="zk_folder_value" name="product[folder]" value="">
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <h2>Фото</h2>
+              <div class="field">
+                <label for="zk_photos">Завантажити фото</label>
+                <input type="file" id="zk_photos" name="photos[]" multiple accept="image/*">
+                <div id="zk-photo-preview" class="photo-list">Файли не обрано</div>
               </div>
             </div>
           </div>
+        </div>
+      </div>
 
-          <!-- Screenshot 3: Фото + Наявність (segmented) + Залишок + Папка на сайті (`📁 Коренева папка`) -->
-          <div class="panel">
-            <h2>Наявність та папка на сайті</h2>
+      <!-- TAB 2: ДОДАТКОВЕ -->
+      <div id="tab-additional" class="tab-pane" data-tab-panel="additional" role="tabpanel">
+        <div class="panel">
+          <h2>Додаткові характеристики та габарити</h2>
+          <div class="row-2">
             <div class="field">
-              <label>Наявність *</label>
-              <div class="segmented-bar" id="zk_availability_bar" role="radiogroup" aria-label="Наявність">
-                <button type="button" data-avail="in_stock" role="radio">В наявності</button>
-                <button type="button" data-avail="out_of_stock" role="radio">Немає в наявності</button>
-                <button type="button" data-avail="on_order" role="radio">Під замовлення</button>
-              </div>
-              <input type="hidden" id="zk_availability_val" name="product[availability]" value="">
+              <label for="zk_gtin">GTIN (штрихкод EAN/UPC)</label>
+              <input type="text" id="zk_gtin" name="additional[gtin]" placeholder="Заповнюйте лише якщо є">
             </div>
             <div class="field">
-              <label for="zk_stock_qty">Залишок</label>
-              <input type="number" id="zk_stock_qty" name="product[stock_quantity]" placeholder="">
+              <label for="zk_mpn">MPN (Код виробника товару)</label>
+              <input type="text" id="zk_mpn" name="additional[mpn]" placeholder="Код виробника">
+            </div>
+          </div>
+          <div class="row-2">
+            <div class="field">
+              <label for="zk_length">Довжина, см</label>
+              <input type="number" id="zk_length" name="additional[length_cm]" step="0.1" placeholder="">
             </div>
             <div class="field">
-              <label>Папка на сайті</label>
-              <div>
-                <a href="javascript:void(0)" id="zk_folder_link" class="folder-link" data-folder-trigger="true">📁 Коренева папка</a>
-                <input type="hidden" id="zk_folder_value" name="product[folder]" value="">
-              </div>
+              <label for="zk_width">Ширина, см</label>
+              <input type="number" id="zk_width" name="additional[width_cm]" step="0.1" placeholder="">
             </div>
           </div>
-
-          <div class="panel">
-            <h2>Фото</h2>
+          <div class="row-2">
             <div class="field">
-              <label for="zk_photos">Завантажити фото</label>
-              <input type="file" id="zk_photos" name="photos[]" multiple accept="image/*">
-              <div id="zk-photo-preview" class="photo-list">Файли не обрано</div>
+              <label for="zk_height">Висота, см</label>
+              <input type="number" id="zk_height" name="additional[height_cm]" step="0.1" placeholder="">
+            </div>
+            <div class="field">
+              <label for="zk_weight">Вага, кг</label>
+              <input type="number" id="zk_weight" name="additional[weight_kg]" step="0.001" placeholder="">
             </div>
           </div>
+          <div class="field">
+            <label for="zk_packaging">Спосіб упаковки</label>
+            <select id="zk_packaging" name="additional[packaging_type]">
+              <option value="">-- Оберіть спосіб упаковки --</option>
+              <option value="Картонна коробка">Картонна коробка</option>
+              <option value="Пакет Zip-Lock">Пакет Zip-Lock</option>
+              <option value="Блістер">Блістер</option>
+              <option value="Плівка">Плівка</option>
+              <option value="Без упаковки">Без упаковки</option>
+            </select>
+          </div>
         </div>
       </div>
-    </div>
 
-    <!-- TAB 2: ДОДАТКОВЕ -->
-    <div id="tab-additional" class="tab-pane" data-tab-panel="additional" role="tabpanel">
+      <!-- TAB 3: СУПУТНІ ТОВАРИ -->
+      <div id="tab-related" class="tab-pane" data-tab-panel="related" role="tabpanel">
+        <div class="panel">
+          <h2>Супутні товари</h2>
+          <div class="field">
+            <label for="zk_related_search">Пошук супутніх товарів у вашому магазині</label>
+            <input type="text" id="zk_related_search" name="related_search" placeholder="Введіть назву товару...">
+          </div>
+          <div id="zk_related_results">
+            <label class="related-item"><input type="checkbox" value="NFC наклейка кругла NTAG215"> NFC наклейка кругла NTAG215</label>
+            <label class="related-item"><input type="checkbox" value="Чохол-картхолдер для NFC картки"> Чохол-картхолдер для NFC картки</label>
+            <label class="related-item"><input type="checkbox" value="Настільна підставка під NFC візитку"> Настільна підставка під NFC візитку</label>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: МЕТА-ТЕГИ -->
+      <div id="tab-meta" class="tab-pane" data-tab-panel="meta" role="tabpanel">
+        <div class="panel">
+          <h2>SEO Мета-теги</h2>
+          <div class="field">
+            <label for="zk_meta_title">Meta Title</label>
+            <input type="text" id="zk_meta_title" name="meta[title]" placeholder="SEO заголовок сторінки">
+          </div>
+          <div class="field">
+            <label for="zk_meta_desc">Meta Description</label>
+            <textarea id="zk_meta_desc" name="meta[description]" rows="4" placeholder="SEO опис сторінки..."></textarea>
+          </div>
+          <div class="field">
+            <label for="zk_meta_keywords">Meta Keywords</label>
+            <input type="text" id="zk_meta_keywords" name="meta[keywords]" placeholder="ключові слова через кому">
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 5: ІНСТРУКЦІЇ -->
+      <div id="tab-instructions" class="tab-pane" data-tab-panel="instructions" role="tabpanel">
+        <div class="panel">
+          <h2>Інструкції для покупця</h2>
+          <div class="field">
+            <label for="zk_instruction">Текст інструкції з використання</label>
+            <textarea id="zk_instruction" name="instruction[text]" rows="6" placeholder="Покрокова інструкція..."></textarea>
+          </div>
+        </div>
+      </div>
+
       <div class="panel">
-        <h2>Додаткові характеристики та габарити</h2>
-        <div class="row-2">
-          <div class="field">
-            <label for="zk_gtin">GTIN (штрихкод EAN/UPC)</label>
-            <input type="text" id="zk_gtin" name="additional[gtin]" placeholder="Заповнюйте лише якщо є">
-          </div>
-          <div class="field">
-            <label for="zk_mpn">MPN (Код виробника товару)</label>
-            <input type="text" id="zk_mpn" name="additional[mpn]" placeholder="Код виробника">
-          </div>
-        </div>
-        <div class="row-2">
-          <div class="field">
-            <label for="zk_length">Довжина, см</label>
-            <input type="number" id="zk_length" name="additional[length_cm]" step="0.1" placeholder="">
-          </div>
-          <div class="field">
-            <label for="zk_width">Ширина, см</label>
-            <input type="number" id="zk_width" name="additional[width_cm]" step="0.1" placeholder="">
-          </div>
-        </div>
-        <div class="row-2">
-          <div class="field">
-            <label for="zk_height">Висота, см</label>
-            <input type="number" id="zk_height" name="additional[height_cm]" step="0.1" placeholder="">
-          </div>
-          <div class="field">
-            <label for="zk_weight">Вага, кг</label>
-            <input type="number" id="zk_weight" name="additional[weight_kg]" step="0.001" placeholder="">
-          </div>
-        </div>
-        <div class="field">
-          <label for="zk_packaging">Спосіб упаковки</label>
-          <select id="zk_packaging" name="additional[packaging_type]">
-            <option value="">-- Оберіть спосіб упаковки --</option>
-            <option value="Картонна коробка">Картонна коробка</option>
-            <option value="Пакет Zip-Lock">Пакет Zip-Lock</option>
-            <option value="Блістер">Блістер</option>
-            <option value="Плівка">Плівка</option>
-            <option value="Без упаковки">Без упаковки</option>
-          </select>
+        <div class="actions">
+          <button type="button" id="zk_save_only" class="btn btn-draft" data-save-mode="draft">Зберегти</button>
+          <button type="button" id="zk_save_close" class="btn btn-publish" style="background:#0f766e;" data-save-mode="publish">Зберегти та закрити</button>
         </div>
       </div>
-    </div>
+    </form>
 
-    <!-- TAB 3: СУПУТНІ ТОВАРИ -->
-    <div id="tab-related" class="tab-pane" data-tab-panel="related" role="tabpanel">
-      <div class="panel">
-        <h2>Супутні товари</h2>
-        <div class="field">
-          <label for="zk_related_search">Пошук супутніх товарів у вашому магазині</label>
-          <input type="text" id="zk_related_search" name="related_search" placeholder="Введіть назву товару...">
-        </div>
-        <div id="zk_related_results">
-          <label class="related-item"><input type="checkbox" value="NFC наклейка кругла NTAG215"> NFC наклейка кругла NTAG215</label>
-          <label class="related-item"><input type="checkbox" value="Чохол-картхолдер для NFC картки"> Чохол-картхолдер для NFC картки</label>
-          <label class="related-item"><input type="checkbox" value="Настільна підставка під NFC візитку"> Настільна підставка під NFC візитку</label>
-        </div>
-      </div>
+    <div id="save-success-banner">
+      <strong>✓ Товар успішно збережено на Zakupka.com!</strong>
+      <pre id="submitted-payload"></pre>
     </div>
-
-    <!-- TAB 4: МЕТА-ТЕГИ -->
-    <div id="tab-meta" class="tab-pane" data-tab-panel="meta" role="tabpanel">
-      <div class="panel">
-        <h2>SEO Мета-теги</h2>
-        <div class="field">
-          <label for="zk_meta_title">Meta Title</label>
-          <input type="text" id="zk_meta_title" name="meta[title]" placeholder="SEO заголовок сторінки">
-        </div>
-        <div class="field">
-          <label for="zk_meta_desc">Meta Description</label>
-          <textarea id="zk_meta_desc" name="meta[description]" rows="4" placeholder="SEO опис сторінки..."></textarea>
-        </div>
-        <div class="field">
-          <label for="zk_meta_keywords">Meta Keywords</label>
-          <input type="text" id="zk_meta_keywords" name="meta[keywords]" placeholder="ключові слова через кому">
-        </div>
-      </div>
-    </div>
-
-    <!-- TAB 5: ІНСТРУКЦІЇ -->
-    <div id="tab-instructions" class="tab-pane" data-tab-panel="instructions" role="tabpanel">
-      <div class="panel">
-        <h2>Інструкції для покупця</h2>
-        <div class="field">
-          <label for="zk_instruction">Текст інструкції з використання</label>
-          <textarea id="zk_instruction" name="instruction[text]" rows="6" placeholder="Покрокова інструкція..."></textarea>
-        </div>
-      </div>
-    </div>
-
-    <div class="panel">
-      <div class="actions">
-        <button type="button" id="zk_save_only" class="btn btn-draft" data-save-mode="draft">Зберегти</button>
-        <button type="button" id="zk_save_close" class="btn btn-publish" style="background:#0f766e;" data-save-mode="publish">Зберегти та закрити</button>
-      </div>
-    </div>
-  </form>
-
-  <div id="save-success-banner">
-    <strong>✓ Товар успішно збережено на Zakupka.com!</strong>
-    <pre id="submitted-payload"></pre>
   </div>
 </div>
 
@@ -1339,21 +1384,32 @@ def _zakupka_sandbox() -> str:
   </div>
 </div>
 
-<!-- Manual 2-Level Category Tree Modal -->
+<!-- Manual 3-Level Category Tree Modal (`Вибрати рубрику`) -->
 <div id="zk-rubric-modal" class="modal-backdrop" data-rubric-modal="true" role="dialog">
   <div class="modal-card">
     <h3 style="margin-top:0;">Вибір рубрики в каталозі Zakupka.com</h3>
+    <div style="margin-bottom:10px;">
+      <input type="search" id="zk-rubric-modal-search" placeholder="Пошук рубрики..." style="width:100%;padding:8px 10px;border:1px solid #cbd5e1;border-radius:7px;font-size:13px;">
+    </div>
+    <div id="zk-tree-search-results" data-tree-level="search" style="display:none;">
+      <div style="font-size:12px;color:#64748b;margin-bottom:4px;">Результати пошуку:</div>
+      <ul id="zk-tree-search-list" class="tree-list"></ul>
+    </div>
     <div id="zk-tree-level-1" data-tree-level="1">
       <div style="font-size:12px;color:#64748b;margin-bottom:4px;">Рівень 1 · Оберіть розділ:</div>
       <ul class="tree-list">
-        <li><button type="button" data-rubric-node="electronics_biz" data-leaf="false">Електроніка та бізнес ›</button></li>
-        <li><button type="button" data-rubric-node="clothing" data-leaf="false">Одяг та взуття ›</button></li>
+        <li><button type="button" data-rubric-node="business_ads" data-leaf="false">Бізнес та реклама ›</button></li>
+        <li><button type="button" data-rubric-node="electronics" data-leaf="false">Електроніка та техніка ›</button></li>
         <li><button type="button" data-rubric-node="home_garden" data-leaf="false">Дім і сад ›</button></li>
       </ul>
     </div>
     <div id="zk-tree-level-2" data-tree-level="2" style="display:none;">
-      <div style="font-size:12px;color:#64748b;margin-bottom:4px;">Рівень 2 · Оберіть рубрику:</div>
+      <div style="font-size:12px;color:#64748b;margin-bottom:4px;">Рівень 2 · Оберіть підрозділ:</div>
       <ul id="zk-tree-level-2-list" class="tree-list"></ul>
+    </div>
+    <div id="zk-tree-level-3" data-tree-level="3" style="display:none;">
+      <div style="font-size:12px;color:#64748b;margin-bottom:4px;">Рівень 3 · Оберіть рубрику:</div>
+      <ul id="zk-tree-level-3-list" class="tree-list"></ul>
     </div>
     <div class="actions" style="justify-content:flex-end;">
       <button type="button" id="zk-rubric-modal-close" class="btn btn-draft">Скасувати</button>
@@ -1373,16 +1429,38 @@ def _zakupka_sandbox() -> str:
 
 <script>
   const ZK_UK_CHAR_RX = /[\\u0456\\u0457\\u0454\\u0491\\u0406\\u0407\\u0404\\u0490]/;
-  const ZK_TREE = {{
-    electronics_biz: [
-      {{ value: 'nfc_cards', label: 'NFC картки та візитки' }},
-      {{ value: 'audio_headphones', label: 'Навушники та гарнітури' }},
-      {{ value: 'powerbanks', label: 'Павербанки та зарядні пристрої' }}
+
+  // Real 3-Level Category Tree:
+  // Бізнес та реклама -> Поліграфія та картки -> Пластикові та NFC картки
+  const ZK_TREE_L2 = {{
+    business_ads: [
+      {{ id: 'polygraphy_cards', label: 'Поліграфія та картки' }},
+      {{ id: 'promo_souvenirs', label: 'Рекламна продукція та сувеніри' }}
     ],
-    clothing: [
-      {{ value: 'clothing_general', label: 'Одяг повсякденний' }}
+    electronics: [
+      {{ id: 'audio_devices', label: 'Аудіотехніка та аксесуари' }},
+      {{ id: 'mobile_power', label: 'Зарядні пристрої та павербанки' }}
     ],
     home_garden: [
+      {{ id: 'home_office', label: 'Офісне приладдя' }}
+    ]
+  }};
+
+  const ZK_TREE_L3 = {{
+    polygraphy_cards: [
+      {{ value: 'nfc_cards', label: 'Пластикові та NFC картки' }},
+      {{ value: 'office_promo', label: 'Візитки паперові' }}
+    ],
+    promo_souvenirs: [
+      {{ value: 'office_promo', label: 'Офісні та рекламні товари' }}
+    ],
+    audio_devices: [
+      {{ value: 'audio_headphones', label: 'Навушники та гарнітури' }}
+    ],
+    mobile_power: [
+      {{ value: 'powerbanks', label: 'Павербанки та зарядні пристрої' }}
+    ],
+    home_office: [
       {{ value: 'office_promo', label: 'Офісні та рекламні товари' }}
     ]
   }};
@@ -1410,17 +1488,17 @@ def _zakupka_sandbox() -> str:
     office_promo: [
       {{ id: 'zk_spec_country', label: 'Країна виробник', type: 'select', required: true, options: ['Україна', 'Китай', 'Польща'] }},
       {{ id: 'zk_spec_condition', label: 'Стан', type: 'select', required: true, options: ['Новий', 'Вживаний'] }}
-    ],
-    clothing_general: [
-      {{ id: 'zk_spec_condition', label: 'Стан', type: 'select', required: true, options: ['Новий', 'Вживаний'] }}
     ]
   }};
 
   const qs = new URLSearchParams(window.location.search);
   let currentPlan = qs.get('plan') === 'free' ? 'free' : 'paid';
   const autopickEmpty = qs.get('autopick') === 'empty';
+  const searchEmpty = qs.get('search') === 'empty';
   let paidTabClickedOnFree = false;
+  let minOrderClicked = false;
   let selectedRubricLabel = '';
+  let rubricPathTraversed = [];
   let pendingRubric = null;
   let pendingFolder = '';
 
@@ -1490,14 +1568,27 @@ def _zakupka_sandbox() -> str:
     document.getElementById('zk_desc_ru_wrap').style.display = e.target.checked ? 'block' : 'none';
   }});
 
-  // Wholesale prices checkbox (5 rows)
+  // Wholesale prices checkbox (5 sibling rows OUTSIDE checkbox wrapper)
   document.getElementById('zk_wholesale_toggle').addEventListener('change', (e) => {{
     document.getElementById('zk_wholesale_section').style.display = e.target.checked ? 'block' : 'none';
   }});
 
-  // Min order quantity link
+  // Min order quantity link + live >= 2 validation
+  const minOrderInput = document.getElementById('zk_min_order');
+  const minOrderErr = document.getElementById('zk_min_order_err');
   document.getElementById('zk_min_order_link').addEventListener('click', () => {{
+    minOrderClicked = true;
     document.getElementById('zk_min_order_wrap').style.display = 'block';
+  }});
+  minOrderInput.addEventListener('input', () => {{
+    const raw = minOrderInput.value.trim();
+    if (raw !== '' && Number(raw) < 2) {{
+      minOrderErr.style.display = 'block';
+      minOrderInput.setAttribute('aria-invalid', 'true');
+    }} else {{
+      minOrderErr.style.display = 'none';
+      minOrderInput.removeAttribute('aria-invalid');
+    }}
   }});
 
   // Folder modal (`📁 Коренева папка`)
@@ -1551,7 +1642,10 @@ def _zakupka_sandbox() -> str:
   const dynSpecs = document.getElementById('zk-dynamic-specs');
   function selectRubric(value, label) {{
     document.getElementById('zk_rubric_value').value = value;
-    document.getElementById('zk_rubric_display').textContent = label;
+    const disp = document.getElementById('zk_rubric_display');
+    disp.textContent = label;
+    disp.style.display = 'block';
+    document.getElementById('zk_rubric_required_msg').style.display = 'none';
     selectedRubricLabel = label;
     dynSpecs.innerHTML = '';
     const schema = ZK_SPEC_SCHEMAS[value];
@@ -1594,7 +1688,7 @@ def _zakupka_sandbox() -> str:
     }}
   }}
 
-  // Автопідбір
+  // `Підібрати автоматично`
   document.getElementById('zk_auto_rubric_btn').addEventListener('click', () => {{
     const box = document.getElementById('zk_rubric_suggestions');
     if (autopickEmpty) {{
@@ -1604,7 +1698,7 @@ def _zakupka_sandbox() -> str:
     }}
     box.innerHTML = '<div style="font-size:12px;font-weight:700;color:#0f766e;">Підібрані рубрики:</div>';
     const candidates = [
-      {{ value: 'nfc_cards', label: 'NFC картки та візитки' }},
+      {{ value: 'nfc_cards', label: 'Пластикові та NFC картки' }},
       {{ value: 'office_promo', label: 'Офісні та рекламні товари' }},
       {{ value: 'audio_headphones', label: 'Навушники та гарнітури' }}
     ];
@@ -1622,40 +1716,117 @@ def _zakupka_sandbox() -> str:
     box.style.display = 'block';
   }});
 
-  // Manual 2-level tree modal
+  // Manual 3-level tree modal (`Вибрати рубрику`)
   const rubricModal = document.getElementById('zk-rubric-modal');
+  const searchInput = document.getElementById('zk-rubric-modal-search');
+  const searchBox = document.getElementById('zk-tree-search-results');
+  const searchList = document.getElementById('zk-tree-search-list');
   const lvl1Box = document.getElementById('zk-tree-level-1');
   const lvl2Box = document.getElementById('zk-tree-level-2');
   const lvl2List = document.getElementById('zk-tree-level-2-list');
+  const lvl3Box = document.getElementById('zk-tree-level-3');
+  const lvl3List = document.getElementById('zk-tree-level-3-list');
   const rubricConfirmBtn = document.getElementById('zk-rubric-modal-confirm');
 
   document.getElementById('zk_manual_rubric_btn').addEventListener('click', () => {{
     pendingRubric = null;
+    rubricPathTraversed = [];
     rubricConfirmBtn.disabled = true;
+    searchInput.value = '';
+    searchBox.style.display = 'none';
     lvl1Box.style.display = 'block';
     lvl2Box.style.display = 'none';
+    lvl3Box.style.display = 'none';
     rubricModal.classList.add('open');
   }});
+
   document.getElementById('zk-rubric-modal-close').addEventListener('click', () => {{
     rubricModal.classList.remove('open');
   }});
+
+  searchInput.addEventListener('input', () => {{
+    const q = searchInput.value.trim().toLowerCase();
+    if (!q) {{
+      searchBox.style.display = 'none';
+      lvl1Box.style.display = 'block';
+      return;
+    }}
+    lvl1Box.style.display = 'none';
+    lvl2Box.style.display = 'none';
+    lvl3Box.style.display = 'none';
+    searchList.innerHTML = '';
+    searchBox.style.display = 'block';
+    if (searchEmpty) {{
+      searchList.innerHTML = '<li style="font-size:12px;color:#64748b;">Нічого не знайдено</li>';
+      return;
+    }}
+    const allLeaves = Object.values(ZK_TREE_L3).flat();
+    const matches = allLeaves.filter(item => item.label.toLowerCase().includes(q));
+    if (!matches.length) {{
+      searchList.innerHTML = '<li style="font-size:12px;color:#64748b;">Нічого не знайдено</li>';
+      return;
+    }}
+    for (const leaf of matches) {{
+      const li = document.createElement('li');
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.rubricNode = leaf.value;
+      b.dataset.leaf = 'true';
+      b.textContent = leaf.label;
+      b.addEventListener('click', () => {{
+        searchList.querySelectorAll('button').forEach(x => x.classList.remove('selected'));
+        b.classList.add('selected');
+        pendingRubric = leaf;
+        rubricConfirmBtn.disabled = false;
+      }});
+      li.appendChild(b);
+      searchList.appendChild(li);
+    }}
+  }});
+
   lvl1Box.querySelectorAll('button[data-rubric-node]').forEach(btn => {{
     btn.addEventListener('click', () => {{
       const branch = btn.dataset.rubricNode;
-      const children = ZK_TREE[branch] || [];
+      rubricPathTraversed = [btn.textContent.replace('›', '').trim()];
+      pendingRubric = null;
+      rubricConfirmBtn.disabled = true;
+      lvl3Box.style.display = 'none';
+      lvl3List.innerHTML = '';
+      const l2Items = ZK_TREE_L2[branch] || [];
       lvl2List.innerHTML = '';
-      for (const ch of children) {{
+      for (const mid of l2Items) {{
         const li = document.createElement('li');
         const b = document.createElement('button');
         b.type = 'button';
-        b.dataset.rubricNode = ch.value;
-        b.dataset.leaf = 'true';
-        b.textContent = ch.label;
+        b.dataset.rubricNode = mid.id;
+        b.dataset.leaf = 'false';
+        b.textContent = mid.label + ' ›';
         b.addEventListener('click', () => {{
           lvl2List.querySelectorAll('button').forEach(x => x.classList.remove('selected'));
           b.classList.add('selected');
-          pendingRubric = ch;
-          rubricConfirmBtn.disabled = false;
+          rubricPathTraversed = [rubricPathTraversed[0], mid.label];
+          pendingRubric = null;
+          rubricConfirmBtn.disabled = true;
+          const l3Items = ZK_TREE_L3[mid.id] || [];
+          lvl3List.innerHTML = '';
+          for (const leaf of l3Items) {{
+            const li3 = document.createElement('li');
+            const b3 = document.createElement('button');
+            b3.type = 'button';
+            b3.dataset.rubricNode = leaf.value;
+            b3.dataset.leaf = 'true';
+            b3.textContent = leaf.label;
+            b3.addEventListener('click', () => {{
+              lvl3List.querySelectorAll('button').forEach(x => x.classList.remove('selected'));
+              b3.classList.add('selected');
+              rubricPathTraversed = [rubricPathTraversed[0], mid.label, leaf.label];
+              pendingRubric = leaf;
+              rubricConfirmBtn.disabled = false;
+            }});
+            li3.appendChild(b3);
+            lvl3List.appendChild(li3);
+          }}
+          lvl3Box.style.display = 'block';
         }});
         li.appendChild(b);
         lvl2List.appendChild(li);
@@ -1663,6 +1834,7 @@ def _zakupka_sandbox() -> str:
       lvl2Box.style.display = 'block';
     }});
   }});
+
   rubricConfirmBtn.addEventListener('click', () => {{
     if (pendingRubric) {{
       selectRubric(pendingRubric.value, pendingRubric.label);
@@ -1731,8 +1903,18 @@ def _zakupka_sandbox() -> str:
       errors.push("Поле 'Ціна' є обов'язковим");
     }}
 
+    // Enforce Zakupka real Minimum Order >= 2 rule!
+    const minOrderRaw = minOrderInput.value.trim();
+    if (minOrderRaw !== '' && Number(minOrderRaw) < 2) {{
+      minOrderInput.setAttribute('aria-invalid', 'true');
+      minOrderInput.classList.add('is-invalid');
+      minOrderErr.style.display = 'block';
+      errors.push("Мінімальне замовлення: Значення має бути не менше 2");
+    }}
+
     const rubricVal = document.getElementById('zk_rubric_value').value;
     if (!rubricVal) {{
+      document.getElementById('zk_rubric_required_msg').style.display = 'block';
       errors.push("Поле 'Рубрика в каталозі Zakupka.com' є обов'язковим");
     }}
 
@@ -1781,6 +1963,7 @@ def _zakupka_sandbox() -> str:
       plan: currentPlan,
       paid_tab_clicked_on_free: paidTabClickedOnFree,
       saved_as: mode,
+      sidebar_search: document.getElementById('zk_sidebar_search').value,
       product_type: typeVal,
       sku: document.getElementById('zk_sku').value.trim(),
       title_uk: titleUk.value.trim(),
@@ -1791,10 +1974,12 @@ def _zakupka_sandbox() -> str:
       keywords: document.getElementById('zk_keywords').value.trim(),
       price: Number(priceEl.value),
       markup: document.getElementById('zk_markup').value.trim(),
-      min_order_qty: document.getElementById('zk_min_order').value.trim(),
+      min_order_clicked: minOrderClicked,
+      min_order_qty: minOrderRaw,
       wholesale_prices: wholesaleTiers,
       rubric: rubricVal,
       rubric_label: selectedRubricLabel,
+      rubric_path: rubricPathTraversed,
       specs: specs,
       folder_group: document.getElementById('zk_folder_value').value,
       availability: availVal,

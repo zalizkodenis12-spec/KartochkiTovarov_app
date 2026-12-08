@@ -123,7 +123,7 @@ class RawProductInput(BaseModel):
     raw_images: list[str] = Field(default_factory=list)
     in_stock: bool = True
     stock_quantity: int | None = None
-    min_order_qty: int = 1
+    min_order_qty: int | None = None
     wholesale_prices: list[WholesaleTier] = Field(default_factory=list)
     product_type: str = "product"  # "product" | "service"
     availability_status: str = "in_stock"  # "in_stock" | "on_order" | "out_of_stock"
@@ -152,7 +152,7 @@ class GeneratedCardData(BaseModel):
     currency: str = "UAH"
     in_stock: bool = True
     stock_quantity: int | None = None
-    min_order_qty: int = 1
+    min_order_qty: int | None = None
     keywords_uk: list[str] = Field(default_factory=list)
     keywords_ru: list[str] = Field(default_factory=list)
     specs: dict[str, str] = Field(default_factory=dict)

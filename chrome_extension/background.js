@@ -1,5 +1,5 @@
 /**
- * CartoApp Chrome Extension v2.2.0 — Manifest V3 Background Service Worker.
+ * CartoApp Chrome Extension v2.3.0 — Manifest V3 Background Service Worker.
  * Connects directly to CartoApp WebSocket (/ws/runner) and executes live,
  * strictly-isolated, self-healing product card autofill inside the user's Chrome.
  */
@@ -242,7 +242,7 @@ function sendHeartbeat() {
   sendJson({
     type: 'heartbeat',
     cdp_connected: true,
-    browser_info: 'Chrome-розширення CartoApp v2.2 (Ваш Chrome)',
+    browser_info: 'Chrome-розширення CartoApp v2.3 (Ваш Chrome)',
   });
 }
 
@@ -583,7 +583,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         serverHttpUrl: activeConfig.serverHttpUrl,
         displayName: activeConfig.displayName,
-        browserInfo: 'Chrome-розширення CartoApp v2.2 (Ваш Chrome)',
+        browserInfo: 'Chrome-розширення CartoApp v2.3 (Ваш Chrome)',
         lastError,
         lastJobSummary,
       });
@@ -601,7 +601,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         connected: wsConnected,
         serverHttpUrl: (activeConfig && activeConfig.serverHttpUrl) || '',
         displayName: (activeConfig && activeConfig.displayName) || '',
-        browserInfo: 'Chrome-розширення CartoApp v2.2 (Ваш Chrome)',
+        browserInfo: 'Chrome-розширення CartoApp v2.3 (Ваш Chrome)',
         lastError,
         lastJobSummary,
       });

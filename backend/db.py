@@ -551,7 +551,20 @@ class Database:
                             json.dumps(it.get("raw_specs") or {}, ensure_ascii=False),
                             json.dumps(it.get("raw_images") or [], ensure_ascii=False),
                             json.dumps(
-                                {k: it[k] for k in _EXTRA_RAW_KEYS if k in it and it[k] is not None},
+                                {
+                                    k: it[k]
+                                    for k in _EXTRA_RAW_KEYS
+                                    if k in it
+                                    and it[k] is not None
+                                    and (
+                                        k != "min_order_qty"
+                                        or (
+                                            not isinstance(it[k], bool)
+                                            and str(it[k]).strip().isdigit()
+                                            and int(it[k]) >= 2
+                                        )
+                                    )
+                                },
                                 ensure_ascii=False,
                             ),
                             now,
@@ -763,12 +776,20 @@ class Database:
             d["folder_group"] = raw_extra.get("folder_group") or ""
             d["stock_quantity"] = raw_extra.get("stock_quantity")
             raw_min_qty = raw_extra.get("min_order_qty")
-            d["min_order_qty"] = int(raw_min_qty) if raw_min_qty and int(raw_min_qty) >= 1 else 1
+            parsed_min_qty: int | None = None
+            if raw_min_qty is not None and not isinstance(raw_min_qty, bool):
+                try:
+                    mv = int(raw_min_qty)
+                    if mv >= 2:
+                        parsed_min_qty = mv
+                except (ValueError, TypeError):
+                    parsed_min_qty = None
+            d["min_order_qty"] = parsed_min_qty
             if "in_stock" in raw_extra:
                 d["in_stock"] = bool(raw_extra["in_stock"])
         else:
             d["stock_quantity"] = None
-            d["min_order_qty"] = 1
+            d["min_order_qty"] = None
         d["generated"] = json.loads(d.pop("generated_json", "{}") or "{}")
         d["autofill_result"] = json.loads(d.pop("autofill_result_json", "{}") or "{}")
         return d

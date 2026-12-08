@@ -11,7 +11,9 @@
       const parts = String(manifest.version).split('.');
       versionBadge.textContent = 'v' + (parts.length >= 2 ? parts[0] + '.' + parts[1] : manifest.version);
     }
-  } catch (_e) {}
+  } catch (_e) {
+    if (versionBadge) versionBadge.textContent = 'v2.3';
+  }
 
   function render(st) {
     if (st && st.connected) {

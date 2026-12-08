@@ -71,14 +71,14 @@ def build_raw_product_from_db_item(item: dict[str, Any]) -> RawProductInput:
             stock_qty = None
 
     raw_min_qty = item.get("min_order_qty")
-    min_order_qty = 1
+    min_order_qty: int | None = None
     if raw_min_qty is not None and not isinstance(raw_min_qty, bool):
         try:
             mv = int(raw_min_qty)
-            if mv >= 1:
+            if mv >= 2:
                 min_order_qty = mv
         except (ValueError, TypeError):
-            min_order_qty = 1
+            min_order_qty = None
 
     return RawProductInput(
         raw_title=item.get("raw_title") or "",

@@ -1,17 +1,17 @@
 /**
- * CartoApp Visual Live Autofill Engine v2.2.0 — Real-Form, Universal Translator & Rubric Tree Engine.
+ * CartoApp Visual Live Autofill Engine v2.3.0 — Real-DOM, Universal Translator & Multi-Level Rubric Tree Engine.
  * Deeply tailored for Zakupka.com AND works universally across Prom.ua, Rozetka,
  * Bigl.ua, OLX, Хорошоп, OpenCart, and custom seller cabinets.
  *
  * Features:
+ * - Global Chrome/Sidebar Blacklist (`isOutsideMainForm`) so sidebar search boxes are NEVER touched
+ * - Smart Upward Single-Input Heading Label Walker (`getFieldHeadingLabel`) surviving helper links & wrapper divs
+ * - Bulletproof isolation of `Код товару` (`articul`) vs `Назва (ua)` (`pp_uk`) vs `Назва (ru)` (`pp`)
+ * - Document-wide `Оптові ціни` Strategy A (inline text rows) + B (`name*="wholesale"`) + C (table/add-row)
+ * - Strict `Мінімальне замовлення` guard (`>= 2` ONLY)
  * - Universal Translator Bridge (TRANSLATE_TEXT) for strict RU validation & multilingual sites (EN/PL/DE/FR/ES/CS/RO)
  * - Strict No-Fake-Data policy: empty SKU, MPN, GTIN, Stock, Packaging, and unknown optional specs remain untouched
- * - Account tariff/plan detection (Free vs Paid) + automatic paywall modal safety
- * - Full «Основне» coverage: Тип toggle/radio, Код товару isolation, Bilingual/Multilingual Title & Description
- *   (including ☐ Опис російською мовою checkbox), Price + Zakupka 5-row Wholesale + Min Order Qty,
- *   Deep Rubric Engine (Автопідбір + Search + Multi-Level Category Tree up to 5 levels) + ALL Category Filters,
- *   Folder modal/select + creation, Segmented Availability, Single-upload Photos
- * - Full «Додаткове» tab & Paid-plan tabs («Мета-теги», «Інструкції», «Супутні товари»)
+ * - Deep 6-Level Rubric Engine (`Підібрати автоматично` + `Вибрати рубрику` Tree + Search) + ALL Dynamic Characteristics
  * - 3-attempt Active Error Detection & Self-Healing Save Verification Loop
  */
 (function () {
@@ -130,7 +130,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v2.2 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v2.3 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -317,10 +317,36 @@
     return '';
   }
 
+  function isOutsideMainForm(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest && el.closest('#__cartoapp_live_hud')) return true;
+
+    const chromeAncestor =
+      el.closest &&
+      el.closest(
+        'aside, nav, header, footer, [class*="sidebar"], [class*="left-menu"], [class*="side-menu"], [class*="nav-menu"]'
+      );
+    if (chromeAncestor) {
+      // Allow elements inside an actual modal/dialog unless the chrome ancestor is inside the modal
+      const inModal =
+        el.closest && el.closest('[role="dialog"], .modal, [data-rubric-modal], [data-folder-modal]');
+      if (!inModal || chromeAncestor.contains(inModal) === false) {
+        return true;
+      }
+    }
+
+    const ph = String((el.getAttribute && el.getAttribute('placeholder')) || '');
+    const aria = String((el.getAttribute && el.getAttribute('aria-label')) || '');
+    if (/пошук\s*по\s*розділ|поиск\s*по\s*раздел|search\s*sections/i.test(`${ph} ${aria}`)) {
+      return true;
+    }
+    return false;
+  }
+
   function isSafeLabelSibling(node) {
     if (!node || node.nodeType !== 1) return false;
     const tag = node.tagName;
-    if (/^(H[1-6]|INPUT|SELECT|TEXTAREA|BUTTON|FORM|TABLE|UL|OL)$/.test(tag)) return false;
+    if (/^(H[1-6]|INPUT|SELECT|TEXTAREA|BUTTON|FORM|TABLE|UL|OL|A)$/.test(tag)) return false;
     if (
       node.classList &&
       (node.classList.contains('field') ||
@@ -332,7 +358,21 @@
     }
     if (node.querySelector && node.querySelector('input, select, textarea')) return false;
     const txt = (node.innerText || node.textContent || '').trim();
-    return txt.length > 0 && txt.length <= 90;
+    if (!txt || txt.length > 90) return false;
+    if (/^(як\s+правильно|как\s+правильно|\?+)$/i.test(txt)) return false;
+    return true;
+  }
+
+  function countVisibleTextNumberInputs(container) {
+    if (!container || !container.querySelectorAll) return 0;
+    const list = container.querySelectorAll(
+      'input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]):not([type="submit"]):not([type="button"])'
+    );
+    let count = 0;
+    for (const inp of list) {
+      if (isVisible(inp)) count++;
+    }
+    return count;
   }
 
   function countFormControls(container) {
@@ -340,6 +380,119 @@
     return container.querySelectorAll(
       'input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="submit"]):not([type="button"]), select, textarea'
     ).length;
+  }
+
+  function isIgnoredHelperText(txt) {
+    const clean = String(txt || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return true;
+    if (/^[?*•·\-—]+$/.test(clean)) return true;
+    if (
+      /(як\s+правильно|как\s+правильно|детальніше|подробнее|докладніше|поле\s+обов['’]?язкове|обязательное\s+поле|значення\s+має\s+бути)/i.test(
+        clean
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function extractCleanNodeTextIgnoringLinks(node) {
+    if (!node || node.nodeType !== 1) return '';
+    if (node.tagName === 'A' || node.tagName === 'BUTTON' || node.tagName === 'SCRIPT' || node.tagName === 'STYLE') {
+      return '';
+    }
+    const cls = String(node.className || '').toLowerCase();
+    if (/(tooltip|hint|help|error|invalid-feedback|helper)/.test(cls)) return '';
+
+    const parts = [];
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === 3) {
+        const t = (child.nodeValue || '').replace(/\s+/g, ' ').trim();
+        if (t && !isIgnoredHelperText(t)) parts.push(t);
+      } else if (child.nodeType === 1) {
+        if (/^(A|BUTTON|INPUT|SELECT|TEXTAREA|SCRIPT|STYLE|SVG)$/.test(child.tagName)) continue;
+        if (!isVisible(child)) continue;
+        const cCls = String(child.className || '').toLowerCase();
+        if (/(tooltip|hint|help|error|invalid-feedback|helper)/.test(cCls)) continue;
+        const t = extractCleanNodeTextIgnoringLinks(child);
+        if (t && !isIgnoredHelperText(t)) parts.push(t);
+      }
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  /**
+   * Smart Upward Single-Input Heading Label Walker:
+   * Walks up 1..4 parent elements, STOPPING as soon as a parent contains MORE than 1 visible
+   * text/number input (or is form/main/body/tab-pane). Collects visible heading/label text
+   * while ignoring helper <a> links (e.g. "Як правильно підібрати назву?") and "?" tooltips.
+   */
+  function getFieldHeadingLabel(el) {
+    if (!el || el.nodeType !== 1) return '';
+    let cur = el.parentElement;
+    for (let depth = 1; depth <= 4 && cur && cur.nodeType === 1; depth++) {
+      if (/^(FORM|MAIN|BODY|HTML|TABLE|TBODY)$/.test(cur.tagName)) break;
+      if (
+        cur.classList &&
+        (cur.classList.contains('tab-pane') ||
+          cur.classList.contains('panel') ||
+          cur.getAttribute('role') === 'tabpanel')
+      ) {
+        break;
+      }
+      if (countVisibleTextNumberInputs(cur) > 1) break;
+
+      const found = [];
+      const seen = new Set();
+
+      // 1. Direct text nodes on the container itself
+      for (const child of Array.from(cur.childNodes)) {
+        if (child.nodeType === 3) {
+          const t = (child.nodeValue || '').replace(/\s+/g, ' ').trim();
+          if (t.length >= 2 && t.length <= 80 && !isIgnoredHelperText(t)) {
+            const key = t.toLowerCase();
+            if (!seen.has(key)) {
+              seen.add(key);
+              found.push(t);
+            }
+          }
+        }
+      }
+
+      // 2. Visible heading/label descendants that do NOT contain `el` and are NOT helper links/buttons
+      const labelCandidates = Array.from(
+        cur.querySelectorAll('label, .label, [class*="label"], [class*="title"], th, dt, span, p, div')
+      );
+      for (const node of labelCandidates) {
+        if (node === el || node.contains(el)) continue;
+        if (!isVisible(node)) continue;
+        if (node.closest && node.closest('a, button, [role="button"], [role="radiogroup"], .segmented-bar')) continue;
+        if (node.querySelector && node.querySelector('input, select, textarea, [role="radiogroup"]')) continue;
+        const cls = String(node.className || '').toLowerCase();
+        if (/(tooltip|hint|help|error|invalid-feedback|helper)/.test(cls)) continue;
+        // Skip wrapper divs that simply wrap another label candidate already processed
+        if (
+          node.tagName === 'DIV' &&
+          node.querySelector('label, .label, [class*="label"], [class*="title"], p')
+        ) {
+          continue;
+        }
+        const txt = extractCleanNodeTextIgnoringLinks(node);
+        if (txt.length >= 2 && txt.length <= 85 && !isIgnoredHelperText(txt)) {
+          const key = txt.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            found.push(txt);
+          }
+        }
+      }
+
+      if (found.length > 0) {
+        return found.join(' ').replace(/\s+/g, ' ').trim();
+      }
+      cur = cur.parentElement;
+    }
+    return '';
   }
 
   function getTightFieldContext(el) {
@@ -382,6 +535,12 @@
         parts.push((lblEl.innerText || lblEl.textContent || '').slice(0, 100));
       }
     }
+
+    const headingLabel = getFieldHeadingLabel(el);
+    if (headingLabel) {
+      parts.push(headingLabel);
+    }
+
     return parts.join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
   }
 
@@ -409,13 +568,16 @@
       if (txt && txt.length <= 90) return txt;
     }
     const row = el.closest && el.closest('.field, .form-group, tr, [class*="field"], [class*="spec"], [class*="param"]');
-    if (row) {
+    if (row && countFormControls(row) <= 1) {
       const lbl = row.querySelector('label, th, .label, [class*="label"]');
       if (lbl && lbl !== el) {
         const txt = (lbl.innerText || lbl.textContent || '').replace(/\*/g, '').replace(/\s+/g, ' ').trim();
         if (txt && txt.length <= 90) return txt;
       }
     }
+    const heading = getFieldHeadingLabel(el).replace(/\*/g, '').replace(/\s+/g, ' ').trim();
+    if (heading && heading.length <= 90) return heading;
+
     return (
       el.getAttribute('aria-label') ||
       el.getAttribute('placeholder') ||
@@ -431,12 +593,13 @@
     return queryAllDeep(
       'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]):not([type="search"])',
       root
-    ).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
+    ).filter((el) => isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el));
   }
 
   function findBestInput(matchFn, excludeFn, root) {
     const inputs = getVisibleTextInputs(root);
     for (const el of inputs) {
+      if (isOutsideMainForm(el)) continue;
       const ctx = getFieldContext(el);
       if (excludeFn && excludeFn(ctx, el)) continue;
       if (matchFn(ctx, el)) return el;
@@ -602,15 +765,22 @@
 
   function hasProductFormOpen() {
     const titleEl = findBestInput(
-      (ctx) => /(name_uk|title_uk|product.?name|товар|назв|наимен|заголов|\bname\b|\btitle\b)/.test(ctx),
-      (ctx) => /(search|пошук|поиск|розділ|раздел|brand|бренд|виробник|email|phone|тел|sku|артикул|login|парол|meta)/.test(ctx)
+      (ctx, el) =>
+        String(el.name || '').toLowerCase() === 'pp_uk' ||
+        /(name_uk|title_uk|name_ua|title_ua|product.?name|товар|назв|наимен|заголов|\bname\b|\btitle\b)/.test(ctx),
+      (ctx) =>
+        /(search|пошук|поиск|розділ|раздел|brand|бренд|виробник|email|phone|тел|\bsku\b|\barticul\b|\bartikul\b|\barticle\b|артикул|код\s*товар|login|парол|meta)/.test(
+          ctx
+        )
     );
     const priceEl = findBestInput(
       (ctx) => /(price|цін|цен|вартіст|стоимост)/.test(ctx),
-      (ctx) => /(search|пошук|поиск|old|стар|discount|зниж|скид|опт|wholesale)/.test(ctx)
+      (ctx) => /(search|пошук|поиск|old|стар|discount|зниж|скид|опт|wholesale|bulk|opt_)/.test(ctx)
     );
-    const textareas = queryAllDeep('textarea, [contenteditable="true"]').filter((el) => isVisible(el) && !el.disabled);
-    const fileInputs = queryAllDeep('input[type="file"]').filter((el) => !el.disabled);
+    const textareas = queryAllDeep('textarea, [contenteditable="true"]').filter(
+      (el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el)
+    );
+    const fileInputs = queryAllDeep('input[type="file"]').filter((el) => !el.disabled && !isOutsideMainForm(el));
     return Boolean(titleEl || (priceEl && (textareas.length > 0 || fileInputs.length > 0)));
   }
 
@@ -709,7 +879,7 @@
 
     // 1. Radio buttons
     const radios = queryAllDeep('input[type="radio"]').filter(
-      (el) => !el.disabled && (isVisible(el) || (el.closest('label') && isVisible(el.closest('label'))))
+      (el) => !el.disabled && !isOutsideMainForm(el) && (isVisible(el) || (el.closest('label') && isVisible(el.closest('label'))))
     );
     for (const r of radios) {
       const ctx = getFieldContext(r);
@@ -724,7 +894,9 @@
     }
 
     // 2. Toggle buttons inside a container labeled Тип (e.g. Zakupka segmented buttons Товар | Послуга)
-    const containers = queryAllDeep('.field, .form-group, [class*="type"], [class*="radio"], [class*="toggle"], [class*="segmented"], [role="radiogroup"]').filter(isVisible);
+    const containers = queryAllDeep('.field, .form-group, [class*="type"], [class*="radio"], [class*="toggle"], [class*="segmented"], [role="radiogroup"]').filter(
+      (el) => isVisible(el) && !isOutsideMainForm(el)
+    );
     for (const box of containers) {
       const head = box.querySelector('label, .label, legend, [class*="label"]');
       const headOk = head && /^тип(\s+(позиції|позиции|товару|товара))?$/i.test((head.innerText || '').replace(/\*/g, '').trim());
@@ -765,23 +937,31 @@
     if (!titleUk && !rawTitleRu) return;
 
     const excludeTitleRx =
-      /(search|пошук|поиск|розділ|раздел|brand|бренд|виробник|производ|email|phone|тел|\bsku\b|article|artikul|артикул|код\s*товар|код\s*позиц|\bcode\b|login|парол|\bmeta\b|meta[_-]?(title|desc|key)|мета[-\s]?(тег|заголов|опис|ключ)|seo|папк|folder|груп|group|упаков|характер|spec|price|цін|цен|націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн|min_order)/i;
+      /(search|пошук|поиск|розділ|раздел|brand|бренд|виробник|производ|email|phone|тел|\bsku\b|\barticul\b|\bartikul\b|\barticle\b|артикул|код\s*товар|код\s*позиц|\bcode\b|login|парол|\bmeta\b|meta[_-]?(title|desc|key)|мета[-\s]?(тег|заголов|опис|ключ)|seo|папк|folder|груп|group|упаков|характер|spec|price|цін|цен|wholesale|оптов|націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн|min_order)/i;
     const includeTitleRx =
       /(name_uk|name_ua|title_uk|title_ua|name_ru|title_ru|product.?name|назв|наимен|заголов|(?:^|[\s_\-\[\(])(name|title|nazwa|titel|titre|t[ií]tulo|n[aá]zev|nume)(?:$|[\s_\-\]\)\d]))/i;
 
     const ukTitleRx =
-      /(назва\s*\(\s*ua\s*\)|назва\s*\(\s*укр\s*\)|назва\s+товару\s*\(\s*(ua|укр)\s*\)|name_uk|name_ua|title_uk|title_ua|\[uk\]|\[ua\]|_uk\b|_ua\b|\(\s*ua\s*\)|\(\s*укр\s*\)|україн)/i;
+      /(name_uk|title_uk|name_ua|title_ua|назва\s*\(?\s*(ua|укр)\s*\)?|название\s*\(?\s*(ua|укр)\s*\)?|назва\s+товару\s*\(\s*(ua|укр)\s*\)|\[uk\]|\[ua\]|_uk\b|_ua\b|\(\s*ua\s*\)|\(\s*укр\s*\)|україн)/i;
     const ruTitleRx =
-      /(назва\s*\(\s*ru\s*\)|назва\s*\(\s*рос\s*\)|название\s*\(\s*ru\s*\)|назва\s+товару\s*\(\s*(ru|рос)\s*\)|name_ru|title_ru|\[ru\]|_ru\b|\(\s*ru\s*\)|\(\s*рос\s*\)|\(\s*рус\s*\)|русск|російськ)/i;
+      /(name_ru|title_ru|назва\s*\(?\s*(ru|рос|рус)\s*\)?|название\s*\(?\s*(ru|рос|рус)\s*\)?|назва\s+товару\s*\(\s*(ru|рос)\s*\)|\[ru\]|_ru\b|\(\s*ru\s*\)|\(\s*рос\s*\)|\(\s*рус\s*\)|русск|російськ)/i;
 
-    const candidateInputs = getVisibleTextInputs().filter((el) => {
-      if (coreElements.has(el) || el.type === 'number') return false;
+    const allVisibleInputs = getVisibleTextInputs();
+    const hasPpUk = allVisibleInputs.some((el) => String(el.name || '').toLowerCase() === 'pp_uk');
+
+    const candidateInputs = allVisibleInputs.filter((el) => {
+      if (coreElements.has(el) || el.type === 'number' || isOutsideMainForm(el)) return false;
+      const elNameL = String(el.name || '').toLowerCase();
+      if (elNameL === 'pp_uk' || (hasPpUk && elNameL === 'pp')) return true;
       const ctx = getTightFieldContext(el);
       if (excludeTitleRx.test(ctx)) return false;
       return includeTitleRx.test(ctx);
     });
 
     function getInputLangTag(el) {
+      const elNameL = String(el.name || '').toLowerCase();
+      if (elNameL === 'pp_uk') return 'uk';
+      if (hasPpUk && elNameL === 'pp') return 'ru';
       const dl = String(el.getAttribute('data-lang') || '').toLowerCase().trim();
       if (dl === 'uk' || dl === 'ua') return 'uk';
       if (dl === 'ru') return 'ru';
@@ -795,24 +975,35 @@
       return '';
     }
 
-    let ukEl = candidateInputs.find((el) => getInputLangTag(el) === 'uk') || null;
-    let ruEl = candidateInputs.find((el) => el !== ukEl && getInputLangTag(el) === 'ru') || null;
+    // Explicit priority matching for Zakupka `pp_uk` / `pp` AND universal bilingual headings
+    let ukEl =
+      candidateInputs.find((el) => String(el.name || '').toLowerCase() === 'pp_uk') ||
+      candidateInputs.find((el) => getInputLangTag(el) === 'uk') ||
+      null;
+    let ruEl =
+      candidateInputs.find((el) => el !== ukEl && hasPpUk && String(el.name || '').toLowerCase() === 'pp') ||
+      candidateInputs.find((el) => el !== ukEl && getInputLangTag(el) === 'ru') ||
+      null;
 
     // Generic untagged title field (e.g. OLX single-language title) -> only assign to ukEl if not RU or extra lang
     if (!ukEl) {
       ukEl = candidateInputs.find((el) => el !== ruEl && getInputLangTag(el) === '') || null;
     }
 
-    // Careful fallback for forms with unlabeled title inputs (strictly excluding SKU / Код товару / coreElements)
+    // Careful fallback for forms with unlabeled title inputs (strictly excluding articul/sku/stock/price/wholesale/sidebar)
     if (!ukEl) {
-      const fallbackCandidates = getVisibleTextInputs().filter((el) => {
-        if (coreElements.has(el) || el.type === 'number') return false;
+      const fallbackCandidates = allVisibleInputs.filter((el) => {
+        if (coreElements.has(el) || el.type === 'number' || isOutsideMainForm(el)) return false;
         const tightCtx = getTightFieldContext(el);
         if (excludeTitleRx.test(tightCtx)) return false;
         const lang = getInputLangTag(el);
         if (lang && lang !== 'uk') return false;
         const own = `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
-        if (/(search|пошук|поиск|price|цін|цен|sku|артикул|код|code|mpn|gtin|length|width|height|weight|вага|довжин|ширин|висот|email|phone|тел|url|http|markup|націнк|залишок|stock)/i.test(own)) {
+        if (
+          /(search|пошук|поиск|розділ|раздел|price|цін|цен|wholesale|оптов|opt_|bulk|sku|articul|artikul|article|артикул|код|code|mpn|gtin|length|width|height|weight|вага|довжин|ширин|висот|email|phone|тел|url|http|markup|націнк|залишок|остаток|stock|min_order)/i.test(
+            own
+          )
+        ) {
           return false;
         }
         const rect = el.getBoundingClientRect();
@@ -933,7 +1124,7 @@
 
   function findDescriptionEditors(excludeSet, root) {
     const results = [];
-    const iframes = queryAllDeep('iframe', root).filter(isVisible);
+    const iframes = queryAllDeep('iframe', root).filter((el) => isVisible(el) && !isOutsideMainForm(el));
     for (const ifr of iframes) {
       if (excludeSet && excludeSet.has(ifr)) continue;
       try {
@@ -950,14 +1141,18 @@
       } catch (_e) {}
     }
 
-    const ces = queryAllDeep('[contenteditable="true"]', root).filter((el) => isVisible(el) && (!excludeSet || !excludeSet.has(el)));
+    const ces = queryAllDeep('[contenteditable="true"]', root).filter(
+      (el) => isVisible(el) && !isOutsideMainForm(el) && (!excludeSet || !excludeSet.has(el))
+    );
     for (const ce of ces) {
       const ctx = getFieldContext(ce);
       if (/(meta|мета|інструкц|инструкц|keyword|ключ)/i.test(ctx)) continue;
       results.push(ce);
     }
 
-    const tas = queryAllDeep('textarea', root).filter((el) => isVisible(el) && !el.disabled && (!excludeSet || !excludeSet.has(el)));
+    const tas = queryAllDeep('textarea', root).filter(
+      (el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el) && (!excludeSet || !excludeSet.has(el))
+    );
     for (const ta of tas) {
       const ctx = getFieldContext(ta);
       if (/(meta|мета|seo|keyword|ключ|тег|інструкц|инструкц)/i.test(ctx)) continue;
@@ -1158,7 +1353,9 @@
         (ctx) => /(price|цін|цен|вартіст|стоимост)/i.test(ctx),
         (ctx, el) =>
           coreElements.has(el) ||
-          /(old|стар|discount|зниж|скид|опт|wholesale|from|від|от\b|до\b|max|min|пошук|поиск|кільк|колич|qty|шт|націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн)/i.test(ctx)
+          /(old|стар|discount|зниж|скид|опт|wholesale|bulk|opt_|from|від|от\b|до\b|max|min|пошук|поиск|кільк|колич|qty|шт|націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн)/i.test(
+            ctx
+          )
       );
       if (mainPriceEl) {
         highlightEl(mainPriceEl);
@@ -1171,9 +1368,11 @@
 
     // Wholesale tiers: card.wholesale_prices = [{ min_qty, price }, ...]
     if (Array.isArray(card.wholesale_prices) && card.wholesale_prices.length > 0) {
-      const inputsBeforeWs = new Set(getVisibleTextInputs());
       const checkboxes = queryAllDeep('input[type="checkbox"]').filter(
-        (el) => !el.disabled && (isVisible(el) || (el.closest('label') && isVisible(el.closest('label'))))
+        (el) =>
+          !el.disabled &&
+          !isOutsideMainForm(el) &&
+          (isVisible(el) || (el.closest('label') && isVisible(el.closest('label'))))
       );
       const wsCheck = checkboxes.find((cb) => {
         const lblTxt = ((cb.closest('label') && cb.closest('label').innerText) || '').trim();
@@ -1182,72 +1381,180 @@
       if (wsCheck) {
         setCheckboxState(wsCheck, true);
         coreElements.add(wsCheck);
-        await sleep(550);
+        await sleep(650);
       } else {
         const wsToggle = queryAllDeep('label, button, a').find(
-          (el) => isVisible(el) && /(оптові\s*ціни|оптовые\s*цены)/i.test((el.innerText || '').trim())
+          (el) =>
+            isVisible(el) &&
+            !isOutsideMainForm(el) &&
+            /(оптові\s*ціни|оптовые\s*цены)/i.test((el.innerText || '').trim())
         );
         if (wsToggle) {
           clickLikeHuman(wsToggle);
-          await sleep(550);
+          await sleep(650);
         }
       }
 
-      // Locate wholesale section container (strictly container elements, never input/label/button!)
-      const wsContainer =
-        queryAllDeep('[data-wholesale], div[id*="wholesale"], div[class*="wholesale"], section[id*="wholesale"], fieldset[id*="wholesale"], div[id*="opt_price"], div[class*="opt-price"]').find(
-          (el) => isVisible(el) && !/^(INPUT|LABEL|BUTTON|A)$/.test(el.tagName)
-        ) ||
-        (wsCheck && wsCheck.closest('.panel, .card, .field, [class*="price"]')) ||
-        document;
+      const wsInlineRx = /при\s*мін\.\s*замовлен|при\s*мин\.\s*заказ/i;
+      const wsInputSelector =
+        'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]):not([type="search"])';
 
-      const wsRowTextRx = /(при\s+мін\.\s*замовлен|при\s+мин\.\s*заказ|грн\s+при\s+мін|від\s+.*шт|от\s+.*шт)/i;
+      function getRowTwoInputs(container) {
+        if (!container || !container.querySelectorAll) return [];
+        return Array.from(container.querySelectorAll(wsInputSelector)).filter(
+          (el) =>
+            isVisible(el) &&
+            !el.disabled &&
+            !el.readOnly &&
+            !isOutsideMainForm(el) &&
+            el !== mainPriceEl &&
+            el !== markupEl
+        );
+      }
+
+      function classifyPair(inpA, inpB, rowText) {
+        const own = (el) =>
+          `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''} ${getFieldContext(el)}`.toLowerCase();
+        const cA = own(inpA);
+        const cB = own(inpB);
+        const priceAttrRx = /(price|cost|цін|цен)/i;
+        const qtyAttrRx = /(qty|count|min|from|kol|мін|мин|кільк|колич|від|шт)/i;
+
+        const pA = priceAttrRx.test(cA) && !qtyAttrRx.test(cA);
+        const qA = qtyAttrRx.test(cA) && !priceAttrRx.test(cA);
+        const pB = priceAttrRx.test(cB) && !qtyAttrRx.test(cB);
+        const qB = qtyAttrRx.test(cB) && !priceAttrRx.test(cB);
+
+        if (pA || qB) return [inpA, inpB];
+        if (qA || pB) return [inpB, inpA];
+
+        const rt = String(rowText || '').toLowerCase();
+        if (/грн\s*при\s*мін|грн\s*при\s*мин/i.test(rt)) return [inpA, inpB];
+        const idxGrn = rt.search(/(грн|uah|₴|цін|цен)/i);
+        const idxSht = rt.search(/(шт|од\.|pcs)/i);
+        if (idxSht >= 0 && idxGrn >= 0 && idxSht < idxGrn) return [inpB, inpA];
+        return [inpA, inpB];
+      }
 
       function getWholesaleRows() {
-        // Strategy A: exact Zakupka / marketplace row text pattern with 2 inputs per row
-        // e.g. `[ <input> ] грн при мін. замовленні [ <input> ] шт.`
-        const allRowCandidates = queryAllDeep('div, tr, li, p, .wholesale-row, [data-wholesale-row], .opt-row', wsContainer).filter(
-          (r) => {
-            if (!isVisible(r)) return false;
-            const txt = (r.innerText || r.textContent || '').replace(/\s+/g, ' ').trim();
-            if (!txt || txt.length > 160 || !wsRowTextRx.test(txt)) return false;
-            const ins = getVisibleTextInputs(r).filter((el) => el !== mainPriceEl && el !== markupEl);
-            return ins.length === 2;
+        // Strategy A (Inline text rows — Zakupka exact layout across ENTIRE document!):
+        // Find all visible elements/text nodes containing `при мін. замовлен` / `при мин. заказ`
+        // and walk up to the tightest container having EXACTLY 2 visible <input> elements.
+        const matchedContainers = [];
+        const seenContainers = new Set();
+
+        for (const doc of getAllDocs()) {
+          if (!doc.body) continue;
+          const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, null);
+          let txtNode;
+          while ((txtNode = walker.nextNode())) {
+            const val = (txtNode.nodeValue || '').trim();
+            if (!val || !wsInlineRx.test(val)) continue;
+            let cur = txtNode.parentElement;
+            if (!cur || !isVisible(cur) || isOutsideMainForm(cur)) continue;
+            for (let up = 0; up < 6 && cur && cur !== doc.body; up++) {
+              if (isOutsideMainForm(cur)) break;
+              const ins = getRowTwoInputs(cur);
+              if (ins.length === 2) {
+                if (!seenContainers.has(cur)) {
+                  seenContainers.add(cur);
+                  matchedContainers.push({
+                    el: cur,
+                    pair: classifyPair(ins[0], ins[1], cur.innerText || cur.textContent || ''),
+                  });
+                }
+                break;
+              }
+              if (ins.length > 2) break;
+              cur = cur.parentElement;
+            }
           }
-        );
-        // Keep only innermost matching containers (avoid parent wrapper if a child also matched)
-        const exactTextRows = allRowCandidates.filter(
-          (r) => !allRowCandidates.some((other) => other !== r && r.contains(other))
-        );
-        if (exactTextRows.length > 0) return exactTextRows;
-
-        // Strategy B: semantic wholesale row classes/attributes
-        const semanticRows = queryAllDeep('.wholesale-row, [data-wholesale-row], .opt-row, tr', wsContainer).filter((r) => {
-          if (!isVisible(r)) return false;
-          const ins = getVisibleTextInputs(r).filter((el) => el !== mainPriceEl && el !== markupEl);
-          return ins.length >= 2 && ins.length <= 3;
-        });
-        if (semanticRows.length > 0) return semanticRows;
-
-        // Strategy C: newly revealed visible empty inputs after checking Оптові ціни, paired 2-by-2
-        const newlyVisible = getVisibleTextInputs(wsContainer).filter((el) => {
-          if (el === mainPriceEl || el === markupEl || coreElements.has(el)) return false;
-          if (!inputsBeforeWs.has(el)) return true;
-          return false;
-        });
-        const pool =
-          newlyVisible.length >= 2
-            ? newlyVisible
-            : getVisibleTextInputs(wsContainer).filter((el) => {
-                if (el === mainPriceEl || el === markupEl || coreElements.has(el)) return false;
-                const ctx = getFieldContext(el);
-                return !/(націнк|наценк|markup|залишок|остаток|stock|мінімальн|минимальн|min_order)/i.test(ctx);
-              });
-        const syntheticRows = [];
-        for (let i = 0; i + 1 < pool.length; i += 2) {
-          syntheticRows.push({ _pair: [pool[i], pool[i + 1]], _text: (pool[i].parentElement && pool[i].parentElement.innerText) || '' });
         }
-        return syntheticRows;
+
+        // Also check elements whose innerText matches (in case text is split across spans)
+        if (matchedContainers.length === 0) {
+          const allEls = queryAllDeep('div, tr, li, p, section, fieldset').filter(
+            (r) => isVisible(r) && !isOutsideMainForm(r)
+          );
+          const candidateEls = allEls.filter((r) => {
+            const txt = (r.innerText || r.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!txt || txt.length > 180 || !wsInlineRx.test(txt)) return false;
+            return getRowTwoInputs(r).length === 2;
+          });
+          for (const r of candidateEls) {
+            if (candidateEls.some((other) => other !== r && r.contains(other))) continue;
+            const ins = getRowTwoInputs(r);
+            if (!seenContainers.has(r) && ins.length === 2) {
+              seenContainers.add(r);
+              matchedContainers.push({
+                el: r,
+                pair: classifyPair(ins[0], ins[1], r.innerText || r.textContent || ''),
+              });
+            }
+          }
+        }
+
+        if (matchedContainers.length > 0) {
+          return matchedContainers;
+        }
+
+        // Strategy B (`name*="wholesale"` / `opt_price` / `opt_qty` / `bulk` inputs across ENTIRE document!)
+        const wsAttrInputs = getVisibleTextInputs().filter((el) => {
+          if (el === mainPriceEl || el === markupEl || isOutsideMainForm(el)) return false;
+          if (coreElements.has(el) && !el.dataset.__cartoWsInput) return false;
+          const attrBlob = `${el.name || ''} ${el.id || ''}`;
+          return /wholesale|opt_price|opt_qty|bulk/i.test(attrBlob);
+        });
+        if (wsAttrInputs.length >= 2) {
+          const byRow = [];
+          const used = new Set();
+          for (const inp of wsAttrInputs) {
+            if (used.has(inp)) continue;
+            // Try finding sibling partner in same row container
+            let partner = null;
+            let rowBox = inp.parentElement;
+            for (let up = 0; up < 3 && rowBox && rowBox !== document.body; up++) {
+              const sibs = wsAttrInputs.filter((x) => x !== inp && !used.has(x) && rowBox.contains(x));
+              if (sibs.length === 1) {
+                partner = sibs[0];
+                break;
+              }
+              if (sibs.length > 1) break;
+              rowBox = rowBox.parentElement;
+            }
+            if (!partner) {
+              const idx = wsAttrInputs.indexOf(inp);
+              partner = wsAttrInputs.slice(idx + 1).find((x) => !used.has(x)) || null;
+            }
+            if (partner) {
+              used.add(inp);
+              used.add(partner);
+              const rowTxt = (rowBox && (rowBox.innerText || rowBox.textContent)) || '';
+              byRow.push({ el: rowBox || inp.parentElement, pair: classifyPair(inp, partner, rowTxt) });
+            }
+          }
+          if (byRow.length > 0) return byRow;
+        }
+
+        // Strategy C (Fallback `.wholesale-row` / `[data-wholesale-row]` / `.opt-row` / `tr` across document)
+        const fallbackRows = [];
+        const semanticRows = queryAllDeep('.wholesale-row, [data-wholesale-row], .opt-row, tr').filter((r) => {
+          if (!isVisible(r) || isOutsideMainForm(r)) return false;
+          const ins = getRowTwoInputs(r);
+          if (ins.length < 2 || ins.length > 3) return false;
+          const rowCtx = `${r.className || ''} ${r.id || ''} ${(r.innerText || '').slice(0, 120)}`.toLowerCase();
+          return /(wholesale|opt|опт|грн|шт|цін|цен|замовлен|заказ)/i.test(rowCtx);
+        });
+        for (const r of semanticRows) {
+          const ins = getRowTwoInputs(r);
+          if (ins.length >= 2) {
+            fallbackRows.push({
+              el: r,
+              pair: classifyPair(ins[0], ins[1], r.innerText || r.textContent || ''),
+            });
+          }
+        }
+        return fallbackRows;
       }
 
       let tiersFilled = 0;
@@ -1257,75 +1564,33 @@
 
         let rows = getWholesaleRows();
         if (idx >= rows.length) {
-          const addBtn = queryAllDeep('button, a, [role="button"]', wsContainer).find(
+          const addBtn = queryAllDeep('button, a, [role="button"]').find(
             (b) =>
               isVisible(b) &&
-              /(додати\s*(оптов|ще|ціну|рядок)|добавить\s*(оптов|ещ|цену|строк)|\+\s*додати|\+\s*добавить)/i.test(
+              !isOutsideMainForm(b) &&
+              /(додати\s*(оптов|ще|ціну|рядок)|добавить\s*(оптов|ещ|цену|строк)|\+\s*додати\s*оптов|\+\s*добавить\s*оптов)/i.test(
                 (b.innerText || '').trim()
               )
           );
           if (addBtn) {
             clickLikeHuman(addBtn);
-            await sleep(380);
+            await sleep(420);
             rows = getWholesaleRows();
           }
         }
 
         const row = rows[idx];
-        if (!row) break;
+        if (!row || !row.pair || row.pair.length < 2) break;
 
-        const rowInputs = row._pair
-          ? row._pair
-          : getVisibleTextInputs(row).filter((el) => el !== mainPriceEl && el !== markupEl);
-        if (rowInputs.length < 2) continue;
-
-        const rowText = (row._text || (row.innerText || row.textContent || '')).replace(/\s+/g, ' ').toLowerCase();
-        const ownCtx = (el) =>
-          `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.getAttribute('aria-label') || ''}`.toLowerCase();
-        const ctx0 = ownCtx(rowInputs[0]);
-        const ctx1 = ownCtx(rowInputs[1]);
-
-        let priceInp = null;
-        let qtyInp = null;
-
-        // 1. Explicit per-input attributes (name / id / placeholder / aria-label)
-        const priceAttrRx = /(price|цін|цен)/i;
-        const qtyAttrRx = /(qty|min|мін|мин|кільк|колич|від|от\b|шт|count)/i;
-        const p0 = priceAttrRx.test(ctx0) && !qtyAttrRx.test(ctx0);
-        const q0 = qtyAttrRx.test(ctx0) && !priceAttrRx.test(ctx0);
-        const p1 = priceAttrRx.test(ctx1) && !qtyAttrRx.test(ctx1);
-        const q1 = qtyAttrRx.test(ctx1) && !priceAttrRx.test(ctx1);
-
-        if (p0 || q1) {
-          priceInp = rowInputs[0];
-          qtyInp = rowInputs[1];
-        } else if (q0 || p1) {
-          qtyInp = rowInputs[0];
-          priceInp = rowInputs[1];
-        } else {
-          // 2. Detect order from inline row text:
-          // Zakupka: `[price] грн при мін. замовленні [qty] шт.` -> грн comes before шт!
-          // Alternate: `від [qty] шт — [price] грн` -> шт comes before грн!
-          const idxGrn = rowText.search(/(грн|uah|₴|цін|цен)/i);
-          const idxSht = rowText.search(/(шт|од\.|pcs)/i);
-          if (/грн\s+при\s+мін|грн\s+при\s+мин/i.test(rowText)) {
-            priceInp = rowInputs[0];
-            qtyInp = rowInputs[1];
-          } else if (idxSht >= 0 && idxGrn >= 0 && idxSht < idxGrn) {
-            qtyInp = rowInputs[0];
-            priceInp = rowInputs[1];
-          } else {
-            priceInp = rowInputs[0];
-            qtyInp = rowInputs[1];
-          }
-        }
-
+        const [priceInp, qtyInp] = row.pair;
         if (priceInp && tier.price !== undefined && tier.price !== null) {
+          priceInp.dataset.__cartoWsInput = '1';
           highlightEl(priceInp);
           setNativeValue(priceInp, String(tier.price));
           coreElements.add(priceInp);
         }
         if (qtyInp && tier.min_qty !== undefined && tier.min_qty !== null) {
+          qtyInp.dataset.__cartoWsInput = '1';
           highlightEl(qtyInp);
           setNativeValue(qtyInp, String(tier.min_qty));
           coreElements.add(qtyInp);
@@ -1334,11 +1599,12 @@
         await sleep(160);
       }
 
-      // Register any remaining empty wholesale inputs in coreElements so specs/heal never touch them
+      // Register ALL remaining wholesale inputs in coreElements so specs/heal never touch them
       const allWsRowsAfter = getWholesaleRows();
       for (const r of allWsRowsAfter) {
-        const ins = r._pair ? r._pair : getVisibleTextInputs(r);
-        for (const el of ins) coreElements.add(el);
+        if (r && Array.isArray(r.pair)) {
+          for (const el of r.pair) coreElements.add(el);
+        }
       }
 
       if (tiersFilled > 0) {
@@ -1346,41 +1612,56 @@
       }
     }
 
-    // Minimum Order Quantity (`Вказати розмір мінімального замовлення` -> default "1")
-    const minOrderVal = String(
-      card.min_order_qty !== undefined && card.min_order_qty !== null && String(card.min_order_qty).trim() !== ''
-        ? card.min_order_qty
-        : 1
+    // Strict Minimum Order Quantity Guard:
+    // ONLY click `Вказати розмір мінімального замовлення` and fill when card.min_order_qty >= 2!
+    // On Zakupka.com entering `1` triggers red error "Значення має бути не менше 2"!
+    const existingMinOrderInp = findBestInput(
+      (ctx) => /(мінімальн\s*замовлен|минимальн\s*заказ|min_order|minorder)/i.test(ctx),
+      (ctx, el) => coreElements.has(el) || /(оптов|wholesale|цін|цен|price|націнк|наценк|markup)/i.test(ctx)
     );
-    const minOrderTriggerRx =
-      /(вказати\s+розмір\s+мінімального\s+замовлення|указать\s+размер\s+минимального\s+заказа|мінімальне\s+замовлення|минимальный\s+заказ)/i;
+    if (existingMinOrderInp) coreElements.add(existingMinOrderInp);
 
-    const inputsBeforeMin = new Set(getVisibleTextInputs());
-    const minOrderLink = queryAllDeep('a, button, [role="button"], span').find((el) => {
-      if (!isVisible(el)) return false;
-      if (el.closest('label') && el.closest('label').querySelector('input[type="checkbox"]')) return false;
-      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return txt.length > 0 && txt.length <= 80 && minOrderTriggerRx.test(txt);
-    });
+    const rawMinOrder = card.min_order_qty;
+    const parsedMinOrder =
+      rawMinOrder !== undefined && rawMinOrder !== null && String(rawMinOrder).trim() !== ''
+        ? Number(rawMinOrder)
+        : NaN;
 
-    if (minOrderLink) {
-      clickLikeHuman(minOrderLink);
-      await sleep(350);
-    }
+    if (Number.isFinite(parsedMinOrder) && parsedMinOrder >= 2) {
+      const minOrderVal = String(Math.floor(parsedMinOrder));
+      const minOrderTriggerRx =
+        /(вказати\s+розмір\s+мінімального\s+замовлення|указать\s+размер\s+минимального\s+заказа|мінімальне\s+замовлення|минимальный\s+заказ)/i;
 
-    let minOrderInp =
-      findBestInput(
-        (ctx) => /(мінімальн|минимальн|min_order|minorder|min_qty)/i.test(ctx),
-        (ctx, el) => coreElements.has(el) || /(оптов|wholesale|цін|цен|price|націнк|наценк|markup)/i.test(ctx)
-      ) ||
-      getVisibleTextInputs().find((el) => !inputsBeforeMin.has(el) && !coreElements.has(el));
+      const inputsBeforeMin = new Set(getVisibleTextInputs());
+      let minOrderInp = existingMinOrderInp;
 
-    if (minOrderInp) {
-      highlightEl(minOrderInp);
-      setNativeValue(minOrderInp, minOrderVal);
-      coreElements.add(minOrderInp);
-      if (!filled.includes('min_order_qty')) filled.push('min_order_qty');
-      await sleep(160);
+      if (!minOrderInp) {
+        const minOrderLink = queryAllDeep('a, button, [role="button"], span').find((el) => {
+          if (!isVisible(el) || isOutsideMainForm(el)) return false;
+          if (el.closest('label') && el.closest('label').querySelector('input[type="checkbox"]')) return false;
+          const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          return txt.length > 0 && txt.length <= 80 && minOrderTriggerRx.test(txt);
+        });
+
+        if (minOrderLink) {
+          clickLikeHuman(minOrderLink);
+          await sleep(380);
+        }
+
+        minOrderInp =
+          findBestInput(
+            (ctx) => /(мінімальн|минимальн|min_order|minorder|min_qty)/i.test(ctx),
+            (ctx, el) => coreElements.has(el) || /(оптов|wholesale|цін|цен|price|націнк|наценк|markup)/i.test(ctx)
+          ) || getVisibleTextInputs().find((el) => !inputsBeforeMin.has(el) && !coreElements.has(el));
+      }
+
+      if (minOrderInp) {
+        highlightEl(minOrderInp);
+        setNativeValue(minOrderInp, minOrderVal);
+        coreElements.add(minOrderInp);
+        if (!filled.includes('min_order_qty')) filled.push('min_order_qty');
+        await sleep(160);
+      }
     }
   }
 
@@ -1434,10 +1715,58 @@
     return bestIdx;
   }
 
-  function isRubricAlreadySelected() {
-    // 1. Check visible rubric <select>
-    const catSel = queryAllDeep('select').find((el) => {
-      if (!isVisible(el) || el.disabled) return false;
+  function findRubricSection() {
+    // 1. Prefer container directly holding the real rubric action buttons (`Вибрати рубрику` / `Підібрати автоматично`)
+    const rubricBtnRx =
+      /(вибрати\s*рубрик|выбрать\s*рубрик|підібрати\s*автоматично|подобрать\s*автоматически|автопідбір|автоподбор|вибрати\s*вручн|обрати\s*категор)/i;
+    const rubricBtn = queryAllDeep('button, a, [role="button"]').find(
+      (el) =>
+        isVisible(el) &&
+        !isOutsideMainForm(el) &&
+        rubricBtnRx.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim())
+    );
+    if (rubricBtn) {
+      const box = rubricBtn.closest(
+        '.field, .form-group, [class*="rubric"], [id*="rubric"], [class*="category"], [id*="category"], .panel, .card'
+      );
+      if (box && !isOutsideMainForm(box)) return box;
+    }
+
+    // 2. Look for a visible section/field whose heading/label mentions Рубрика / Категорія (excluding sidebar & Папка)
+    const boxes = queryAllDeep(
+      '.field, .form-group, [class*="rubric"], [id*="rubric"], [class*="category"], [id*="category"], .panel, .card'
+    ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
+    for (const box of boxes) {
+      const head = box.querySelector('label, h2, h3, .label, [class*="label"], [class*="title"]');
+      if (!head || !isVisible(head)) continue;
+      const txt = (head.innerText || head.textContent || '').replace(/\s+/g, ' ').trim();
+      if (/(папк|folder|характерист|атрибут)/i.test(txt)) continue;
+      if (/^(рубрика(\s+в\s+каталоз.*)?|категорія(\s+на\s+портал.*)?|категория(\s+на\s+портал.*)?)\s*\*?$/i.test(txt)) {
+        return box;
+      }
+    }
+    return null;
+  }
+
+  function isRubricStillMissing(rubricSection, hadPickBtnInitially = false) {
+    const scope = rubricSection || document;
+
+    // 1. Explicit visible required-field warning inside the rubric section -> ALWAYS missing!
+    if (rubricSection) {
+      const errCandidates = Array.from(
+        rubricSection.querySelectorAll('div, span, p, small, .error, .field-error, .invalid-feedback, [class*="error"]')
+      ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
+      for (const el of errCandidates) {
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt.length <= 120 && /(поле\s*обов['’]?язкове\s*до\s*заповнення|обязательное\s*поле)/i.test(txt)) {
+          return true;
+        }
+      }
+    }
+
+    // 2. Standard visible rubric/category <select> with a real non-placeholder value
+    const catSel = queryAllDeep('select', scope).find((el) => {
+      if (!isVisible(el) || el.disabled || isOutsideMainForm(el)) return false;
       const ctx = getFieldContext(el);
       if (/(папк|folder|наявніст|наличи|availab|presence|stock|упаков|packag|тип\s*позиц)/i.test(ctx)) return false;
       return /(categor|rubric|категор|рубрик|розділ|раздел)/i.test(ctx);
@@ -1445,42 +1774,78 @@
     if (catSel && catSel.value && catSel.value.trim() !== '') {
       const optTxt = (catSel.options[catSel.selectedIndex] && catSel.options[catSel.selectedIndex].textContent) || '';
       if (!/^(--|—|оберіть|виберіть|выберите|не обрано)/i.test(optTxt.trim())) {
-        return true;
+        return false;
       }
     }
 
-    // 2. Check hidden rubric/category inputs
+    // 3. Hidden rubric/category input populated with non-empty ID/value
     const hiddenRubric = queryAllDeep(
       'input[type="hidden"][name*="rubric" i], input[type="hidden"][id*="rubric" i], input[type="hidden"][name*="category" i], input[type="hidden"][id*="category" i]'
-    ).find((el) => String(el.value || '').trim() !== '');
-    if (hiddenRubric) return true;
+    ).find((el) => !isOutsideMainForm(el) && String(el.value || '').trim() !== '');
+    if (hiddenRubric) return false;
 
-    // 3. Check selected rubric badge/chip/display
+    // 4. Visible selected rubric display / chip / breadcrumb
+    const placeholderRx =
+      /^(не обрано|не выбрано|оберіть|виберіть|выберите|вибрати рубрику|выбрать рубрику|підібрати автоматично|поле обов['’]?язкове.*|—|-)$/i;
     const rubricDisplays = queryAllDeep(
-      '[data-selected-rubric], .selected-rubric, .rubric-value, [id*="rubric_display"], [id*="selected_rubric"]'
-    ).filter(isVisible);
+      '[data-selected-rubric], .selected-rubric, .rubric-value, .rubric-path, .rubric-chip, [class*="selected-rubric"], [class*="rubric-name"], [id*="rubric_display"], [id*="selected_rubric"]',
+      scope
+    ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
     for (const d of rubricDisplays) {
-      const txt = (d.innerText || d.textContent || '').trim();
-      if (
-        txt &&
-        txt.length >= 3 &&
-        !/^(не обрано|не выбрано|оберіть|виберіть|выберите|—|-)$/i.test(txt)
-      ) {
-        return true;
+      const txt = (d.innerText || d.textContent || '').replace(/\s+/g, ' ').trim();
+      if (txt && txt.length >= 3 && !placeholderRx.test(txt)) {
+        return false;
       }
     }
-    return false;
+
+    // 5. If "Вибрати рубрику" button is STILL visible with no selected chip/value -> STILL MISSING!
+    const pickBtnStillVisible = queryAllDeep('button, a, [role="button"]', scope).some((el) => {
+      if (!isVisible(el) || isOutsideMainForm(el)) return false;
+      const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return /^(вибрати\s*рубрик|выбрать\s*рубрик|обрати\s*категор|вибрати\s*вручн)/i.test(txt);
+    });
+    if (pickBtnStillVisible) return true;
+
+    // 6. On React SPAs (e.g. real Zakupka) that replace the "Вибрати рубрику" button with the selected path + "Змінити"
+    if (hadPickBtnInitially && rubricSection) {
+      const secTxt = (rubricSection.innerText || rubricSection.textContent || '').replace(/\s+/g, ' ').trim();
+      if (secTxt.length >= 12 && !/(не обрано|не выбрано)/i.test(secTxt)) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  function isRubricAlreadySelected(rubricSection) {
+    return !isRubricStillMissing(rubricSection || findRubricSection(), false);
   }
 
   function findOpenRubricModal() {
-    const modals = queryAllDeep(
-      '.modal.open, .modal.show, [role="dialog"], [data-rubric-modal], [id*="rubric-modal"], [id*="rubric_modal"], [id*="category-modal"], [id*="category_modal"], [class*="rubric-modal"], [class*="category-modal"], [class*="rubric-tree"], [class*="category-tree"]'
-    ).filter(isVisible);
+    const priorityModals = queryAllDeep(
+      '.modal.open, .modal.show, [role="dialog"], [data-rubric-modal], [id*="rubric-modal"], [id*="rubric_modal"], [id*="category-modal"], [id*="category_modal"], [class*="rubric-modal"], [class*="category-modal"], [class*="rubric-tree"], [class*="category-picker"], [class*="category-tree"]'
+    ).filter((m) => isVisible(m) && !isOutsideMainForm(m) && m !== document.body && m !== document.documentElement);
+
+    const genericModals = queryAllDeep(
+      '.modal, [class*="modal"], [class*="popup"], [class*="drawer"]'
+    ).filter((m) => {
+      if (!isVisible(m) || isOutsideMainForm(m) || m === document.body || m === document.documentElement) return false;
+      if (priorityModals.includes(m)) return false;
+      const win = (m.ownerDocument && m.ownerDocument.defaultView) || window;
+      const st = win.getComputedStyle(m);
+      const isOverlay = st && (st.position === 'fixed' || st.position === 'absolute') && parseInt(st.zIndex || '0', 10) >= 10;
+      const hasTree = Boolean(m.querySelector('ul, [role="tree"], [role="listbox"], [data-rubric-node], [data-tree-level]'));
+      return isOverlay && hasTree;
+    });
+
+    const candidates = [...priorityModals, ...genericModals];
     return (
-      modals.find((m) => {
+      candidates.find((m) => {
         if (m.classList && m.classList.contains('paywall')) return false;
+        if (m.hasAttribute && m.hasAttribute('data-folder-modal')) return false;
         const txt = (m.innerText || m.textContent || '').toLowerCase();
-        if (/(оновіть\s*пакет|платном\s*пакет|папка\s*на\s*сайт|створити\s*папк)/i.test(txt) && !/(рубрик|категор)/i.test(txt)) {
+        if (/(оновіть\s*пакет|платном\s*пакет)/i.test(txt)) return false;
+        if (/(папка\s*на\s*сайт|створити\s*папк)/i.test(txt) && !/(рубрик|категор)/i.test(txt)) {
           return false;
         }
         return true;
@@ -1490,19 +1855,22 @@
 
   function collectRubricTreeItems(modal) {
     if (!modal) return [];
-    const actionBtnRx = /^(закрити|скасувати|відміна|отмена|закрыть|назад|вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить|ok|ок|✕|×)$/i;
+    const actionBtnRx =
+      /^(закрити|скасувати|відміна|отмена|закрыть|назад|вибрати|обрати|застосувати|зберегти|готово|підтвердити|выбрать|применить|сохранить|запропонувати.*|предложить.*|ok|ок|✕|×)$/i;
 
-    // If the modal renders multi-column or stepped levels, pick the deepest visible active level that has clickable items
+    // Prefer the deepest / rightmost visible column if multi-column or stepped levels exist
     const levelContainers = Array.from(
-      modal.querySelectorAll('[data-tree-level], [data-rubric-level], .tree-level, .rubric-level, .category-column, .subcategories')
-    ).filter(isVisible);
+      modal.querySelectorAll(
+        '[data-tree-level], [data-rubric-level], .tree-level, .rubric-level, .category-column, .subcategories, [class*="tree-col"], [class*="rubric-col"], [class*="category-col"]'
+      )
+    ).filter((c) => isVisible(c) && !isOutsideMainForm(c));
 
     function extractItemsFrom(root) {
       const raw = Array.from(
         root.querySelectorAll(
           '[data-rubric-node], [data-category-node], [data-rubric-item], [data-category-item], [data-tree-node], [role="treeitem"], [role="option"], .tree-item, .rubric-item, .category-item, li > button, li > a, ul > li'
         )
-      ).filter(isVisible);
+      ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
 
       const seenEls = new Set();
       const seenLabels = new Set();
@@ -1518,7 +1886,7 @@
           .trim();
         if (!txt || txt.length < 2 || txt.length > 140) continue;
         if (actionBtnRx.test(txt)) continue;
-        if (/^(нічого не знайдено|не знайдено|ничего не найдено|оберіть)/i.test(txt)) continue;
+        if (/^(нічого не знайдено|не знайдено|ничего не найдено|оберіть|рівень\s*\d)/i.test(txt)) continue;
         if (seenLabels.has(txt.toLowerCase())) continue;
         seenEls.add(target);
         seenLabels.add(txt.toLowerCase());
@@ -1540,44 +1908,104 @@
     return extractItemsFrom(modal);
   }
 
-  async function fillCategoryOrRubric(card, marketplace, coreElements, filled) {
-    let selected = false;
+  function findRubricConfirmButton(modal) {
+    if (!modal) return null;
+    return (
+      queryAllDeep('button, input[type="button"], input[type="submit"]', modal).find(
+        (b) =>
+          isVisible(b) &&
+          !b.disabled &&
+          !isOutsideMainForm(b) &&
+          /^(вибрати|обрати|застосувати|зберегти|готово|підтвердити|выбрать|применить|сохранить|ок|ok)$/i.test(
+            (b.innerText || b.value || '').replace(/\s+/g, ' ').trim()
+          )
+      ) || null
+    );
+  }
 
-    // Step A: Look for "Автопідбір" / "Автоподбор" / "Підібрати рубрику" / "Подобрать рубрику"
+  async function fillCategoryOrRubric(card, marketplace, coreElements, filled) {
+    const rubricSection = findRubricSection();
+    const hadPickBtnInitially = Boolean(
+      queryAllDeep('button, a, [role="button"]', rubricSection || document).some(
+        (el) =>
+          isVisible(el) &&
+          !isOutsideMainForm(el) &&
+          /^(вибрати\s*рубрик|выбрать\s*рубрик|обрати\s*категор|вибрати\s*вручн)/i.test(
+            (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+          )
+      )
+    );
+
+    const ignoreAutoItemRx =
+      /(вибрати\s*рубрик|выбрать\s*рубрик|підібрати\s*автоматично|подобрать\s*автоматически|автопідбір|автоподбор|вибрати\s*вручн|запропонувати\s*нову\s*рубрик|предложить\s*новую\s*рубрик|додаткові\s*налаштування|дополнительные\s*настройки|як\s*вказати\s*атрибут|как\s*указать\s*атрибут|закрити|скасувати|відміна|не\s*знайдено|не\s*найдено|підібрані\s*рубрик|поле\s*обов['’]?язкове|обязательное\s*поле)/i;
+
+    // Step A — Auto-Pick Button (`Підібрати автоматично` | `Подобрать автоматически` | `Автопідбір` | `Автоподбор` | `Підібрати рубрику`)
     const autoBtn = queryAllDeep('button, a, [role="button"]').find(
       (el) =>
         isVisible(el) &&
-        /(автопідбір|автоподбор|підібрати\s*рубрик|подобрать\s*рубрик)/i.test((el.innerText || el.textContent || '').trim())
+        !isOutsideMainForm(el) &&
+        /(підібрати\s*автоматично|подобрать\s*автоматически|автопідбір|автоподбор|підібрати\s*рубрик|подобрать\s*рубрик)/i.test(
+          (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+        )
     );
 
-    if (autoBtn) {
-      showHud(card.title_uk || 'Товар', 'Запускаю автопідбір рубрики...', 'info');
-      clickLikeHuman(autoBtn);
-      await sleep(1400);
+    if (autoBtn && isRubricStillMissing(rubricSection, hadPickBtnInitially)) {
+      const beforeClickable = new Set(
+        queryAllDeep('button, a, li, label, [role="option"], [data-rubric-option], input[type="radio"]', rubricSection || document).filter(
+          (el) => isVisible(el) && !isOutsideMainForm(el)
+        )
+      );
 
-      const suggestionContainers = queryAllDeep(
-        '.rubric-suggestions, .category-suggestions, [data-rubric-suggestions], [class*="rubric-list"], [class*="suggestion"], [role="listbox"]'
-      ).filter(isVisible);
+      showHud(card.title_uk || 'Товар', 'Запускаю автоматичний підбір рубрики...', 'info');
+      clickLikeHuman(autoBtn);
+      await sleep(2200);
 
       const candidateEls = [];
       const seenLabels = new Set();
+
+      function addAutoCandidate(el) {
+        if (!el || !isVisible(el) || isOutsideMainForm(el)) return;
+        const innerClick = el.tagName === 'LI' ? el.querySelector('button, a, label, input[type="radio"]') : null;
+        const target = innerClick && isVisible(innerClick) ? innerClick : el;
+        const txt = (target.tagName === 'INPUT' && target.closest('label')
+          ? target.closest('label').innerText
+          : target.innerText || target.textContent || ''
+        )
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (!txt || txt.length < 3 || txt.length > 160 || ignoreAutoItemRx.test(txt)) return;
+        const key = txt.toLowerCase();
+        if (seenLabels.has(key)) return;
+        seenLabels.add(key);
+        candidateEls.push({ el: target, label: txt });
+      }
+
+      // 1. Dedicated suggestion containers or newly opened suggestion modal
+      const suggestionContainers = [
+        ...queryAllDeep(
+          '.rubric-suggestions, .category-suggestions, [data-rubric-suggestions], [class*="rubric-list"], [class*="suggestion"], [role="listbox"]'
+        ).filter((el) => isVisible(el) && !isOutsideMainForm(el)),
+      ];
+      const openedAutoModal = findOpenRubricModal();
+      if (openedAutoModal && !suggestionContainers.includes(openedAutoModal)) {
+        suggestionContainers.push(openedAutoModal);
+      }
+
       for (const box of suggestionContainers) {
         const items = Array.from(
-          box.querySelectorAll('button, a, li, label, [data-rubric-option], [role="option"]')
-        ).filter(isVisible);
-        for (const it of items) {
-          const txt = (it.innerText || it.textContent || '').replace(/\s+/g, ' ').trim();
-          if (
-            !txt ||
-            txt.length < 3 ||
-            txt.length > 140 ||
-            /(автопідбір|автоподбор|вибрати вручну|закрити|скасувати|не знайдено|не найдено|підібрані рубрики)/i.test(txt)
-          ) {
-            continue;
-          }
-          if (seenLabels.has(txt.toLowerCase())) continue;
-          seenLabels.add(txt.toLowerCase());
-          candidateEls.push({ el: it, label: txt });
+          box.querySelectorAll('button, a, li, label, [data-rubric-option], [role="option"], input[type="radio"]')
+        ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
+        for (const it of items) addAutoCandidate(it);
+      }
+
+      // 2. Any newly appeared clickable items inside rubricSection (e.g. inline chips/radios/links)
+      if (candidateEls.length === 0 && rubricSection) {
+        const afterClickable = queryAllDeep(
+          'button, a, li, label, [role="option"], [data-rubric-option], input[type="radio"]',
+          rubricSection
+        ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
+        for (const it of afterClickable) {
+          if (!beforeClickable.has(it)) addAutoCandidate(it);
         }
       }
 
@@ -1585,19 +2013,28 @@
         const labels = candidateEls.map((c) => c.label);
         const idx = await pickBestOptionWithAI(card, labels, marketplace);
         if (idx >= 0 && candidateEls[idx]) {
-          clickLikeHuman(candidateEls[idx].el);
-          await sleep(400);
-          selected = true;
-          showHud(card.title_uk || 'Товар', `✓ Обрано рубрику: ${candidateEls[idx].label}`, 'info');
+          const winner = candidateEls[idx];
+          if (winner.el.tagName === 'INPUT' && winner.el.type === 'radio') {
+            setRadioChecked(winner.el);
+          } else {
+            clickLikeHuman(winner.el);
+          }
+          await sleep(1200);
+          if (openedAutoModal && isVisible(openedAutoModal)) {
+            const confirmBtn = findRubricConfirmButton(openedAutoModal);
+            if (confirmBtn) {
+              clickLikeHuman(confirmBtn);
+              await sleep(400);
+            }
+          }
+          showHud(card.title_uk || 'Товар', `✓ Автопідбір рубрики: ${winner.label}`, 'info');
         }
-      } else if (isRubricAlreadySelected()) {
-        selected = true;
       }
     }
 
     // Step B1: Check standard <select> rubric / category (Prom, Rozetka, OLX, Horoshop, etc.)
-    if (!selected) {
-      const catSelects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled);
+    if (isRubricStillMissing(rubricSection, hadPickBtnInitially)) {
+      const catSelects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el));
       const catSel = catSelects.find((el) => {
         const ctx = getFieldContext(el);
         if (/(папк|folder|наявніст|наличи|availab|presence|stock|упаков|packag|тип\s*позиц)/i.test(ctx)) return false;
@@ -1617,21 +2054,21 @@
           if (bestIdx >= 0 && validOptions[bestIdx]) {
             highlightEl(catSel);
             setNativeValue(catSel, validOptions[bestIdx].value);
-            selected = true;
             showHud(card.title_uk || 'Товар', `✓ Рубрика: ${labels[bestIdx]}`, 'info');
           }
         }
       }
     }
 
-    // Step B2: Manual Multi-Level Category Tree / Search Modal (Zakupka `Вибрати вручну`, Prom/Rozetka modals, etc.)
-    if (!selected && !isRubricAlreadySelected()) {
+    // Step B2: Manual Multi-Level Category Tree (`Вибрати рубрику` | `Выбрать рубрику` | `Обрати категорію` | `Вибрати вручну`)
+    if (isRubricStillMissing(rubricSection, hadPickBtnInitially)) {
       const manualTriggerRx =
         /(вибрати\s*рубрик|обрати\s*рубрик|выбрать\s*рубрик|вибрати\s*вручн|выбрать\s*вручн|вибрати\s*категор|обрати\s*категор|выбрать\s*категор|змінити\s*рубрик|изменить\s*рубрик|каталог\s*рубрик)/i;
       const triggerEl =
         queryAllDeep('button, a, [role="button"]').find(
           (el) =>
             isVisible(el) &&
+            !isOutsideMainForm(el) &&
             el !== autoBtn &&
             manualTriggerRx.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim())
         ) ||
@@ -1643,13 +2080,13 @@
       if (triggerEl) {
         showHud(card.title_uk || 'Товар', 'Відкриваю дерево рубрик...', 'info');
         clickLikeHuman(triggerEl);
-        await sleep(700);
+        await sleep(900);
 
         const modal = findOpenRubricModal();
         if (modal) {
-          // 1) If a search input exists inside the rubric picker, try searching first
+          // 1) Optional modal search FIRST (strictly INSIDE the modal ONLY)
           const searchInp = queryAllDeep('input[type="search"], input[type="text"], input:not([type])', modal).find(
-            (el) => isVisible(el) && !el.disabled
+            (el) => isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el)
           );
           if (searchInp) {
             const titleWords = String(card.title_uk || '')
@@ -1668,104 +2105,71 @@
                 const idx = await pickBestOptionWithAI(card, labels, marketplace);
                 if (idx >= 0 && searchItems[idx]) {
                   clickLikeHuman(searchItems[idx].el);
-                  await sleep(450);
-                  const confirmBtn = queryAllDeep('button, input[type="button"]', modal).find(
-                    (b) =>
-                      isVisible(b) &&
-                      !b.disabled &&
-                      /^(вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить)$/i.test(
-                        (b.innerText || b.value || '').trim()
-                      )
-                  );
-                  if (confirmBtn) {
+                  await sleep(500);
+                  const confirmBtn = findRubricConfirmButton(modal);
+                  if (confirmBtn && isVisible(modal)) {
                     clickLikeHuman(confirmBtn);
-                    await sleep(350);
+                    await sleep(400);
                   }
-                  if (isRubricAlreadySelected() || !isVisible(modal)) {
-                    selected = true;
+                  if (!isRubricStillMissing(rubricSection, hadPickBtnInitially) || !isVisible(modal)) {
                     showHud(card.title_uk || 'Товар', `✓ Рубрика (пошук): ${searchItems[idx].label}`, 'info');
                   }
                 }
               }
-              if (!selected && isVisible(searchInp)) {
-                // Reset search to expose full category tree
+              // If search returned 0 results or didn't pick a rubric -> CLEAR search input so full tree is visible!
+              if (isRubricStillMissing(rubricSection, hadPickBtnInitially) && isVisible(searchInp)) {
                 setNativeValue(searchInp, '');
-                await sleep(400);
+                await sleep(450);
               }
             }
           }
 
-          // 2) Multi-level category tree traversal (up to 5 levels deep!)
-          if (!selected) {
+          // 2) Multi-level category tree traversal (up to 6 levels deep: level = 0..5!)
+          if (isRubricStillMissing(rubricSection, hadPickBtnInitially)) {
             let lastSignature = '';
-            for (let depth = 0; depth < 5; depth++) {
+            for (let level = 0; level < 6; level++) {
               const activeModal = findOpenRubricModal();
-              if (!activeModal) {
-                if (isRubricAlreadySelected()) selected = true;
-                break;
-              }
+              if (!activeModal) break;
+
               const items = collectRubricTreeItems(activeModal);
               if (items.length === 0) break;
 
               const sig = items.map((x) => x.label).join('|');
-              if (sig === lastSignature && depth > 0) {
-                // No deeper level appeared — try confirm button if enabled
-                const confirmBtn = queryAllDeep('button, input[type="button"]', activeModal).find(
-                  (b) =>
-                    isVisible(b) &&
-                    !b.disabled &&
-                    /^(вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить)$/i.test(
-                      (b.innerText || b.value || '').trim()
-                    )
-                );
+              if (sig === lastSignature && level > 0) {
+                const confirmBtn = findRubricConfirmButton(activeModal);
                 if (confirmBtn) {
                   clickLikeHuman(confirmBtn);
-                  await sleep(350);
-                  selected = true;
+                  await sleep(450);
                 }
                 break;
               }
               lastSignature = sig;
 
               const labels = items.map((it) => it.label);
-              showHud(card.title_uk || 'Товар', `Дерево рубрик · рівень ${depth + 1} (${labels.length})...`, 'info');
+              showHud(card.title_uk || 'Товар', `Дерево рубрик · рівень ${level + 1} (${labels.length})...`, 'info');
               const idx = await pickBestOptionWithAI(card, labels, marketplace);
               if (idx < 0 || !items[idx]) break;
 
               const chosen = items[idx];
               clickLikeHuman(chosen.el);
-              await sleep(600);
+              await sleep(800);
 
-              // Check if clicking the item auto-closed the modal or directly set the rubric
               const stillOpen = findOpenRubricModal();
               if (!stillOpen) {
-                if (isRubricAlreadySelected()) {
-                  selected = true;
-                  showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
-                }
-                break;
-              }
-
-              // Check if a confirm button is now enabled AND either this is a leaf or the tree didn't expand further
-              const nextItems = collectRubricTreeItems(stillOpen);
-              const nextSig = nextItems.map((x) => x.label).join('|');
-              const confirmBtn = queryAllDeep('button, input[type="button"]', stillOpen).find(
-                (b) =>
-                  isVisible(b) &&
-                  !b.disabled &&
-                  /^(вибрати|обрати|застосувати|готово|підтвердити|выбрать|применить)$/i.test(
-                    (b.innerText || b.value || '').trim()
-                  )
-              );
-              if (confirmBtn && (chosen.isLeaf || nextSig === sig)) {
-                clickLikeHuman(confirmBtn);
-                await sleep(350);
-                selected = true;
                 showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
                 break;
               }
-              if (isRubricAlreadySelected() && chosen.isLeaf) {
-                selected = true;
+
+              const nextItems = collectRubricTreeItems(stillOpen);
+              const nextSig = nextItems.map((x) => x.label).join('|');
+              const confirmBtn = findRubricConfirmButton(stillOpen);
+              if (confirmBtn && (chosen.isLeaf || nextSig === sig || nextItems.length === 0)) {
+                clickLikeHuman(confirmBtn);
+                await sleep(450);
+                showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
+                break;
+              }
+              if (chosen.isLeaf && !isRubricStillMissing(rubricSection, hadPickBtnInitially)) {
                 showHud(card.title_uk || 'Товар', `✓ Рубрика: ${chosen.label}`, 'info');
                 break;
               }
@@ -1774,11 +2178,7 @@
             // Close rubric modal cleanly if still left open
             const leftoverModal = findOpenRubricModal();
             if (leftoverModal) {
-              const closeBtn = queryAllDeep('button.close, .modal-close, [aria-label*="close" i], button', leftoverModal).find(
-                (b) => isVisible(b) && /^(закрити|скасувати|закрыть|отмена|✕|×)$/i.test((b.innerText || '').trim())
-              );
-              if (closeBtn) clickLikeHuman(closeBtn);
-              else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              closeModalCleanly(leftoverModal);
               await sleep(250);
             }
           }
@@ -1786,22 +2186,31 @@
       }
     }
 
-    if (selected || isRubricAlreadySelected()) {
-      selected = true;
+    // STRICT HONESTY: ONLY push 'category' into `filled` if a real rubric was genuinely selected!
+    const genuinelySelected = !isRubricStillMissing(rubricSection, hadPickBtnInitially);
+    if (genuinelySelected) {
       if (!filled.includes('category')) filled.push('category');
-      // Step C: Wait 1400ms so the marketplace renders ALL dynamic category filters/characteristics!
-      await sleep(1400);
+      // Step C: Wait 2000ms after rubric selection so the marketplace mounts ALL dynamic characteristics/attributes!
+      await sleep(2000);
     }
-    return selected;
+    return genuinelySelected;
   }
 
-  function findCharacteristicControls(coreElements) {
+  function snapshotVisibleFormControls() {
+    return new Set(
+      queryAllDeep(
+        'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]), select'
+      ).filter((el) => isVisible(el) && !isOutsideMainForm(el))
+    );
+  }
+
+  function findCharacteristicControls(coreElements, preRubricControls = null) {
     const excludeCtxRx =
-      /(search|пошук|поиск|\btitle\b|назв|наимен|\bprice\b|цін|цен|\bsku\b|артикул|код\s*товар|rubric|рубрик|категор|categor|папк|folder|наявніст|наличи|availab|presence|stock_qty|stock_quantity|залишок|остаток|кількіст|wholesale|оптов|націнк|наценк|markup|мінімальн|минимальн|min_order|keyword|ключ|\bmeta\b|meta[_-]?(title|desc|key)|мета[-\s]?(тег|заголов|опис|ключ)|\bseo\b|\bgtin\b|\bmpn\b|довжин|ширин|висот|вага|упаков|packag|тип\s*позиц|product_type)/i;
+      /(search|пошук|поиск|\btitle\b|назв|наимен|\bprice\b|цін|цен|\bsku\b|\barticul\b|\bartikul\b|\barticle\b|артикул|код\s*товар|rubric|рубрик|категор|categor|папк|folder|наявніст|наличи|availab|presence|stock_qty|stock_quantity|залишок|остаток|кількіст|wholesale|оптов|націнк|наценк|markup|мінімальн|минимальн|min_order|keyword|ключ|\bmeta\b|meta[_-]?(title|desc|key)|мета[-\s]?(тег|заголов|опис|ключ)|\bseo\b|\bgtin\b|\bmpn\b|довжин|ширин|висот|вага|упаков|packag|тип\s*позиц|product_type)/i;
 
     const specSections = queryAllDeep(
-      '[data-section="specs"], [id*="dynamic-spec"], [id*="specs-box"], [id*="specs-section"], [id*="params-section"], [id*="characteristics"], [id*="category-filters"], [class*="characteristic"], [class*="specs-list"], [class*="category-filter"]'
-    ).filter(isVisible);
+      '[data-section="specs"], [data-characteristics], [id*="dynamic-spec"], [id*="specs-box"], [id*="specs-section"], [id*="params-section"], [id*="characteristics"], [id*="category-filters"], [id*="attribute"], [class*="characteristic"], [class*="specs-list"], [class*="category-filter"], [class*="attribute"], [class*="rubric-props"], [class*="filters-block"]'
+    ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
 
     const found = []; // array of descriptors: { kind: 'control'|'radio-group'|'custom-dropdown', el, elements?, label }
     const seen = new Set();
@@ -1812,18 +2221,19 @@
       const controls = queryAllDeep(
         'input:not([type="hidden"]):not([type="file"]):not([type="submit"]):not([type="button"]):not([type="password"]), select',
         root
-      ).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
+      ).filter((el) => isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el));
 
       for (const el of controls) {
         if (seen.has(el) || coreElements.has(el)) continue;
         const ctx = getFieldContext(el);
         if (excludeCtxRx.test(ctx)) continue;
         if (strictSpecMarker) {
+          const isNewlyMounted = preRubricControls instanceof Set && !preRubricControls.has(el);
           const hasMarker =
             el.hasAttribute('data-spec-label') ||
-            /^(attr\[|spec_|param_|char_|filter_)/i.test(el.name || '') ||
-            /(spec|param|attr|char|filter)/i.test(el.id || '');
-          if (!hasMarker) continue;
+            /^(attr\[|spec_|param_|char_|filter_|prop_)/i.test(el.name || '') ||
+            /(spec|param|attr|char|filter|prop)/i.test(el.id || '');
+          if (!hasMarker && !isNewlyMounted) continue;
         }
 
         if (el.type === 'radio') {
@@ -1845,7 +2255,9 @@
         const customDDs = queryAllDeep(
           '[role="combobox"], [aria-haspopup="listbox"], .custom-select, [data-custom-select]',
           root
-        ).filter((el) => isVisible(el) && el.tagName !== 'SELECT' && !seen.has(el) && !coreElements.has(el));
+        ).filter(
+          (el) => isVisible(el) && !isOutsideMainForm(el) && el.tagName !== 'SELECT' && !seen.has(el) && !coreElements.has(el)
+        );
         for (const dd of customDDs) {
           const ctx = getFieldContext(dd);
           if (excludeCtxRx.test(ctx)) continue;
@@ -1902,8 +2314,8 @@
     return '';
   }
 
-  async function fillDynamicCharacteristics(card, marketplace, coreElements, filled, onlyEmpty = false) {
-    const entries = findCharacteristicControls(coreElements);
+  async function fillDynamicCharacteristics(card, marketplace, coreElements, filled, onlyEmpty = false, preRubricControls = null) {
+    const entries = findCharacteristicControls(coreElements, preRubricControls);
     if (entries.length === 0) return 0;
 
     const targetEntries = onlyEmpty
@@ -2117,7 +2529,7 @@
     if (!folderName) return false;
 
     // Strategy 1: Standard <select> folder dropdown
-    const selects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled);
+    const selects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el));
     const folderSel = selects.find((el) => {
       if (coreElements.has(el)) return false;
       const ctx = getFieldContext(el);
@@ -2136,6 +2548,7 @@
       const createBtn = queryAllDeep('button, a, [role="button"]', scope).find(
         (b) =>
           isVisible(b) &&
+          !isOutsideMainForm(b) &&
           /(створити\s*папк|додати\s*папк|нова\s*папк|нова\s*груп|створити\s*груп|создать\s*папк|добавить\s*папк)/i.test(
             (b.innerText || '').trim()
           )
@@ -2183,18 +2596,22 @@
     let folderTrigger = null;
     const folderTriggerRx = /(коренева\s*папка|корневая\s*папка|вибрати\s*папку|обрати\s*папку|выбрать\s*папку|root\s*folder)/i;
     folderTrigger = queryAllDeep('a, button, [role="button"], span[data-folder-trigger], .folder-trigger').find((el) => {
-      if (!isVisible(el)) return false;
+      if (!isVisible(el) || isOutsideMainForm(el)) return false;
       const txt = (el.innerText || el.textContent || '').replace(/[📁📂]/g, '').replace(/\s+/g, ' ').trim();
       return txt.length > 0 && txt.length <= 70 && folderTriggerRx.test(txt);
     });
 
     if (!folderTrigger) {
       // Look inside a container labeled "Папка на сайті"
-      const folderContainers = queryAllDeep('.field, .form-group, [class*="folder"]').filter(isVisible);
+      const folderContainers = queryAllDeep('.field, .form-group, [class*="folder"]').filter(
+        (el) => isVisible(el) && !isOutsideMainForm(el)
+      );
       for (const box of folderContainers) {
         const lbl = box.querySelector('label, .label, [class*="label"]');
         if (lbl && /папка(\s+на\s+сайт|\s*\/\s*груп)?/i.test((lbl.innerText || '').trim())) {
-          folderTrigger = Array.from(box.querySelectorAll('a, button, [role="button"]')).find(isVisible) || null;
+          folderTrigger = Array.from(box.querySelectorAll('a, button, [role="button"]')).find(
+            (el) => isVisible(el) && !isOutsideMainForm(el)
+          ) || null;
           if (folderTrigger) break;
         }
       }
@@ -2335,7 +2752,7 @@
     const rawStatus = String(card.availability_status || (card.in_stock === false ? 'out_of_stock' : 'in_stock')).toLowerCase();
 
     // 1. Standard <select>
-    const selects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled);
+    const selects = queryAllDeep('select').filter((el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el));
     const availSel = selects.find((el) => {
       const ctx = getFieldContext(el);
       return /(наявніст|наличи|availab|presence|stock)/i.test(ctx);
@@ -2357,7 +2774,7 @@
     // 2. Segmented button bars (e.g. Zakupka `В наявності | Немає в наявності | Під замовлення`)
     const availContainers = queryAllDeep(
       '.field, .form-group, [class*="availab"], [class*="presence"], [class*="stock"], [class*="segmented"], [class*="btn-group"], [role="radiogroup"]'
-    ).filter(isVisible);
+    ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
     for (const box of availContainers) {
       const btns = Array.from(box.querySelectorAll('button, a, [role="radio"], [role="button"], label, span')).filter(
         (b) => isVisible(b) && (b.innerText || '').trim().length > 0 && (b.innerText || '').trim().length <= 36
@@ -2666,7 +3083,7 @@
 
     const errNodes = queryAllDeep(
       '.error:not(.no-error), .has-error, .field-error, .error-banner, .error-box, .validation-error, .invalid-feedback, [role="alert"]'
-    ).filter(isVisible);
+    ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
 
     for (const node of errNodes) {
       if (node.id === 'save-success-banner' || node.closest('#save-success-banner')) continue;
@@ -2683,7 +3100,7 @@
     }
 
     const invalidInputs = queryAllDeep('[aria-invalid="true"], .is-invalid').filter((el) => {
-      if (el.closest('#__cartoapp_live_hud')) return false;
+      if (isOutsideMainForm(el)) return false;
       return isVisible(el) || el.tagName === 'INPUT' || el.tagName === 'SELECT';
     });
 
@@ -2741,7 +3158,9 @@
   }
 
   function findSubmitButton(saveMode) {
-    const buttons = queryAllDeep('button, input[type="submit"], a.btn, [role="button"]').filter(isVisible);
+    const buttons = queryAllDeep('button, input[type="submit"], a.btn, [role="button"]').filter(
+      (el) => isVisible(el) && !isOutsideMainForm(el)
+    );
     const savePatterns =
       saveMode === 'draft'
         ? [/чернетк/i, /черновик/i, /^зберегти$/i, /зберегти\s+та\s+закрити/i, /сохранить\s+и\s+закрыть/i, /зберегти/i, /сохранить/i]
@@ -2769,7 +3188,16 @@
     return buttons.find((b) => b.type === 'submit') || null;
   }
 
-  async function healValidationErrors(errors, card, settings, marketplace, coreElements, filled, fixedLog) {
+  async function healValidationErrors(
+    errors,
+    card,
+    settings,
+    marketplace,
+    coreElements,
+    filled,
+    fixedLog,
+    preRubricControls = null
+  ) {
     // Switch back to Основне tab first so main required fields are visible
     await openTabIfAvailable([/^основн/i, /^main$/i], 'paid', false);
     await sleep(300);
@@ -2779,9 +3207,11 @@
       fixedLog.push('Повторно обрано Тип позиції');
     }
 
-    // 2. Fix invalid Russian title/description (e.g. Zakupka strict Russian-only validation)
+    // 2. Fix invalid Russian title/description (e.g. Zakupka strict Russian-only validation, including name="pp")
+    const hasPpUk = getVisibleTextInputs().some((el) => String(el.name || '').toLowerCase() === 'pp_uk');
     const invalidRuInputs = queryAllDeep('input[aria-invalid="true"], input.is-invalid').filter((el) => {
-      if (!isVisible(el) || el.disabled || el.readOnly) return false;
+      if (!isVisible(el) || el.disabled || el.readOnly || isOutsideMainForm(el)) return false;
+      if (hasPpUk && String(el.name || '').toLowerCase() === 'pp') return true;
       const ctx = getTightFieldContext(el);
       return /(\(\s*ru\s*\)|name_ru|title_ru|\[ru\]|_ru\b|рос|рус)/i.test(ctx);
     });
@@ -2797,7 +3227,7 @@
     if (card.price !== null && card.price !== undefined) {
       const priceEl = findBestInput(
         (ctx) => /(price|цін|цен|вартіст|стоимост)/i.test(ctx),
-        (ctx) => /(old|стар|discount|зниж|скид|опт|wholesale|from|від|до\b|max|min|пошук|поиск|націнк|наценк|markup|залишок|остаток)/i.test(ctx)
+        (ctx) => /(old|стар|discount|зниж|скид|опт|wholesale|bulk|opt_|from|від|до\b|max|min|пошук|поиск|націнк|наценк|markup|залишок|остаток)/i.test(ctx)
       );
       if (priceEl && !String(priceEl.value || '').trim()) {
         setNativeValue(priceEl, String(card.price));
@@ -2805,15 +3235,17 @@
       }
     }
 
-    // 4. Re-ensure Rubric/Category if invalid or empty
-    if (!isRubricAlreadySelected()) {
+    // 4. Re-ensure Rubric/Category if still missing
+    if (isRubricStillMissing(findRubricSection())) {
       await fillCategoryOrRubric(card, marketplace, coreElements, filled);
-      fixedLog.push('Повторно обрано Рубрику');
+      if (!isRubricStillMissing(findRubricSection())) {
+        fixedLog.push('Повторно обрано Рубрику');
+      }
     }
 
     // 5. Re-ensure Availability
     const availSel = queryAllDeep('select').find(
-      (el) => isVisible(el) && !el.disabled && /(наявніст|наличи|availab|presence|stock)/i.test(getFieldContext(el))
+      (el) => isVisible(el) && !el.disabled && !isOutsideMainForm(el) && /(наявніст|наличи|availab|presence|stock)/i.test(getFieldContext(el))
     );
     if (availSel && (!availSel.value || availSel.getAttribute('aria-invalid') === 'true')) {
       if (fillAvailability(card, coreElements, filled)) {
@@ -2822,18 +3254,22 @@
     }
 
     // 6. Heal missing/invalid required characteristics via FILL_CHARACTERISTICS
-    const repairedSpecs = await fillDynamicCharacteristics(card, marketplace, coreElements, filled, true);
+    const repairedSpecs = await fillDynamicCharacteristics(card, marketplace, coreElements, filled, true, preRubricControls);
     if (repairedSpecs > 0) {
       fixedLog.push(`Заповнено пропущені характеристики (${repairedSpecs})`);
     }
 
     // 7. Generic rescue for ANY remaining visible [aria-invalid="true"] or empty [required] input/select
-    // STRICT NO-FAKE-DATA: skip optional fields (SKU, Stock, Markup, GTIN, MPN, non-required inputs)
+    // STRICT NO-FAKE-DATA: skip optional fields (SKU/articul, Stock, Markup, Min Order, GTIN, MPN, non-required inputs)
     const remainingInvalid = queryAllDeep('[aria-invalid="true"], [required]').filter((el) => {
-      if (!isVisible(el) || el.disabled || el.readOnly) return false;
+      if (!isVisible(el) || el.disabled || el.readOnly || isOutsideMainForm(el)) return false;
       if (el.type === 'radio' || el.type === 'checkbox' || el.type === 'file') return false;
       const ctx = getTightFieldContext(el);
-      if (/(sku|article|артикул|код\s*товар|залишок|остаток|stock_qty|stock_quantity|націнк|наценк|markup|\bgtin\b|\bmpn\b)/i.test(ctx)) {
+      if (
+        /(sku|articul|artikul|article|артикул|код\s*товар|залишок|остаток|stock_qty|stock_quantity|націнк|наценк|markup|min_order|мінімальн|\bgtin\b|\bmpn\b)/i.test(
+          ctx
+        )
+      ) {
         return false;
       }
       return !String(el.value || '').trim();
@@ -2920,9 +3356,15 @@
       await sleep(stepDelay);
     }
 
-    // 2. Код товару / Артикул (SKU) — ALWAYS locate & add to coreElements EVEN IF card.sku is empty!
+    // 2. Код товару / Артикул (SKU / articul) — ALWAYS locate & add to coreElements FIRST EVEN IF card.sku is empty!
     const skuEl = findBestInput(
-      (ctx) => /(sku|article|artikul|артикул|код\s*товар|код\s*позиц|\bcode\b)/i.test(ctx),
+      (ctx, el) => {
+        const own = `${el.name || ''} ${el.id || ''}`;
+        return (
+          /(\barticul\b|\bartikul\b|\barticle\b|\bsku\b|код\s*товар|код\s*позиц|артикул|\bcode\b)/i.test(ctx) ||
+          /(\barticul\b|\bartikul\b|\barticle\b|\bsku\b)/i.test(own)
+        );
+      },
       (ctx) => /(zip|пошт|promo|промо|sms|телефон|phone|пошук|поиск|mpn|виробник|производ|gtin|ean|barcode|штрих)/i.test(ctx)
     );
     if (skuEl) {
@@ -2982,14 +3424,15 @@
       await sleep(stepDelay);
     }
 
-    // 7. Deep Rubric Engine (Автопідбір + Search + Multi-Level Tree) -> waits 1400ms for Category Filters
+    // 7. Deep Rubric Engine (`Підібрати автоматично` + `Вибрати рубрику` 6-Level Tree) -> waits 2000ms for Category Filters
+    const preRubricControls = snapshotVisibleFormControls();
     if (settings.fill_category !== false) {
       await fillCategoryOrRubric(card, marketplace, coreElements, filled);
     }
 
     // 8. ALL Dynamic Category Filters / Characteristics (AI FILL_CHARACTERISTICS + strict no-fake-data)
     if (settings.fill_specs !== false) {
-      await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false);
+      await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls);
       await sleep(stepDelay);
     }
 
@@ -3088,7 +3531,8 @@
             marketplace,
             coreElements,
             filled,
-            validationErrorsFixed
+            validationErrorsFixed,
+            preRubricControls
           );
           await sleep(500);
         }

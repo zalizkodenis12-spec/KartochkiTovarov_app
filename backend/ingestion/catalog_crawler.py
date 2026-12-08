@@ -118,6 +118,55 @@ def _num_from_str(s: str) -> float:
     return float(s.replace(",", ".").strip())
 
 
+def estimate_nfc_card_weight_kg(
+    title: str,
+    specs: dict[str, Any] | None,
+    dims: ProductDimensions | None,
+) -> float | None:
+    """
+    Returns realistic physical weight (kg) ONLY for NFC cards/stands/tags when explicit weight
+    was NOT found in source data. For non-NFC products always returns None (never fabricates).
+    """
+    specs_text = " ".join(f"{k} {v}" for k, v in (specs or {}).items() if k or v)
+    hay = f"{title or ''} {specs_text}".lower()
+    if "nfc" not in hay:
+        return None
+
+    max_dim: float | None = None
+    if dims is not None:
+        dim_vals = [
+            float(v)
+            for v in (dims.length_cm, dims.width_cm, dims.height_cm)
+            if v is not None and v > 0
+        ]
+        if dim_vals:
+            max_dim = max(dim_vals)
+
+    is_stand = bool(re.search(r"(?<![а-яіїєґa-z])(?:підставк|подставк|тейбл|стенд)", hay))
+    is_round = bool(re.search(r"(?<![а-яіїєґa-z])кругл", hay))
+    is_square = bool(re.search(r"(?<![а-яіїєґa-z])квадрат", hay))
+    is_rect = bool(re.search(r"(?<![а-яіїєґa-z])(?:прямокутн|прямоугольн|візитк|визитк)", hay))
+
+    # Large stand / tabletop holder (> 14 cm or explicit stand/table-tent) -> 50 g
+    if is_stand or (max_dim is not None and max_dim > 14.0):
+        return 0.05
+
+    # Round NFC card -> 25 g
+    if is_round:
+        return 0.025
+
+    # Rectangular / small visiting card (<= 9.5 cm and not round/square) -> 15 g
+    if is_rect or (max_dim is not None and max_dim <= 9.5 and not is_square):
+        return 0.015
+
+    # Square 10x10 / 12x12 cm NFC card (or max dimension 10-14 cm) -> 25 g
+    if is_square or (max_dim is not None and 9.5 < max_dim <= 14.0):
+        return 0.025
+
+    # Default small NFC card / tag fallback -> 15 g
+    return 0.015
+
+
 def extract_dimensions_from_text(
     raw_specs: dict[str, str] | None = None,
     raw_description: str = "",
@@ -198,7 +247,7 @@ def extract_dimensions_from_text(
 
     # 6. Weight: e.g. "вага 50 г", "вес 0.2 кг", "маса 120 гр"
     mwt = re.search(
-        r"(?:ваг\w*|вес\w*|мас\w*|weight)\s*:?\s*(\d+(?:[.,]\d+)?)\s*(кг|kg|гр\.?|г|g)(?![a-zа-яіїєґ])",
+        r"(?:ваг\w*|вес\w*|мас\w*|weight)\s*[:\-—]?\s*(\d+(?:[.,]\d+)?)\s*(кг|kg|гр\.?|г|g)(?![a-zа-яіїєґ])",
         corpus,
         re.IGNORECASE,
     )
@@ -213,6 +262,16 @@ def extract_dimensions_from_text(
                     unit = mv.group(2) or ("кг" if ("кг" in kl or "kg" in kl) else "г")
                     weight_kg = _to_kg(_num_from_str(mv.group(1)), unit)
                     break
+
+    # 7. Physical weight for NFC cards/stands/tags ONLY when explicit weight was not found
+    if weight_kg is None:
+        provisional = ProductDimensions(
+            length_cm=length_cm,
+            width_cm=width_cm,
+            height_cm=height_cm,
+            weight_kg=None,
+        )
+        weight_kg = estimate_nfc_card_weight_kg(raw_title, raw_specs, provisional)
 
     if all(v is None for v in (length_cm, width_cm, height_cm, weight_kg)):
         return None
@@ -312,9 +371,10 @@ def _parse_int_optional(val: Any) -> int | None:
         return None
 
 
-def _parse_min_order_qty(val: Any) -> int:
+def _parse_min_order_qty(val: Any) -> int | None:
+    """Returns explicit minimum order quantity ONLY when >= 2; single-piece items return None."""
     iv = _parse_int_optional(val)
-    return iv if (iv is not None and iv >= 1) else 1
+    return iv if (iv is not None and iv >= 2) else None
 
 
 def _normalize_availability_text(raw_val: str) -> tuple[bool, str] | None:
@@ -502,6 +562,14 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
     else:
         dimensions = extract_dimensions_from_text(specs, desc, title)
 
+    if dimensions is None or dimensions.weight_kg is None:
+        est_w = estimate_nfc_card_weight_kg(title, specs, dimensions)
+        if est_w is not None:
+            if dimensions is None:
+                dimensions = ProductDimensions(weight_kg=est_w)
+            else:
+                dimensions = dimensions.model_copy(update={"weight_kg": est_w})
+
     in_stock, availability_status = _resolve_availability(obj)
 
     # STRICT NO-FAKE-DATA: only populate numeric stock_quantity when explicitly present
@@ -513,11 +581,13 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
                 stock_quantity = parsed_qty
                 break
 
-    min_order_qty = 1
+    min_order_qty: int | None = None
     for mkey in ("min_order_qty", "minOrderQty", "min_order", "minQty"):
         if mkey in obj and obj.get(mkey) is not None:
-            min_order_qty = _parse_min_order_qty(obj.get(mkey))
-            break
+            parsed_min = _parse_min_order_qty(obj.get(mkey))
+            if parsed_min is not None:
+                min_order_qty = parsed_min
+                break
 
     # STRICT NO-FAKE-DATA: NEVER copy sku into mpn; only explicit fields
     mpn = _clean_text(str(obj.get("mpn") or obj.get("manufacturerCode") or obj.get("partNumber") or ""))
@@ -877,7 +947,7 @@ def _extract_onpage_cards(soup: BeautifulSoup, base_url: str) -> list[RawProduct
                 raw_images=imgs,
                 in_stock=in_stock,
                 stock_quantity=stock_qty,
-                min_order_qty=1,
+                min_order_qty=None,
                 availability_status=availability_status,
                 dimensions=extract_dimensions_from_text(specs, desc, title),
                 mpn=mpn,

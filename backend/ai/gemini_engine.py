@@ -27,6 +27,7 @@ from rapidfuzz import fuzz
 
 from ..db import Database
 from ..ingestion.catalog_crawler import (
+    estimate_nfc_card_weight_kg,
     extract_dimensions_from_text,
     extract_packaging_from_text,
 )
@@ -605,13 +606,26 @@ def _resolve_card_dimensions(
     specs: dict[str, str],
     title: str,
 ) -> ProductDimensions:
-    """STRICT REAL-DATA: Combines raw.dimensions with parsed specs/description; NEVER invents fake weight."""
+    """Combines raw.dimensions with parsed specs/description; estimates physical weight ONLY for NFC cards when missing."""
     parsed = extract_dimensions_from_text(specs, raw.raw_description, title)
     base = raw.dimensions
     length_cm = (base.length_cm if base else None) if (base and base.length_cm is not None) else (parsed.length_cm if parsed else None)
     width_cm = (base.width_cm if base else None) if (base and base.width_cm is not None) else (parsed.width_cm if parsed else None)
     height_cm = (base.height_cm if base else None) if (base and base.height_cm is not None) else (parsed.height_cm if parsed else None)
     weight_kg = (base.weight_kg if base else None) if (base and base.weight_kg is not None) else (parsed.weight_kg if parsed else None)
+
+    if weight_kg is None:
+        provisional = ProductDimensions(
+            length_cm=length_cm,
+            width_cm=width_cm,
+            height_cm=height_cm,
+            weight_kg=None,
+        )
+        weight_kg = estimate_nfc_card_weight_kg(
+            title or raw.raw_title,
+            specs or raw.raw_specs,
+            provisional,
+        )
 
     return ProductDimensions(
         length_cm=length_cm,
@@ -1396,7 +1410,15 @@ class GeminiCardEngine:
             # STRICT NO-FAKE-DATA: NEVER copy sku into mpn, NEVER invent gtin
             mpn_val = (raw.mpn or "").strip()
             gtin_val = (raw.gtin or "").strip()
-            min_order_qty = raw.min_order_qty if (raw.min_order_qty and raw.min_order_qty >= 1) else 1
+            min_order_qty: int | None = (
+                int(raw.min_order_qty)
+                if (
+                    raw.min_order_qty is not None
+                    and not isinstance(raw.min_order_qty, bool)
+                    and int(raw.min_order_qty) >= 2
+                )
+                else None
+            )
 
             card = GeneratedCardData(
                 title_uk=title_uk_raw,
@@ -1855,7 +1877,15 @@ class GeminiCardEngine:
         # STRICT NO-FAKE-DATA: NEVER copy sku into mpn, NEVER invent gtin
         mpn_val = (raw.mpn or "").strip()
         gtin_val = (raw.gtin or "").strip()
-        min_order_qty = raw.min_order_qty if (raw.min_order_qty and raw.min_order_qty >= 1) else 1
+        min_order_qty: int | None = (
+            int(raw.min_order_qty)
+            if (
+                raw.min_order_qty is not None
+                and not isinstance(raw.min_order_qty, bool)
+                and int(raw.min_order_qty) >= 2
+            )
+            else None
+        )
 
         card = GeneratedCardData(
             title_uk=base_title,
@@ -2157,17 +2187,33 @@ class GeminiCardEngine:
         card: dict[str, Any],
         options: list[str],
         marketplace: str = "zakupka",
+        level_hint: str = "",
+        breadcrumb: list[str] | str | None = None,
     ) -> dict[str, Any]:
         """
-        Selects the best-matching rubric/category label from live marketplace dropdown/tree options.
-        Uses Gemini (fast 10s timeout) with deterministic RapidFuzz + semantic keyword scoring fallback.
+        Selects the best-matching rubric/category label from live marketplace dropdown/tree options
+        (root groups, intermediate subgroups, or leaf rubrics).
+        Uses Gemini (fast 10s timeout) with deterministic RapidFuzz + multi-level semantic domain scoring.
+        Never returns `best_index = -1` when valid options exist (`0 <= best_index < len(options)`).
         Returns `{"best_index": int, "best_label": str, "confidence": float}`.
         """
-        clean_opts = [str(o).strip() for o in (options or []) if str(o).strip()]
-        if not clean_opts:
+        indexed_opts = [
+            (i, str(o).strip())
+            for i, o in enumerate(options or [])
+            if str(o).strip()
+        ]
+        if not indexed_opts:
             return {"best_index": -1, "best_label": "", "confidence": 0.0}
-        if len(clean_opts) == 1:
-            return {"best_index": 0, "best_label": clean_opts[0], "confidence": 0.9}
+        if len(indexed_opts) == 1:
+            orig_i, lbl = indexed_opts[0]
+            return {"best_index": orig_i, "best_label": lbl, "confidence": 0.9}
+
+        eff_level_hint = str(level_hint or card.get("level_hint") or "").strip()
+        raw_bc = breadcrumb if breadcrumb is not None else card.get("breadcrumb")
+        if isinstance(raw_bc, (list, tuple)):
+            eff_breadcrumb = " > ".join(str(x).strip() for x in raw_bc if str(x).strip())
+        else:
+            eff_breadcrumb = str(raw_bc or "").strip()
 
         title_uk = str(card.get("title_uk") or card.get("raw_title") or "").strip()
         title_ru = str(card.get("title_ru") or "").strip()
@@ -2177,7 +2223,15 @@ class GeminiCardEngine:
         specs = card.get("specs") or card.get("raw_specs") or {}
 
         # Try Gemini first with fast 10s timeout
-        numbered = "\n".join(f"{i}: {opt}" for i, opt in enumerate(clean_opts[:80]))
+        limited_opts = indexed_opts[:80]
+        numbered = "\n".join(f"{pos}: {lbl}" for pos, (_, lbl) in enumerate(limited_opts))
+        tree_ctx_lines: list[str] = []
+        if eff_level_hint:
+            tree_ctx_lines.append(f"- Поточний рівень дерева категорій: {eff_level_hint}")
+        if eff_breadcrumb:
+            tree_ctx_lines.append(f"- Вже обраний шлях (breadcrumb): {eff_breadcrumb}")
+        tree_ctx = ("\n" + "\n".join(tree_ctx_lines)) if tree_ctx_lines else ""
+
         prompt = (
             f"Ти експерт із категоризації товарів у багаторівневих деревах категорій маркетплейсів ({marketplace.upper()} — Zakupka, Prom, Rozetka, OLX, Horoshop).\n"
             f"Товар:\n"
@@ -2185,35 +2239,62 @@ class GeminiCardEngine:
             f"- Назва (RU): {title_ru}\n"
             f"- Група/категорія: {folder_group} | {cat_hint}\n"
             f"- Опис: {desc_short}\n"
-            f"- Характеристики: {json.dumps(specs, ensure_ascii=False)[:350]}\n\n"
-            "Список варіантів може містити ЯК кінцеві (листові) рубрики, ТАК І проміжні або кореневі гілки дерева категорій.\n"
-            "Якщо в списку немає точної кінцевої рубрики, обери НАЙТОЧНІШУ батьківську/проміжну гілку, яка веде до цього товару.\n"
-            f"Обери ОДИН найкращий індекс зі списку:\n{numbered}\n\n"
+            f"- Характеристики: {json.dumps(specs, ensure_ascii=False)[:350]}{tree_ctx}\n\n"
+            "ВАЖЛИВІ ПРАВИЛА БАГАТОРІВНЕВОГО ВИБОРУ:\n"
+            "1) На реальних маркетплейсах (Zakupka, Prom) часто НЕМАЄ буквальної рубрики 1-в-1 (наприклад, для NFC/QR-карток може не бути слова 'NFC' у списку).\n"
+            "2) Список може містити кореневі групи (Рівень 1), підгрупи (Рівень 2) або кінцеві листові рубрики (Рівень 3).\n"
+            "3) Якщо немає точного збігу слів, ОБОВ'ЯЗКОВО обери найближчу за змістом батьківську групу, підгрупу або кінцеву рубрику "
+            "(наприклад, для NFC/QR-карток для відгуків: 'Послуги та бізнес' / 'Товари для бізнесу' -> 'Реклама та поліграфія' / 'POS-матеріали' -> "
+            "'Візитки / Таблички / Бейджі' / 'Пластикові картки' / 'Сувеніри та подарунки', або якщо бізнес-розділу немає — 'Електроніка' -> 'Аксесуари для мобільних телефонів').\n"
+            "4) НІКОЛИ не повертай -1 — ЗАВЖДИ обери ОДИН найкращий індекс від 0 до "
+            f"{len(limited_opts) - 1}.\n"
+            f"Список доступних варіантів:\n{numbered}\n\n"
             'Поверни ТІЛЬКИ JSON: {"best_index": <ціле число>, "confidence": <число від 0.0 до 1.0>}'
         )
         ai_res = await self._request_json_with_rotation(prompt, timeout_sec=10.0)
         if isinstance(ai_res, dict) and ai_res.get("best_index") is not None:
             try:
-                idx = int(ai_res["best_index"])
-                if 0 <= idx < len(clean_opts):
+                pos = int(ai_res["best_index"])
+                if 0 <= pos < len(limited_opts):
+                    orig_idx, orig_lbl = limited_opts[pos]
                     conf = float(ai_res.get("confidence", 0.85))
                     conf = max(0.0, min(1.0, conf))
                     return {
-                        "best_index": idx,
-                        "best_label": clean_opts[idx],
+                        "best_index": orig_idx,
+                        "best_label": orig_lbl,
                         "confidence": round(conf, 3),
                     }
             except (ValueError, TypeError):
                 pass
 
-        # Deterministic RapidFuzz + Semantic Keyword Scoring Fallback (0 tokens)
-        return self._heuristic_pick_best_rubric(card, clean_opts)
+        # Deterministic RapidFuzz + Multi-Level Semantic Domain Scoring Fallback (0 tokens)
+        return self._heuristic_pick_best_rubric(
+            card,
+            options,
+            level_hint=eff_level_hint,
+            breadcrumb=eff_breadcrumb,
+        )
 
     @staticmethod
     def _heuristic_pick_best_rubric(
         card: dict[str, Any],
         options: list[str],
+        level_hint: str = "",
+        breadcrumb: list[str] | str | None = None,
     ) -> dict[str, Any]:
+        indexed_opts = [
+            (i, str(o).strip())
+            for i, o in enumerate(options or [])
+            if str(o).strip()
+        ]
+        if not indexed_opts:
+            return {"best_index": -1, "best_label": "", "confidence": 0.0}
+
+        if isinstance(breadcrumb, (list, tuple)):
+            bc_low = " > ".join(str(x).strip() for x in breadcrumb if str(x).strip()).lower()
+        else:
+            bc_low = str(breadcrumb or card.get("breadcrumb") or "").strip().lower()
+
         title_uk = str(card.get("title_uk") or card.get("raw_title") or "")
         title_ru = str(card.get("title_ru") or "") or _translate_uk_to_ru(title_uk)
         cat_hint = str(card.get("category_hint") or card.get("raw_category") or "")
@@ -2234,211 +2315,335 @@ class GeminiCardEngine:
             ]
         ).lower()
         query_cat = " ".join(x for x in (folder_group, cat_hint, title_uk, title_ru) if x).lower()
-        card_tokens = {t for t in re.findall(r"[a-zа-яіїєґ0-9]{3,}", card_blob)}
+
+        generic_stop_tokens = {
+            "товар", "товари", "товарів", "товары", "товаров",
+            "інші", "інше", "другие", "другое", "прочее", "різне", "разное",
+            "для", "при", "під", "под", "без", "про", "над", "все", "всі", "усі",
+            "новий", "нова", "нове", "нові", "новый", "новая", "новое",
+            "купити", "купить", "україна", "украина", "ціна", "цена",
+        }
+        card_tokens = {
+            t for t in re.findall(r"[a-zа-яіїєґ0-9]{3,}", card_blob) if t not in generic_stop_tokens
+        }
 
         # Domain semantic keyword boosts covering BOTH leaf rubrics AND multi-level parent/root branches:
-        # (card triggers -> option boosters with calibrated weights: leaf > mid-branch > root-branch)
-        semantic_domains: tuple[tuple[tuple[str, ...], tuple[tuple[str, float], ...]], ...] = (
+        # (domain_name, card_triggers, option_boosters with calibrated weights: leaf > mid-branch > root-branch)
+        semantic_domains: tuple[tuple[str, tuple[str, ...], tuple[tuple[str, float], ...]], ...] = (
             (
+                "nfc_business",
                 ("nfc", "rfid", "відгук", "отзыв", "qr-код", "qr код", "візитк", "визитк", "табличк", "наліпк", "наклейк"),
                 (
-                    # Leaf rubrics
-                    ("nfc", 44.0),
-                    ("rfid", 38.0),
-                    ("смарт-карт", 36.0),
-                    ("смарт карт", 36.0),
-                    ("безконтакт", 30.0),
-                    ("бесконтакт", 30.0),
-                    ("табличк", 34.0),
-                    ("візитк", 30.0),
-                    ("визитк", 30.0),
-                    ("наліпк", 26.0),
-                    ("наклейк", 26.0),
-                    ("стікер", 24.0),
-                    ("стикер", 24.0),
-                    # Mid-level category branches
-                    ("вивіск", 26.0),
-                    ("вывеск", 26.0),
-                    ("інформац", 22.0),
-                    ("информац", 22.0),
-                    ("стенд", 22.0),
-                    ("підставк", 20.0),
-                    ("подставк", 20.0),
-                    ("реклам", 28.0),
-                    ("pos", 26.0),
-                    ("поліграф", 26.0),
-                    ("полиграф", 26.0),
-                    ("маркетинг", 24.0),
-                    ("пластиков", 20.0),
-                    ("картк", 22.0),
-                    ("карточк", 22.0),
-                    ("сувенір", 18.0),
-                    ("сувенир", 18.0),
-                    ("акрил", 16.0),
-                    ("друкован", 18.0),
-                    ("печатн", 18.0),
-                    # Root-level branches (Zakupka / Prom / Rozetka / OLX / Horoshop)
-                    ("бізнес", 22.0),
-                    ("бизнес", 22.0),
-                    ("торгівл", 18.0),
-                    ("торговл", 18.0),
-                    ("офіс", 16.0),
-                    ("офис", 16.0),
-                    ("канцтовар", 16.0),
-                    ("послуг", 12.0),
-                    ("услуг", 12.0),
-                    ("обладнан", 10.0),
-                    ("оборудован", 10.0),
+                    # Tier 1: Exact NFC / RFID / Smart card leaf rubrics
+                    ("nfc", 50.0),
+                    ("rfid", 44.0),
+                    ("смарт-карт", 44.0),
+                    ("смарт карт", 44.0),
+                    ("смарт-мітк", 42.0),
+                    ("смарт мітк", 42.0),
+                    ("смарт-метк", 42.0),
+                    ("безконтакт", 38.0),
+                    ("бесконтакт", 38.0),
+                    # Tier 2: Direct leaf rubrics (signs, plastic cards, business cards, badges, stickers)
+                    ("пластикові карт", 42.0),
+                    ("пластиковые карт", 42.0),
+                    ("табличк", 40.0),
+                    ("візитк", 38.0),
+                    ("визитк", 38.0),
+                    ("бейдж", 34.0),
+                    ("тейбл", 34.0),
+                    ("наліпк", 32.0),
+                    ("наклейк", 32.0),
+                    ("стікер", 30.0),
+                    ("стикер", 30.0),
+                    ("вивіск", 30.0),
+                    ("вывеск", 30.0),
+                    ("стенд", 28.0),
+                    ("підставк", 28.0),
+                    ("подставк", 28.0),
+                    ("цінник", 24.0),
+                    ("ценник", 24.0),
+                    # Tier 3: Mid-level category subgroups (Advertising / Printing / POS / Plastic cards / Souvenirs)
+                    ("реклам", 38.0),
+                    ("поліграф", 36.0),
+                    ("полиграф", 36.0),
+                    ("pos", 36.0),
+                    ("маркетинг", 32.0),
+                    ("пластиков", 28.0),
+                    ("картк", 30.0),
+                    ("карточк", 30.0),
+                    ("інформац", 26.0),
+                    ("информац", 26.0),
+                    ("друкован", 26.0),
+                    ("печатн", 26.0),
+                    ("сувенір", 20.0),
+                    ("сувенир", 20.0),
+                    ("подарунк", 6.0),
+                    ("подарк", 6.0),
+                    ("акрил", 22.0),
+                    # Tier 4: Root-level groups (Business / Services / Trade / Office)
+                    ("бізнес", 34.0),
+                    ("бизнес", 34.0),
+                    ("торгов", 26.0),
+                    ("торгівл", 26.0),
+                    ("офіс", 24.0),
+                    ("офис", 24.0),
+                    ("канцтовар", 20.0),
+                    ("канцеляр", 20.0),
+                    ("послуг", 16.0),
+                    ("услуг", 16.0),
+                    ("обладнан", 14.0),
+                    ("оборудован", 14.0),
+                    # Tier 5: Tech / Electronics fallback path (when business/advertising branches aren't present)
+                    ("аксесуари для мобільн", 28.0),
+                    ("аксессуары для мобильн", 28.0),
+                    ("аксесуари для телефон", 28.0),
+                    ("аксессуары для телефон", 28.0),
+                    ("аксесуари для смартфон", 28.0),
+                    ("смартфон", 18.0),
+                    ("мобільн", 16.0),
+                    ("мобильн", 16.0),
+                    ("електронік", 20.0),
+                    ("электроник", 20.0),
+                    ("гаджет", 16.0),
+                    ("мітк", 22.0),
+                    ("метк", 22.0),
                 ),
             ),
             (
+                "audio",
                 ("навушник", "наушник", "гарнітур", "гарнитур", "tws", "airpods"),
                 (
-                    ("навушник", 42.0),
-                    ("наушник", 42.0),
-                    ("гарнітур", 36.0),
-                    ("гарнитур", 36.0),
-                    ("аудіо", 26.0),
-                    ("аудио", 26.0),
-                    ("портативн", 20.0),
-                    ("смартфон", 16.0),
-                    ("телефон", 16.0),
-                    ("електронік", 18.0),
-                    ("электроник", 18.0),
-                    ("гаджет", 16.0),
+                    ("навушник", 44.0),
+                    ("наушник", 44.0),
+                    ("гарнітур", 38.0),
+                    ("гарнитур", 38.0),
+                    ("аудіо", 28.0),
+                    ("аудио", 28.0),
+                    ("портативн", 22.0),
+                    ("смартфон", 18.0),
+                    ("телефон", 18.0),
+                    ("електронік", 22.0),
+                    ("электроник", 22.0),
+                    ("гаджет", 18.0),
                 ),
             ),
             (
+                "powerbank",
                 ("павербанк", "повербанк", "powerbank", "power bank", "акумулятор", "аккумулятор"),
                 (
-                    ("павербанк", 42.0),
-                    ("повербанк", 42.0),
-                    ("power bank", 42.0),
+                    ("павербанк", 44.0),
+                    ("повербанк", 44.0),
+                    ("power bank", 44.0),
                     ("універсальн", 28.0),
                     ("универсальн", 28.0),
-                    ("акумулятор", 30.0),
-                    ("аккумулятор", 30.0),
-                    ("батаре", 26.0),
-                    ("зарядн", 24.0),
-                    ("мобільн", 18.0),
-                    ("мобильн", 18.0),
-                    ("телефон", 18.0),
-                    ("аксесуар", 18.0),
-                    ("аксессуар", 18.0),
-                    ("електронік", 16.0),
-                    ("электроник", 16.0),
+                    ("акумулятор", 32.0),
+                    ("аккумулятор", 32.0),
+                    ("батаре", 28.0),
+                    ("зарядн", 26.0),
+                    ("аксесуари для мобільн", 26.0),
+                    ("аксесуари для телефон", 26.0),
+                    ("мобільн", 20.0),
+                    ("мобильн", 20.0),
+                    ("телефон", 20.0),
+                    ("електронік", 20.0),
+                    ("электроник", 20.0),
                 ),
             ),
             (
+                "cables",
                 ("кабель", "зарядк", "адаптер", "перехідник", "переходник", "type-c"),
                 (
-                    ("кабел", 38.0),
-                    ("зарядн", 34.0),
-                    ("адаптер", 30.0),
-                    ("перехідник", 30.0),
-                    ("переходник", 30.0),
-                    ("аксесуар", 22.0),
-                    ("аксессуар", 22.0),
-                    ("телефон", 18.0),
-                    ("комп'ютер", 16.0),
-                    ("компьютер", 16.0),
-                    ("електронік", 16.0),
-                    ("электроник", 16.0),
+                    ("кабел", 40.0),
+                    ("зарядн", 36.0),
+                    ("адаптер", 32.0),
+                    ("перехідник", 32.0),
+                    ("переходник", 32.0),
+                    ("аксесуари для мобільн", 28.0),
+                    ("аксесуари для телефон", 28.0),
+                    ("телефон", 20.0),
+                    ("комп'ютер", 18.0),
+                    ("компьютер", 18.0),
+                    ("електронік", 20.0),
+                    ("электроник", 20.0),
                 ),
             ),
             (
+                "fashion",
                 ("одяг", "одежд", "футболк", "куртк", "сукн", "платт", "взутт", "обув", "кросівк", "кроссовк"),
                 (
-                    ("одяг", 32.0),
-                    ("одежд", 32.0),
-                    ("взутт", 32.0),
-                    ("обув", 32.0),
-                    ("мода", 22.0),
+                    ("одяг", 36.0),
+                    ("одежд", 36.0),
+                    ("взутт", 36.0),
+                    ("обув", 36.0),
+                    ("мода", 24.0),
                     ("стиль", 18.0),
                     ("гардероб", 18.0),
                 ),
             ),
             (
+                "beauty",
                 ("косметик", "крем", "шампун", "парфум", "макіяж", "макияж", "догляд", "уход"),
                 (
-                    ("краса", 28.0),
-                    ("красот", 28.0),
+                    ("краса", 30.0),
+                    ("красот", 30.0),
                     ("здоров", 24.0),
-                    ("косметик", 36.0),
-                    ("парфум", 34.0),
-                    ("догляд", 26.0),
-                    ("уход", 26.0),
+                    ("косметик", 38.0),
+                    ("парфум", 36.0),
+                    ("догляд", 28.0),
+                    ("уход", 28.0),
                 ),
             ),
             (
+                "tools",
                 ("інструмент", "инструмент", "дриль", "дрель", "шуруповерт", "болгарк", "пила"),
                 (
-                    ("інструмент", 36.0),
-                    ("инструмент", 36.0),
-                    ("електроінструмент", 40.0),
-                    ("электроинструмент", 40.0),
-                    ("будівництв", 22.0),
-                    ("строительств", 22.0),
-                    ("ремонт", 22.0),
+                    ("інструмент", 38.0),
+                    ("инструмент", 38.0),
+                    ("електроінструмент", 42.0),
+                    ("электроинструмент", 42.0),
+                    ("будівництв", 24.0),
+                    ("строительств", 24.0),
+                    ("ремонт", 24.0),
                 ),
             ),
         )
 
+        active_domains: set[str] = set()
         active_boosts: list[tuple[str, float]] = []
-        for triggers, boosters in semantic_domains:
+        for dom_name, triggers, boosters in semantic_domains:
             if any(t in card_blob for t in triggers):
+                active_domains.add(dom_name)
                 active_boosts.extend(boosters)
 
-        best_idx = 0
-        best_score = -1.0
-        for idx, opt in enumerate(options):
+        # Breadcrumb-aware context boosts so multi-level drilling stays aligned with chosen branch
+        if bc_low and "nfc_business" in active_domains:
+            if any(k in bc_low for k in ("електронік", "электроник", "смартфон", "телефон", "мобільн", "мобильн")):
+                active_boosts.extend([
+                    ("аксесуар", 18.0),
+                    ("аксессуар", 18.0),
+                    ("мобільн", 18.0),
+                    ("смартфон", 18.0),
+                    ("телефон", 16.0),
+                    ("смарт", 18.0),
+                    ("мітк", 24.0),
+                    ("метк", 24.0),
+                    ("гаджет", 16.0),
+                ])
+            elif any(k in bc_low for k in ("бізнес", "бизнес", "послуг", "услуг", "реклам", "поліграф", "полиграф", "сувенір", "сувенир")):
+                active_boosts.extend([
+                    ("реклам", 14.0),
+                    ("поліграф", 14.0),
+                    ("полиграф", 14.0),
+                    ("візитк", 16.0),
+                    ("визитк", 16.0),
+                    ("табличк", 16.0),
+                    ("бейдж", 14.0),
+                    ("пластиков", 14.0),
+                    ("картк", 14.0),
+                    ("карточк", 14.0),
+                    ("сувенір", 10.0),
+                ])
+
+        is_tech_or_nfc = bool(active_domains & {"nfc_business", "audio", "powerbank", "cables"})
+        non_tech_acc_guards = (
+            "одяг", "одежд", "взутт", "обув", "авто", "тварин", "животн",
+            "діт", "дет", "іграш", "игруш", "кухн", "ванн", "спорт",
+            "крас", "космет", "сумк", "ювелір", "годинник", "прикрас", "волосс",
+        )
+        unrelated_for_tech = (
+            "продукти харчуван", "продукты питан", "їжа", "напої", "алкогол",
+            "тварин", "зоотовар", "животн", "одяг", "одежд", "взутт", "обув",
+            "дитяч", "детск", "іграшк", "игрушк", "авто-мото", "автозапчаст",
+            "автотовар", "будівництв", "строительств", "сантехнік", "сад і город",
+            "сад и огород", "меблі", "мебел", "спорт", "риболовл", "полюван",
+            "косметик", "парфум", "медицин", "ліки", "лекарств",
+        )
+        catchall_leaves = {"інше", "інші", "різне", "прочее", "другое", "інші товари", "другие товары"}
+
+        best_idx = indexed_opts[0][0]
+        best_label = indexed_opts[0][1]
+        best_score = -1e9
+
+        for orig_idx, opt in indexed_opts:
             opt_low = opt.lower()
             # Support multi-level path strings like "Бізнес > Реклама > Таблички" by scoring both full path and leaf
             path_segments = [seg.strip() for seg in re.split(r"[>/»→|]+", opt_low) if seg.strip()]
             leaf_low = path_segments[-1] if path_segments else opt_low
-            opt_tokens = {t for t in re.findall(r"[a-zа-яіїєґ0-9]{3,}", opt_low)}
+            opt_tokens = {
+                t for t in re.findall(r"[a-zа-яіїєґ0-9]{3,}", opt_low) if t not in generic_stop_tokens
+            }
 
             s_cat = max(
                 fuzz.token_set_ratio(query_cat, opt_low),
                 fuzz.token_set_ratio(query_cat, leaf_low),
             )
-            s_title_uk = max(
-                fuzz.partial_ratio(title_uk.lower(), opt_low) if title_uk else 0.0,
-                fuzz.partial_ratio(title_uk.lower(), leaf_low) if title_uk else 0.0,
+            s_title_set = max(
+                fuzz.token_set_ratio(title_uk.lower(), opt_low) if title_uk else 0.0,
+                fuzz.token_set_ratio(title_ru.lower(), opt_low) if title_ru else 0.0,
             )
-            s_title_ru = max(
-                fuzz.partial_ratio(title_ru.lower(), opt_low) if title_ru else 0.0,
-                fuzz.partial_ratio(title_ru.lower(), leaf_low) if title_ru else 0.0,
-            )
-            base = max(s_cat * 0.72, s_title_uk * 0.65, s_title_ru * 0.65)
+            s_partial = 0.0
+            if len(leaf_low) >= 6:
+                s_partial = max(
+                    fuzz.partial_ratio(title_uk.lower(), leaf_low) if title_uk else 0.0,
+                    fuzz.partial_ratio(title_ru.lower(), leaf_low) if title_ru else 0.0,
+                )
+            base = max(s_cat * 0.55, s_title_set * 0.50, s_partial * 0.25)
 
-            # Direct stem overlap bonus
+            # Direct stem overlap bonus (stop-words excluded)
             overlap = 0
             for ot in opt_tokens:
                 stem = ot[:5] if len(ot) >= 5 else ot
                 if any(ct.startswith(stem) or ot == ct for ct in card_tokens):
                     overlap += 1
-            overlap_bonus = min(25.0, overlap * 9.0)
+            overlap_bonus = min(24.0, overlap * 9.0)
 
             # Semantic domain boost (matches both full path and leaf segment)
             sem_bonus = 0.0
+            matched_kws: set[str] = set()
             for kw, pts in active_boosts:
+                if kw in matched_kws:
+                    continue
+                if kw in ("аксесуар", "аксессуар") and any(g in opt_low for g in non_tech_acc_guards):
+                    continue
                 if kw in leaf_low:
-                    eff_pts = pts * 1.1
+                    matched_kws.add(kw)
+                    eff_pts = pts * 1.12
                     sem_bonus = max(sem_bonus, eff_pts) if sem_bonus == 0.0 else sem_bonus + eff_pts * 0.45
                 elif kw in opt_low:
+                    matched_kws.add(kw)
                     sem_bonus = max(sem_bonus, pts) if sem_bonus == 0.0 else sem_bonus + pts * 0.45
-            sem_bonus = min(60.0, sem_bonus)
 
-            total = base + overlap_bonus + sem_bonus
+            # Contextual tech-accessories boost for NFC/electronics when not fashion/auto/pet accessories
+            if (
+                is_tech_or_nfc
+                and ("аксесуар" in opt_low or "аксессуар" in opt_low)
+                and not any(g in opt_low for g in non_tech_acc_guards)
+                and "аксесуар" not in matched_kws
+                and "аксессуар" not in matched_kws
+            ):
+                sem_bonus += 14.0
+
+            sem_bonus = min(80.0, sem_bonus)
+
+            # Penalty for catch-all buckets ("Інше") and blatantly unrelated domains
+            penalty = 0.0
+            if leaf_low in catchall_leaves:
+                penalty += 12.0
+            if is_tech_or_nfc and sem_bonus == 0.0:
+                if any(u in opt_low and u not in card_blob for u in unrelated_for_tech):
+                    penalty += 18.0
+
+            total = base + overlap_bonus + sem_bonus - penalty
             if total > best_score:
                 best_score = total
-                best_idx = idx
+                best_idx = orig_idx
+                best_label = opt
 
-        confidence = round(min(0.95, max(0.15, best_score / 100.0)), 3)
+        confidence = round(min(0.95, max(0.15, max(0.0, best_score) / 100.0)), 3)
         return {
             "best_index": best_idx,
-            "best_label": options[best_idx],
+            "best_label": best_label,
             "confidence": confidence,
         }
 
