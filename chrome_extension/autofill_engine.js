@@ -136,7 +136,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.7 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.8 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -3036,6 +3036,108 @@
     }
 
     // -----------------------------------------------------------------------
+    // Step B1.5 — Inline Category Tile Grid & Suggested Cards (Shafa.ua, modern SPAs)
+    // -----------------------------------------------------------------------
+    if (isRubricStillMissing(rubricSection, hadPickBtnInitially, initialHiddenSnapshot)) {
+      const hasModalTriggerBtn = Boolean(
+        queryAllDeep('button, a, [role="button"]', rubricSection || document).find(
+          (el) =>
+            isVisible(el) &&
+            !isOutsideMainForm(el) &&
+            /(вибрати\s*рубрик|обрати\s*рубрик|выбрать\s*рубрик|вибрати\s*вручн|выбрать\s*вручн|вибрати\s*категор|обрати\s*категор|выбрать\s*категор|каталог\s*рубрик)/i.test(
+              (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
+            )
+        )
+      );
+
+      if (!hasModalTriggerBtn) {
+        const inlineCatHeadingRx =
+          /(выберите\s*категори|виберіть\s*категорі|оберіть\s*категорі|или\s*выберите\s*из\s*списка|або\s*оберіть\s*зі\s*списку)/i;
+        const inlineIgnoreTileRx =
+          /^(нове|новое|ідеальне|идеальное|дуже\s*хороше|очень\s*хорошее|хороше|хорошее|задовільне|удовлетворительное|вживане|б\/?у|производство|хендмейд|виробництво|власне\s*виробництво|видалити|удалить|скасувати|отмена|додати\s*товар|добавить\s*товар|зберегти|сохранить|опублікувати|опубликовать|все\s*категор|усі\s*категор)$/i;
+
+        const collectInlineCategoryTiles = () => {
+          const catHeading = queryAllDeep('h1, h2, h3, h4, h5, p, div, span, label').find((el) => {
+            if (!isVisible(el) || isOutsideMainForm(el)) return false;
+            const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            return t.length <= 80 && inlineCatHeadingRx.test(t);
+          });
+          let catRoot = rubricSection;
+          if (!catRoot && catHeading) {
+            let cur = catHeading.parentElement;
+            for (let d = 0; d < 6 && cur && cur !== document.body; d++) {
+              const btns = cur.querySelectorAll('button, [role="button"], a, [class*="card" i], [class*="tile" i], [class*="category" i]');
+              if (btns.length >= 3) {
+                catRoot = cur;
+              }
+              cur = cur.parentElement;
+            }
+          }
+          if (!catRoot) return [];
+
+          const candidates = queryAllDeep('button, [role="button"], a', catRoot).filter((el) => {
+            if (!isVisible(el) || isOutsideMainForm(el) || el.disabled) return false;
+            if (el.closest && el.closest('#__cartoapp_live_hud')) return false;
+            if (el.querySelector && el.querySelector('input, select, textarea')) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width < 75 || r.height < 32 || r.height > 175) return false;
+            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!txt || txt.length < 2 || txt.length > 160 || inlineIgnoreTileRx.test(txt)) return false;
+            const ctx = getFieldContext(el);
+            if (/(выберите\s*состояние|виберіть\s*стан|оберіть\s*стан|зроблено\s*в\s*україн|сделано\s*в\s*украин|добавить\s*товар|додати\s*товар)/i.test(ctx)) {
+              return false;
+            }
+            return true;
+          });
+
+          // Deduplicate nested elements and keep unique visible tile texts
+          const leafTiles = candidates.filter((el) => !candidates.some((other) => other !== el && el.contains(other)));
+          const seenLabels = new Set();
+          return leafTiles.filter((el) => {
+            const lbl = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (seenLabels.has(lbl)) return false;
+            seenLabels.add(lbl);
+            return true;
+          });
+        };
+
+        const clickedPath = [];
+        let prevLabelsSig = '';
+        for (let lvl = 0; lvl < 5; lvl++) {
+          const tiles = collectInlineCategoryTiles();
+          if (tiles.length === 0) break;
+          const labels = tiles.map((el) => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+          const labelsSig = labels.join('||');
+          if (labelsSig === prevLabelsSig) break;
+          prevLabelsSig = labelsSig;
+
+          const bestIdx = await pickBestOptionWithAI(card, labels, marketplace, 'inline_category_tiles', clickedPath);
+          if (bestIdx < 0 || !tiles[bestIdx]) break;
+
+          const chosenLabel = labels[bestIdx];
+          highlightEl(tiles[bestIdx]);
+          clickLikeHuman(tiles[bestIdx]);
+          clickedPath.push(chosenLabel);
+          coreElements.add(tiles[bestIdx]);
+          diagSteps.push(`tile_l${lvl + 1}:${chosenLabel}`);
+          await sleep(750);
+
+          // If specs block (`Основні/Основные характеристики`) just mounted or tile list disappeared, category is done
+          const nextTiles = collectInlineCategoryTiles();
+          if (nextTiles.length === 0) break;
+        }
+
+        if (clickedPath.length > 0) {
+          chosenPath = clickedPath;
+          if (!filled.includes('category')) filled.push('category');
+          showHud(card.title_uk || 'Товар', `✓ Категорія: ${clickedPath.join(' › ')}`, 'info');
+          window.__cartoAppLastRubricResult = { ok: true, diag: diagSteps.join(' -> ') };
+          return true;
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
     // Step B2 — Manual Rubric Modal (`Вибрати рубрику` -> Multi-Query Search + 8-Level ⊞ Tree!)
     // -----------------------------------------------------------------------
     if (isRubricStillMissing(rubricSection, hadPickBtnInitially, initialHiddenSnapshot)) {
@@ -3268,12 +3370,12 @@
       '[data-section="specs"], [data-characteristics], [id*="dynamic-spec"], [id*="specs-box"], [id*="specs-section"], [id*="params-section"], [id*="characteristics"], [id*="category-filters"], [id*="attribute"], [class*="characteristic"], [class*="specs-list"], [class*="category-filter"], [class*="attribute"], [class*="rubric-props"], [class*="filters-block"]'
     ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
 
-    // v3.3: Locate hashed-class React `Характеристики` card (e.g. real Zakupka.com) by heading text
+    // v3.3 + v3.8: Locate hashed-class React `Характеристики` / `Основные характеристики` / `Дополнительные характеристики` cards
     const headings = queryAllDeep('h1, h2, h3, h4, h5, div, span, p, legend, header').filter((el) => {
       if (!isVisible(el) || isOutsideMainForm(el)) return false;
       if (el.querySelector && el.querySelector('input, select, textarea, button')) return false;
       const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return /^характеристик[иа]?(\s+товар[уа]?)?$/i.test(txt);
+      return /^((основн[іы]е?|додатков[іы]?|дополнительн[ые]?)\s+)?характеристик[иа]?(\s+товар[уа]?)?$/i.test(txt);
     });
 
     for (const h of headings) {
@@ -3284,12 +3386,12 @@
         if (cur.querySelector('input[name="pp_uk"], input[name="price"]')) break;
         const txtL = (cur.innerText || '').toLowerCase();
         const hasAnyControl = Boolean(
-          cur.querySelector('input:not([type="hidden"]), select, [role="combobox"], [aria-haspopup], svg')
+          cur.querySelector('input:not([type="hidden"]), select, button, [role="button"], [role="combobox"], [aria-haspopup], svg')
         );
         if (
           hasAnyControl &&
-          (/(виробник|країн|гарант|колір|стан|вид\b|власне\s*виробництв|додати\s*атрибут)/i.test(txtL) ||
-            cur.querySelectorAll('input:not([type="hidden"]), select, svg').length >= 2)
+          (/(виробник|країн|гарант|колір|стан|вид\b|тип\b|бренд|власне\s*виробництв|додати\s*атрибут|зроблено\s*в\s*україн|сделано\s*в\s*украин|производств|хендмейд)/i.test(txtL) ||
+            cur.querySelectorAll('input:not([type="hidden"]), select, button, svg').length >= 2)
         ) {
           bestCard = cur;
         }
@@ -3368,7 +3470,7 @@
     // 2. Local list items inside closest field container
     const ddBox = (ddEl && ddEl.closest && ddEl.closest('.field, .form-group, [class*="field" i], [class*="select" i]')) || (ddEl && ddEl.parentElement);
     if (ddBox) {
-      for (const li of Array.from(ddBox.querySelectorAll('ul > li, ol > li')).filter(isVisible)) {
+      for (const li of Array.from(ddBox.querySelectorAll('ul > li, ol > li, [class*="menu" i] > div, [class*="dropdown" i] > div, [class*="option" i]')).filter(isVisible)) {
         pushOpt(li);
       }
     }
@@ -3379,7 +3481,12 @@
       const candidates = [];
       if (document.body) {
         for (const ch of Array.from(document.body.children || [])) {
-          if (isVisible(ch) && !beforePopups.has(ch) && ch.id !== '__cartoapp_live_hud') {
+          if (
+            isVisible(ch) &&
+            !beforePopups.has(ch) &&
+            ch.id !== '__cartoapp_live_hud' &&
+            !/^(HEADER|MAIN|FORM|NAV|FOOTER)$/i.test(ch.tagName)
+          ) {
             candidates.push(ch);
           }
         }
@@ -3542,12 +3649,12 @@
 
         if (excludeCtxRx.test(ctx)) continue;
 
-        // v3.5: If an <input> inside Характеристики (not Виробник / Країна) sits inside a box with a right-side `v` chevron,
-        // treat that box/input as a `custom-dropdown` (handles React-Select / AntD / Zakupka searchable selects)!
+        // v3.5 + v3.8: If an <input> inside Характеристики (not Виробник / Країна) sits inside a box with a right-side `v` chevron,
+        // treat that box/input as a `custom-dropdown` (handles React-Select / AntD / Zakupka / Shafa `Тип (+7%)` searchable selects)!
         const ph = String(el.getAttribute('placeholder') || '');
         const isBrandOrCountry =
-          /(почніть\s*вводити|начните\s*вводить|виберіть\s*зі\s*списку|выберите\s*из\s*списка)/i.test(ph) ||
-          /(виробник|производ|brand|manufacturer|країн|стран|country)/i.test(ctx);
+          /(виробник|производ|brand|manufacturer|країн|стран|country)/i.test(ctx) ||
+          /(почніть\s*вводити\s*виробника|начните\s*вводить\s*производителя)/i.test(ph);
 
         if (el.tagName === 'INPUT' && el.type !== 'checkbox' && el.type !== 'radio' && !isBrandOrCountry) {
           let chevronBox = null;
@@ -3585,13 +3692,12 @@
           if (!hasMarker && !isNewlyMounted) continue;
         }
 
-        // v3.3: `Виробник` autocomplete input ("Почніть вводити виробника і виберіть зі списку")
+        // v3.3 + v3.8: `Виробник` / `Бренд` autocomplete input ("Почніть вводити виробника..." or `Бренд` + "Начните вводить")
         if (
           el.tagName === 'INPUT' &&
           el.type !== 'checkbox' &&
           el.type !== 'radio' &&
-          (/(почніть\s*вводити|начните\s*вводить|виберіть\s*зі\s*списку|выберите\s*из\s*списка)/i.test(ph) ||
-            (/(виробник|производ|brand|manufacturer)/i.test(ctx) && !/(країн|стран|country)/i.test(ctx)))
+          (/(виробник|производ|brand|manufacturer|\bбренд\b)/i.test(ctx) && !/(країн|стран|country)/i.test(ctx))
         ) {
           seen.add(el);
           found.push({ kind: 'autocomplete-brand', el });
@@ -3652,6 +3758,31 @@
           seen.add(dd);
           found.push({ kind: 'custom-dropdown', el: dd });
         }
+
+        // 3. Button-group characteristic bars inside specSections (e.g. Shafa `Зроблено в Україні?`: Производство / Хендмейд)
+        const specBtns = Array.from(root.querySelectorAll('button, [role="button"]')).filter((b) => {
+          if (!isVisible(b) || isOutsideMainForm(b) || b.disabled || seen.has(b) || coreElements.has(b)) return false;
+          if (b.querySelector && b.querySelector('input, select, textarea')) return false;
+          if (hasRightSideChevron(b)) return false;
+          const t = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!t || t.length > 40) return false;
+          if (/^(додати|добавить|згенерувати|сгенерировать|видалити|удалить|скасувати|отмена|зберегти|сохранить|×|✕|\+)$/i.test(t)) return false;
+          return true;
+        });
+        const btnGroups = new Map();
+        for (const b of specBtns) {
+          const p = b.parentElement;
+          if (!p) continue;
+          if (!btnGroups.has(p)) btnGroups.set(p, []);
+          btnGroups.get(p).push(b);
+        }
+        for (const [grpEl, btns] of btnGroups.entries()) {
+          if (btns.length < 2 || btns.length > 6) continue;
+          const ctx = getFieldContext(grpEl);
+          if (excludeCtxRx.test(ctx)) continue;
+          btns.forEach((b) => seen.add(b));
+          found.push({ kind: 'button-group', el: grpEl, elements: btns });
+        }
       }
     }
 
@@ -3694,6 +3825,9 @@
     }
     if (/(гарант|warranty)/i.test(labelL)) {
       return String(specs['Гарантія'] || specs['Гарантия'] || specs['Гарантійний термін'] || '').trim();
+    }
+    if (/(зроблено\s*в\s*україн|сделано\s*в\s*украин|виробництв|производств)/i.test(labelL)) {
+      return 'Производство';
     }
     if (/(колір|цвет|color)/i.test(labelL)) {
       const textBlob = `${card.title_uk || ''} ${card.description_uk || ''}`.toLowerCase();
@@ -3745,6 +3879,11 @@
           if (entry.kind === 'radio-group') {
             return !entry.elements.some((r) => r.checked);
           }
+          if (entry.kind === 'button-group') {
+            return !entry.elements.some(
+              (b) => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-selected') === 'true' || /\b(active|selected|checked)\b/i.test(b.className || '')
+            );
+          }
           if (entry.kind === 'custom-dropdown') {
             const v = (entry.el.value || entry.el.getAttribute('data-value') || entry.el.innerText || '').trim();
             return !v || /^(оберіть|виберіть|выберите|не обрано|не выбрано|--)/i.test(v);
@@ -3775,6 +3914,11 @@
           .map((r) => ((r.closest('label') && r.closest('label').innerText) || r.value || '').trim())
           .filter(Boolean);
         required = entry.elements.some((r) => r.required);
+      } else if (entry.kind === 'button-group') {
+        type = 'select';
+        options = entry.elements
+          .map((b) => (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim())
+          .filter(Boolean);
       } else if (entry.kind === 'custom-dropdown') {
         type = 'select';
         const ddBox = el.closest('.field, .form-group') || el.parentElement;
@@ -3851,6 +3995,11 @@
         val = resolveLocalCharacteristicValue(desc, card);
       }
 
+      // Shafa.ua `Бренд`: if card.brand is empty, try probing "Без брен" (Без бренда / Без бренду)
+      if ((val === '' || val === null || val === undefined) && entry.kind === 'autocomplete-brand' && marketplace === 'shafa') {
+        val = 'Без брен';
+      }
+
       // Strict No-Fake-Data: leave non-required unknown fields completely BLANK!
       // Only fallback for required select/radio fields during healing (onlyEmpty === true) or required fields with options
       if ((val === '' || val === null || val === undefined) && desc.required && onlyEmpty && desc.options.length > 0) {
@@ -3862,6 +4011,25 @@
       if (entry.kind === 'autocomplete-brand') {
         if (await fillAutocompleteInput(el, String(val))) {
           coreElements.add(el);
+          filledCount++;
+          const tag = `spec:${desc.label}`;
+          if (!filled.includes(tag)) filled.push(tag);
+        }
+      } else if (entry.kind === 'button-group') {
+        let bestBtn = null;
+        let bestScore = 0;
+        for (const b of entry.elements) {
+          const bTxt = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
+          const s = scoreTextMatch(bTxt, String(val));
+          if (s > bestScore) {
+            bestScore = s;
+            bestBtn = b;
+          }
+        }
+        if (bestBtn && bestScore >= 18) {
+          highlightEl(bestBtn);
+          clickLikeHuman(bestBtn);
+          entry.elements.forEach((b) => coreElements.add(b));
           filledCount++;
           const tag = `spec:${desc.label}`;
           if (!filled.includes(tag)) filled.push(tag);
@@ -3884,9 +4052,12 @@
           if (!filled.includes(tag)) filled.push(tag);
         }
       } else if (entry.kind === 'custom-dropdown') {
-        const beforePopups = snapshotVisibleOverlayPopups();
-        clickLikeHuman(el);
-        await sleep(260);
+        const alreadyOpenOpts = collectVisibleDropdownOptions(el, new Set());
+        const beforePopups = alreadyOpenOpts.length > 0 ? new Set() : snapshotVisibleOverlayPopups();
+        if (alreadyOpenOpts.length === 0) {
+          clickLikeHuman(el);
+          await sleep(260);
+        }
         const valParts = String(val)
           .split(',')
           .map((s) => s.trim())
@@ -4441,18 +4612,95 @@
     return false;
   }
 
-  function fillStockQuantity(card, coreElements, filled) {
+  function fillStockQuantity(card, coreElements, filled, marketplace = '') {
     const stockEl = findBestInput(
-      (ctx) => /(залишок|остаток|кількість\s*на\s*склад|количество\s*на\s*склад|stock_qty|stock_quantity|remainder)/i.test(ctx),
+      (ctx) =>
+        /(залишок|остаток|кількість\s*(товар[іо]в|на\s*склад)|количество\s*(товар[оы]в|на\s*склад)|укажите\s*количество\s*товаров|вкажіть\s*кількість\s*товарів|stock_qty|stock_quantity|remainder)/i.test(
+          ctx
+        ),
       (ctx) => /(мінімальн|минимальн|оптов|wholesale|цін|цен|price|націнк|наценк|markup)/i.test(ctx)
     );
     if (!stockEl) return false;
     // ALWAYS register in coreElements so specs/heal NEVER invent a fake stock count!
     coreElements.add(stockEl);
-    if (card.stock_quantity !== null && card.stock_quantity !== undefined && String(card.stock_quantity).trim() !== '') {
-      highlightEl(stockEl);
-      setNativeValue(stockEl, String(card.stock_quantity));
-      if (!filled.includes('stock_quantity')) filled.push('stock_quantity');
+    let qty =
+      card.stock_quantity !== null && card.stock_quantity !== undefined && String(card.stock_quantity).trim() !== ''
+        ? String(card.stock_quantity).trim()
+        : '';
+    // Shafa.ua `Наличие` ("Укажите количество товаров, которые есть в наличии"): fill 100 for bulk/NFC or 3 for single items
+    if (!qty && card.in_stock !== false) {
+      const ctx = getFieldContext(stockEl);
+      if (marketplace === 'shafa' || /(укажите\s*количество\s*товаров|вкажіть\s*кількість\s*товарів)/i.test(ctx)) {
+        const titleBlob = `${card.title_uk || ''} ${card.title_ru || ''}`;
+        const isBulk =
+          (Array.isArray(card.wholesale_prices) && card.wholesale_prices.length > 0) ||
+          /\bnfc\b|картк|карточк|опт|набір|набор|комплект/i.test(titleBlob);
+        qty = isBulk ? '100' : '3';
+      }
+    }
+    if (!qty) return false;
+    highlightEl(stockEl);
+    setNativeValue(stockEl, qty);
+    if (!filled.includes('stock_quantity')) filled.push('stock_quantity');
+    return true;
+  }
+
+  async function fillConditionButtons(card, coreElements, filled) {
+    if (filled.includes('condition') || filled.some((f) => /стан|состоян/i.test(f))) return false;
+    const condHeadingRx = /(выберите\s*состояние|виберіть\s*стан|оберіть\s*стан|\bсостояние\b|\bстан\s*товару\b)/i;
+    const condOptionRx = /^(нове|новое|новий|новый|ідеальне|идеальное|дуже\s*хороше|очень\s*хорошее|хороше|хорошее|задовільне|удовлетворительное|вживане|б\/?у)$/i;
+
+    const condLabel = queryAllDeep('h1, h2, h3, h4, h5, label, div, span, p').find((el) => {
+      if (!isVisible(el) || isOutsideMainForm(el)) return false;
+      if (el.querySelector && el.querySelector('input, select, textarea, button')) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return t.length <= 60 && condHeadingRx.test(t);
+    });
+    if (!condLabel) return false;
+
+    let container = condLabel.parentElement;
+    let condBtns = [];
+    for (let d = 0; d < 4 && container && container !== document.body; d++) {
+      const btns = Array.from(container.querySelectorAll('button, [role="button"]')).filter((b) => {
+        if (!isVisible(b) || b.disabled || coreElements.has(b)) return false;
+        const t = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
+        return condOptionRx.test(t);
+      });
+      if (btns.length >= 2) {
+        condBtns = btns;
+        break;
+      }
+      container = container.parentElement;
+    }
+    if (condBtns.length === 0) return false;
+
+    const wantUsed = card.condition === 'used';
+    const targetBtn = wantUsed
+      ? condBtns.find((b) => /(вживан|б\/?у|хорош)/i.test(b.innerText || '')) || condBtns[condBtns.length - 1]
+      : condBtns.find((b) => /^(новое|нове|новий|новый)$/i.test((b.innerText || '').trim())) || condBtns[0];
+
+    if (!targetBtn) return false;
+    highlightEl(targetBtn);
+    clickLikeHuman(targetBtn);
+    condBtns.forEach((b) => coreElements.add(b));
+    filled.push('condition');
+    showHud(card.title_uk || 'Товар', `✓ Стан: ${(targetBtn.innerText || '').trim()}`, 'info');
+    await sleep(160);
+    return true;
+  }
+
+  async function fillStandaloneBrandIfNeeded(card, marketplace, coreElements, filled) {
+    if (filled.some((f) => /(brand|виробник|бренд)/i.test(f))) return false;
+    const brandEl = findBestInput(
+      (ctx) => /(виробник|производ|\bбренд\b|brand|manufacturer)/i.test(ctx),
+      (ctx, el) => coreElements.has(el) || /(країн|стран|country|власн|собствен)/i.test(ctx)
+    );
+    if (!brandEl) return false;
+    const targetBrand = String(card.brand || '').trim() || (marketplace === 'shafa' ? 'Без брен' : '');
+    if (!targetBrand) return false;
+    if (await fillAutocompleteInput(brandEl, targetBrand)) {
+      coreElements.add(brandEl);
+      filled.push('brand');
       return true;
     }
     return false;
@@ -6107,6 +6355,8 @@
 
     // 8. ALL Dynamic Category Filters / Characteristics (AI FILL_CHARACTERISTICS + React dropdowns + strict no-fake-data)
     if (settings.fill_specs !== false) {
+      await fillConditionButtons(card, coreElements, filled);
+      await fillStandaloneBrandIfNeeded(card, marketplace, coreElements, filled);
       await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls);
       if (card.packaging_type && !filled.includes('packaging_type')) {
         await fillPackagingType(card, document, coreElements, filled);
@@ -6123,13 +6373,13 @@
       await sleep(stepDelay);
     }
 
-    // 10. Наявність (segmented buttons / radio / select) + Залишок (ONLY if stock_quantity provided!)
+    // 10. Наявність (segmented buttons / radio / select) + Залишок (OR Shafa `Наличие` qty)
     if (settings.fill_stock !== false) {
       if (!filled.includes('availability')) {
         fillAvailability(card, coreElements, filled);
       }
       if (!filled.includes('stock_quantity')) {
-        fillStockQuantity(card, coreElements, filled);
+        fillStockQuantity(card, coreElements, filled, marketplace);
       }
       await sleep(stepDelay);
     }
