@@ -39,6 +39,18 @@ let lastKnownNewFormUrl = '';
 let lastMarketplace = '';
 let lastError = '';
 let lastJobSummary = '';
+let activeJobInFlight = 0;
+
+async function findPreferredWindowId() {
+  try {
+    const allTabs = await chrome.tabs.query({});
+    const dashTab = allTabs.find((t) => /cartoapp\.onrender\.com/i.test(t.url || '') && t.windowId);
+    if (dashTab) return dashTab.windowId;
+    const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+    if (win && win.id) return win.id;
+  } catch (_e) {}
+  return undefined;
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -305,6 +317,7 @@ async function waitForTabComplete(tabId, timeoutMs = 25000, expectReload = false
  */
 async function ensureSellerTab(targetUrl, options = {}) {
   const forceFresh = Boolean(options.forceFresh);
+  const preferredWinId = await findPreferredWindowId();
   let tab = null;
 
   if (workingTabId !== null) {
@@ -316,15 +329,31 @@ async function ensureSellerTab(targetUrl, options = {}) {
     }
   }
 
+  // If workingTabId is unset, reuse any already-open tab for this marketplace in the user's open Chrome window!
+  if (!tab && targetUrl) {
+    try {
+      const targetOrigin = new URL(targetUrl).origin.toLowerCase();
+      const allTabs = await chrome.tabs.query(preferredWinId ? { windowId: preferredWinId } : {});
+      const sameOriginTab = allTabs.find((t) => {
+        try {
+          return t.url && new URL(t.url).origin.toLowerCase() === targetOrigin;
+        } catch (_e) {
+          return false;
+        }
+      });
+      if (sameOriginTab) {
+        tab = sameOriginTab;
+        workingTabId = tab.id;
+      }
+    } catch (_e) {}
+  }
+
   if (tab) {
-    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    const targetWinId = preferredWinId || tab.windowId;
     const currentBase = normalizeUrlNoHash(tab.url || '');
     const targetBase = normalizeUrlNoHash(targetUrl || '');
 
     if (forceFresh) {
-      // ALWAYS open a brand-new clean tab and close the old dirty tab so `window.onbeforeunload`
-      // or React/Vue `addEventListener('beforeunload', ...)` can NEVER trigger Chrome's "Leave site?" modal
-      // or mix photos between two products!
       const oldTabId = tab.id;
       try {
         await chrome.scripting.executeScript({
@@ -349,18 +378,17 @@ async function ensureSellerTab(targetUrl, options = {}) {
           },
         });
       } catch (_e) {}
-      const newTab = await chrome.tabs.create({ url: targetUrl, active: true, windowId: tab.windowId });
+      const createOpts = { url: targetUrl, active: true };
+      if (targetWinId) createOpts.windowId = targetWinId;
+      const newTab = await chrome.tabs.create(createOpts);
       workingTabId = newTab.id;
-      await chrome.windows.update(newTab.windowId, { focused: true }).catch(() => {});
       chrome.tabs.remove(oldTabId).catch(() => {});
       return await waitForTabComplete(newTab.id, 25000, false);
     }
 
     // Non-forced (used by launch_chrome & anti-duplicate list scan):
-    // Compare EXACT normalized URL (never .includes(), otherwise /cabinet/tovary-foto/new/ falsely matches /cabinet/tovary-foto/!)
     const updateOpts = { active: true };
     if (targetUrl && (!tab.url || currentBase !== targetBase)) {
-      // Neutralize beforeunload on dirty forms (e.g. leaving /new/ to scan catalog list)
       try {
         await chrome.scripting.executeScript({
           target: { tabId: tab.id, allFrames: true },
@@ -379,9 +407,10 @@ async function ensureSellerTab(targetUrl, options = {}) {
     return await waitForTabComplete(tab.id, 25000, Boolean(updateOpts.url));
   }
 
-  tab = await chrome.tabs.create({ url: targetUrl, active: true });
+  const createOpts = { url: targetUrl, active: true };
+  if (preferredWinId) createOpts.windowId = preferredWinId;
+  tab = await chrome.tabs.create(createOpts);
   workingTabId = tab.id;
-  await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
   return await waitForTabComplete(tab.id, 25000, false);
 }
 
@@ -575,6 +604,15 @@ function isDuplicateProduct(card, existingItems) {
 }
 
 async function handleAutofillJob(job) {
+  activeJobInFlight++;
+  try {
+    return await _runAutofillJobInner(job);
+  } finally {
+    activeJobInFlight = Math.max(0, activeJobInFlight - 1);
+  }
+}
+
+async function _runAutofillJobInner(job) {
   const started = Date.now();
   const card = job.card || {};
   const settings = job.settings || {};
@@ -766,8 +804,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         runnerToken: activeConfig.runnerToken,
         displayName: activeConfig.displayName,
       });
-      if (changed || !wsConnected) {
-        await connectWebSocket(changed);
+      if ((changed && activeJobInFlight === 0) || !wsConnected) {
+        await connectWebSocket(changed && activeJobInFlight === 0);
       }
       sendResponse({
         connected: wsConnected,
