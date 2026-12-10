@@ -25,10 +25,10 @@
     rozetka: 'https://seller.rozetka.com.ua/main/goods/add',
     olx: 'https://www.olx.ua/d/uk/adding/',
     shafa: 'https://shafa.ua/uk/new',
-    horoshop: 'https://admin.horoshop.ua/products/add',
-    zakupka: 'https://my.zakupka.com/products/add',
-    bigl: 'https://my.bigl.ua/cms/product/create',
-    opencart: 'https://your-shop.ua/admin/index.php?route=catalog/product/add',
+    horoshop: 'https://admin.horoshop.ua/',
+    zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
+    bigl: 'https://my.prom.ua/cms/product/create',
+    opencart: '',
     universal: '',
   };
 
@@ -392,6 +392,8 @@
       loadBatchesAndSelection();
     } else if (tabId === 'browser') {
       refreshBrowserAndRunners();
+    } else if (tabId === 'agent') {
+      loadAgentChatHistory();
     } else if (tabId === 'finance') {
       loadFinanceData();
     } else if (tabId === 'vault') {
@@ -521,6 +523,8 @@
       white_background_normalize: true,
       auto_search_photos_if_missing: fillPhotos,
       save_mode: $('#setSaveMode')?.value || 'draft',
+      specs_mode: $('#setSpecsMode')?.value || 'auto_vision',
+      vision_enabled: Boolean($('#sw_vision_enabled')?.checked ?? true),
       enable_rescue_agent: Boolean($('#sw_enable_rescue_agent')?.checked),
       target_admin_url: String($('#batchTargetUrlInput')?.value || '').trim(),
     };
@@ -1805,7 +1809,12 @@
         if (targetUrlInp) {
           const prevVal = String(targetUrlInp.value || '').trim();
           const isPrevDefault = prevVal && Object.values(MARKETPLACE_DEFAULT_URLS).includes(prevVal);
-          targetUrlInp.placeholder = defaultUrl || 'https://...';
+          targetUrlInp.placeholder =
+            mp === 'opencart'
+              ? 'Вставте URL адмінки вашого OpenCart (напр. https://site.ua/admin/...)'
+              : mp === 'horoshop'
+              ? 'Вставте URL вашої адмінки Хорошоп (або залиште https://admin.horoshop.ua/)'
+              : defaultUrl || 'https://...';
           if (isPrevDefault) {
             targetUrlInp.value = defaultUrl;
           }
@@ -2398,6 +2407,281 @@
   }
 
   // ==========================================================================
+  // TAB 6: AI-АГЕНТ (GEMINI-STYLE STREAMING CHAT + BROWSER CONTROL)
+  // ==========================================================================
+  const agentPendingAttachments = [];
+  let agentChatBusy = false;
+
+  function renderAgentMarkdown(md) {
+    let s = esc(String(md || ''));
+    s = s.replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
+    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    const lines = s.split('\n');
+    const out = [];
+    let listTag = '';
+    const closeList = () => {
+      if (listTag) {
+        out.push(`</${listTag}>`);
+        listTag = '';
+      }
+    };
+    for (const line of lines) {
+      const ul = line.match(/^\s*[-*•]\s+(.+)$/);
+      const ol = line.match(/^\s*\d+\.\s+(.+)$/);
+      if (ul) {
+        if (listTag !== 'ul') {
+          closeList();
+          listTag = 'ul';
+          out.push('<ul>');
+        }
+        out.push(`<li>${ul[1]}</li>`);
+      } else if (ol) {
+        if (listTag !== 'ol') {
+          closeList();
+          listTag = 'ol';
+          out.push('<ol>');
+        }
+        out.push(`<li>${ol[1]}</li>`);
+      } else {
+        closeList();
+        if (line.trim() === '') out.push('');
+        else out.push(`<p>${line}</p>`);
+      }
+    }
+    closeList();
+    return out.join('');
+  }
+
+  function createAssistantMessageNode(msg) {
+    const wrap = document.createElement('div');
+    wrap.className = 'agent-msg agent-msg--assistant';
+    if (msg.id) wrap.dataset.msgId = String(msg.id);
+
+    const trace = document.createElement('div');
+    trace.className = 'agent-actions-trace';
+    if (!Array.isArray(msg.actions) || msg.actions.length === 0) trace.style.display = 'none';
+    for (const act of msg.actions || []) {
+      const p = document.createElement('span');
+      p.className = 'agent-action-pill';
+      p.textContent = act;
+      trace.appendChild(p);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'agent-bubble-ai';
+    body.innerHTML = msg.thinking
+      ? '<div class="agent-typing-dots"><span></span><span></span><span></span></div>'
+      : renderAgentMarkdown(msg.content || '');
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'agent-msg-toolbar';
+    if (msg.thinking) toolbar.style.display = 'none';
+    // Copy icon: two overlapping rectangles (exact icon without text label)
+    toolbar.innerHTML = `
+      <button type="button" class="agent-tool-icon js-agent-copy" title="Копіювати">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
+      </button>
+      <button type="button" class="agent-tool-icon js-agent-fb ${msg.feedback === 'up' ? 'active' : ''}" data-fb="up" title="Добре">👍</button>
+      <button type="button" class="agent-tool-icon js-agent-fb ${msg.feedback === 'down' ? 'active' : ''}" data-fb="down" title="Погано">👎</button>
+    `;
+
+    let rawText = String(msg.content || '');
+    toolbar.querySelector('.js-agent-copy').onclick = () => copyText(rawText, 'Скопійовано');
+    toolbar.querySelectorAll('.js-agent-fb').forEach((btn) => {
+      btn.onclick = async () => {
+        const mid = Number(wrap.dataset.msgId || 0);
+        if (!mid) return;
+        const nextFb = btn.classList.contains('active') ? '' : btn.dataset.fb;
+        await api.sendAgentChatFeedback(mid, nextFb).catch(() => {});
+        toolbar.querySelectorAll('.js-agent-fb').forEach((b) => b.classList.remove('active'));
+        if (nextFb) btn.classList.add('active');
+      };
+    });
+
+    wrap.append(trace, body, toolbar);
+    wrap._setRawText = (txt) => {
+      rawText = txt;
+      body.innerHTML = renderAgentMarkdown(txt);
+      toolbar.style.display = 'flex';
+    };
+    wrap._addAction = (label) => {
+      trace.style.display = 'flex';
+      const p = document.createElement('span');
+      p.className = 'agent-action-pill';
+      p.textContent = label;
+      trace.appendChild(p);
+    };
+    return wrap;
+  }
+
+  function appendUserMessageNode(msg) {
+    const box = $('#agentChatMessages');
+    if (!box) return;
+    const empty = box.querySelector('.agent-empty');
+    if (empty) empty.remove();
+    const wrap = document.createElement('div');
+    wrap.className = 'agent-msg agent-msg--user';
+    if (Array.isArray(msg.attachments) && msg.attachments.length) {
+      const tags = document.createElement('div');
+      tags.className = 'agent-att-tags';
+      msg.attachments.forEach((a) => {
+        const t = document.createElement('span');
+        t.className = 'agent-att-tag';
+        t.textContent = `📎 ${a.name || 'файл'}`;
+        tags.appendChild(t);
+      });
+      wrap.appendChild(tags);
+    }
+    const b = document.createElement('div');
+    b.className = 'agent-bubble-user';
+    b.textContent = msg.content || '';
+    wrap.appendChild(b);
+    box.appendChild(wrap);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function renderAgentAttachmentsBar() {
+    const bar = $('#agentAttachmentsBar');
+    if (!bar) return;
+    if (agentPendingAttachments.length === 0) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    bar.style.display = 'flex';
+    bar.innerHTML = agentPendingAttachments
+      .map(
+        (a, i) =>
+          `<span class="agent-att-chip">📎 ${esc(a.name)} <button type="button" data-idx="${i}">×</button></span>`
+      )
+      .join('');
+    bar.querySelectorAll('button').forEach((btn) => {
+      btn.onclick = () => {
+        agentPendingAttachments.splice(Number(btn.dataset.idx), 1);
+        renderAgentAttachmentsBar();
+      };
+    });
+  }
+
+  async function loadAgentChatHistory() {
+    const box = $('#agentChatMessages');
+    if (!box) return;
+    try {
+      const res = await api.getAgentChatHistory();
+      const msgs = (res && res.messages) || [];
+      box.innerHTML = '';
+      if (msgs.length === 0) {
+        box.innerHTML =
+          '<div class="agent-empty"><h3>Привіт! Я AI-Агент CartoApp ✨</h3><p>Запитай про помилки партії, скинь фото/прайс або напиши команду на кшталт: «Відкрий Шафу та перевір характеристики товару».</p></div>';
+        return;
+      }
+      for (const m of msgs) {
+        if (m.role === 'user') appendUserMessageNode(m);
+        else box.appendChild(createAssistantMessageNode(m));
+      }
+      box.scrollTop = box.scrollHeight;
+    } catch (_e) {}
+  }
+
+  async function sendAgentChatMessage() {
+    if (agentChatBusy) return;
+    const inp = $('#agentChatInput');
+    const text = String((inp && inp.value) || '').trim();
+    if (!text && agentPendingAttachments.length === 0) return;
+
+    const atts = agentPendingAttachments.splice(0, agentPendingAttachments.length);
+    renderAgentAttachmentsBar();
+    if (inp) {
+      inp.value = '';
+      inp.style.height = 'auto';
+    }
+
+    appendUserMessageNode({ content: text, attachments: atts });
+    const box = $('#agentChatMessages');
+    const aiNode = createAssistantMessageNode({ thinking: true, content: '', actions: [] });
+    box.appendChild(aiNode);
+    box.scrollTop = box.scrollHeight;
+
+    agentChatBusy = true;
+    if ($('#agentSendBtn')) $('#agentSendBtn').disabled = true;
+    let acc = '';
+    try {
+      await api.streamAgentChat(text, atts, (ev) => {
+        if (ev.type === 'tool' && ev.label) {
+          aiNode._addAction(ev.label);
+        } else if (ev.type === 'delta' && ev.text) {
+          acc += ev.text;
+          aiNode._setRawText(acc);
+        } else if (ev.type === 'done' && ev.message) {
+          aiNode.dataset.msgId = String(ev.message.id || '');
+          if (!acc && ev.message.content) aiNode._setRawText(ev.message.content);
+        }
+        box.scrollTop = box.scrollHeight;
+      });
+    } catch (err) {
+      aiNode._setRawText(`⚠️ ${err.message || 'Не вдалося отримати відповідь'}`);
+    } finally {
+      agentChatBusy = false;
+      if ($('#agentSendBtn')) $('#agentSendBtn').disabled = false;
+    }
+  }
+
+  function bindAgentChatEvents() {
+    const sendBtn = $('#agentSendBtn');
+    const inp = $('#agentChatInput');
+    const attachBtn = $('#agentAttachBtn');
+    const fileInp = $('#agentFileInput');
+    const clearBtn = $('#agentClearChatBtn');
+    if (sendBtn) sendBtn.onclick = sendAgentChatMessage;
+    if (inp) {
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          sendAgentChatMessage();
+        }
+      });
+      inp.addEventListener('input', () => {
+        inp.style.height = 'auto';
+        inp.style.height = Math.min(150, inp.scrollHeight) + 'px';
+      });
+    }
+    if (attachBtn && fileInp) {
+      attachBtn.onclick = () => fileInp.click();
+      fileInp.onchange = async () => {
+        for (const f of Array.from(fileInp.files || []).slice(0, 6)) {
+          if (f.type.startsWith('image/')) {
+            const b64 = await new Promise((res) => {
+              const r = new FileReader();
+              r.onload = () => res(String(r.result || ''));
+              r.readAsDataURL(f);
+            });
+            agentPendingAttachments.push({ name: f.name, mime: f.type, b64 });
+          } else if (/\.(xlsx|xls|csv|xml)$/i.test(f.name)) {
+            const parsed = await api.parseAgentChatFile(f).catch(() => ({ text: '' }));
+            agentPendingAttachments.push({ name: f.name, mime: f.type || 'text/plain', text: parsed.text || '' });
+          } else {
+            const txt = await f.text().catch(() => '');
+            agentPendingAttachments.push({ name: f.name, mime: f.type || 'text/plain', text: txt.slice(0, 15000) });
+          }
+        }
+        fileInp.value = '';
+        renderAgentAttachmentsBar();
+      };
+    }
+    if (clearBtn) {
+      clearBtn.onclick = async () => {
+        await api.clearAgentChatHistory().catch(() => {});
+        loadAgentChatHistory();
+      };
+    }
+  }
+
+  // ==========================================================================
   // BOOTSTRAP
   // ==========================================================================
   async function initApp() {
@@ -2411,6 +2695,7 @@
     if (hwidEl) hwidEl.textContent = api.getDeviceHwid();
 
     bindEvents();
+    bindAgentChatEvents();
     refreshIngestCounterAndSummary();
 
     const existingToken = api.getToken();

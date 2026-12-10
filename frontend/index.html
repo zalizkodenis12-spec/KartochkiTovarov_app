@@ -28,7 +28,7 @@
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=1.4.0" />
+  <link rel="stylesheet" href="/css/app.css?v=1.9.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -143,6 +143,10 @@
           <button type="button" class="seg-tab" data-tab="browser" role="tab" aria-selected="false">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="4"></circle><line x1="21.17" y1="8" x2="12" y2="8"></line><line x1="3.95" y1="6.06" x2="8.54" y2="14"></line><line x1="10.88" y1="21.94" x2="15.46" y2="14"></line></svg>
             <span>Браузер &amp; Клієнт</span>
+          </button>
+          <button type="button" class="seg-tab" data-tab="agent" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"></path></svg>
+            <span>AI-Агент</span>
           </button>
           <button type="button" class="seg-tab" data-tab="finance" role="tab" aria-selected="false">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
@@ -486,6 +490,15 @@
 
             <label class="switch-card">
               <div class="switch-info">
+                <span class="switch-title">👁 Зір по скріншотах (Gemini Flash)</span>
+                <span class="switch-desc">Бачить екран, перевіряє характеристики та збереження</span>
+              </div>
+              <input type="checkbox" id="sw_vision_enabled" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
                 <span class="switch-title">AI-агент самовиправлення помилок</span>
                 <span class="switch-desc">Автоматичне виправлення червоних полів форми</span>
               </div>
@@ -516,6 +529,14 @@
                 <option value="draft" selected>Чернетка</option>
                 <option value="publish">Публікація</option>
                 <option value="fill_only_no_submit">Тільки заповнити без збереження</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="setSpecsMode">Режим характеристик</label>
+              <select id="setSpecsMode" class="form-select">
+                <option value="auto_vision" selected>Авто + 👁 Зір (рекомендовано)</option>
+                <option value="auto">Тільки авто-скрипт (без зору)</option>
+                <option value="manual">✋ Пауза (заповню руками)</option>
               </select>
             </div>
           </div>
@@ -1159,6 +1180,41 @@
 
       </section>
 
+      <!-- ============================================================
+           TAB 6: AI-АГЕНТ (ЧАТ ЯК GEMINI + КЕРУВАННЯ БРАУЗЕРОМ)
+           ============================================================ -->
+      <section id="tab-agent" class="tab-panel">
+        <div class="agent-shell">
+          <div class="agent-topbar">
+            <div>
+              <h1 class="section-title" style="margin:0;font-size:1.35rem;">✨ AI-Агент CartoApp</h1>
+              <p class="section-subtitle" style="margin:2px 0 0;font-size:0.86rem;">
+                Аналізує партії й логи, приймає фото та файли, і може сам правити картки прямо у твоєму Chrome.
+              </p>
+            </div>
+            <button type="button" id="agentClearChatBtn" class="btn btn--out btn--sm">Очистити чат</button>
+          </div>
+
+          <div id="agentChatMessages" class="agent-messages">
+            <!-- Rendered by JS -->
+          </div>
+
+          <div class="agent-composer-wrap">
+            <div id="agentAttachmentsBar" class="agent-attachments" style="display:none;"></div>
+            <div class="agent-composer">
+              <input type="file" id="agentFileInput" multiple accept="image/*,.txt,.csv,.json,.xml,.xlsx,.xls,.md" style="display:none;" />
+              <button type="button" id="agentAttachBtn" class="agent-icon-btn" title="Прикріпити фото або файл">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+              </button>
+              <textarea id="agentChatInput" class="agent-input" rows="1" placeholder="Напиши завдання агенту (напр.: перевір помилки партії #5 або відкрий Шафу і зміни категорію)..."></textarea>
+              <button type="button" id="agentSendBtn" class="agent-send-btn" title="Надіслати">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
     </main>
   </div>
 
@@ -1189,7 +1245,7 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=1.6.0"></script>
-  <script src="/js/app.js?v=1.6.0"></script>
+  <script src="/js/api.js?v=1.9.0"></script>
+  <script src="/js/app.js?v=1.9.0"></script>
 </body>
 </html>

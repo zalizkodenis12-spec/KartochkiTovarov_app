@@ -15,7 +15,7 @@ const MARKETPLACE_DEFAULT_URLS = {
   olx: 'https://www.olx.ua/d/uk/adding/',
   shafa: 'https://shafa.ua/uk/new',
   horoshop: 'https://admin.horoshop.ua/',
-  opencart: 'https://demo.opencart.com/admin/',
+  opencart: '',
 };
 
 const MARKETPLACE_LIST_URLS = {
@@ -40,14 +40,31 @@ let lastMarketplace = '';
 let lastError = '';
 let lastJobSummary = '';
 let activeJobInFlight = 0;
+let lastVisionCaptureTs = 0;
 
 async function findPreferredWindowId() {
+  // ALWAYS work inside the user's own already-open normal Chrome window (never incognito/guest, never a new window).
   try {
+    if (workingTabId !== null) {
+      try {
+        const wt = await chrome.tabs.get(workingTabId);
+        if (wt && wt.windowId && !wt.incognito) return wt.windowId;
+      } catch (_e) {}
+    }
     const allTabs = await chrome.tabs.query({});
-    const dashTab = allTabs.find((t) => /cartoapp\.onrender\.com/i.test(t.url || '') && t.windowId);
+    const dashTab = allTabs.find(
+      (t) =>
+        !t.incognito &&
+        t.windowId &&
+        (/cartoapp\.onrender\.com/i.test(t.url || '') ||
+          (activeConfig && activeConfig.serverHttpUrl && sameOrigin(t.url || '', activeConfig.serverHttpUrl)))
+    );
     if (dashTab) return dashTab.windowId;
     const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
-    if (win && win.id) return win.id;
+    if (win && win.id && !win.incognito) return win.id;
+    const wins = await chrome.windows.getAll({ windowTypes: ['normal'] });
+    const normal = (wins || []).find((w) => !w.incognito);
+    if (normal) return normal.id;
   } catch (_e) {}
   return undefined;
 }
@@ -215,10 +232,34 @@ async function connectWebSocket(forceReconnect = false) {
       }
       return;
     }
+    if (mtype === 'manual_continue') {
+      if (workingTabId !== null) {
+        chrome.scripting
+          .executeScript({
+            target: { tabId: workingTabId },
+            func: () => {
+              window.__cartoAppManualContinue = true;
+            },
+          })
+          .catch(() => {});
+      }
+      return;
+    }
     if (mtype === 'launch_chrome') {
       const jobId = msg.job_id;
       const startUrl = String(msg.start_url || MARKETPLACE_DEFAULT_URLS.zakupka);
       const res = await handleLaunchTab(startUrl);
+      sendJson({ type: 'job_result', job_id: jobId, result: res });
+      return;
+    }
+    if (mtype === 'vision_task') {
+      const jobId = msg.job_id;
+      let res;
+      try {
+        res = await handleVisionTask(msg);
+      } catch (err) {
+        res = { ok: false, error: String(err && err.message ? err.message : err) };
+      }
       sendJson({ type: 'job_result', job_id: jobId, result: res });
       return;
     }
@@ -414,6 +455,51 @@ async function ensureSellerTab(targetUrl, options = {}) {
   return await waitForTabComplete(tab.id, 25000, false);
 }
 
+async function handleVisionTask(msg) {
+  const goal = String(msg.goal || '').trim();
+  const startUrl = String(msg.start_url || '').trim();
+  const marketplace = String(msg.marketplace || 'universal').toLowerCase();
+  const maxSteps = Math.max(1, Math.min(12, Number(msg.max_steps) || 8));
+
+  let tab = null;
+  if (startUrl) {
+    tab = await ensureSellerTab(startUrl, { forceFresh: false });
+  } else if (workingTabId !== null) {
+    try {
+      tab = await chrome.tabs.get(workingTabId);
+    } catch (_e) {
+      tab = null;
+    }
+  }
+  if (!tab) {
+    const winId = await findPreferredWindowId();
+    const tabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
+    tab =
+      tabs.find((t) => !t.incognito && t.url && !/cartoapp\.onrender\.com|127\.0\.0\.1|localhost/i.test(t.url)) ||
+      tabs.find((t) => !t.incognito && t.active) ||
+      tabs[0];
+  }
+  if (!tab || !tab.id) {
+    return { ok: false, error: 'Не знайдено відкритої вкладки у вашому Chrome.' };
+  }
+  workingTabId = tab.id;
+  await chrome.tabs.update(tab.id, { active: true });
+  await sleep(300);
+
+  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['autofill_engine.js'] });
+  const results = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: (data) => {
+      if (typeof window.__cartoAppRunVisionGoal !== 'function') {
+        return { ok: false, error: 'autofill_engine не підтримує __cartoAppRunVisionGoal.' };
+      }
+      return window.__cartoAppRunVisionGoal(data);
+    },
+    args: [{ goal, marketplace, maxSteps }],
+  });
+  return (results && results[0] && results[0].result) || { ok: false, error: 'Порожня відповідь вкладки.' };
+}
+
 async function handleLaunchTab(startUrl) {
   try {
     const tab = await ensureSellerTab(startUrl, { forceFresh: false });
@@ -540,6 +626,90 @@ async function postRunnerApi(path, body, timeoutMs = 18000) {
     clearTimeout(timer);
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
+}
+
+/**
+ * Installs (once per page) a MAIN-world fetch/XHR observer that records mutating requests
+ * (POST/PUT/PATCH) and their HTTP status into <html data-carto-net="...">.
+ * The isolated autofill engine reads it to know for sure that the product was saved via AJAX,
+ * even when the URL does not change and the success toast disappears quickly.
+ */
+async function installSaveNetworkHook(tabId) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        if (window.__cartoNetHookInstalled) return;
+        window.__cartoNetHookInstalled = true;
+        const IGNORE_RX = /(google|gstatic|facebook|doubleclick|analytics|metrika|yandex|sentry|hotjar|clarity|tiktok|\/log|\/track|\/stat|\/collect|\/events?\b|\/ping|\/beacon|autocomplete|suggest|search|upload|image|photo|translate|rubric|category\/(tree|search)|draft-autosave)/i;
+        const push = (rec) => {
+          try {
+            const root = document.documentElement;
+            let arr = [];
+            try {
+              arr = JSON.parse(root.getAttribute('data-carto-net') || '[]');
+            } catch (_e) {
+              arr = [];
+            }
+            arr.push(rec);
+            if (arr.length > 40) arr = arr.slice(-40);
+            root.setAttribute('data-carto-net', JSON.stringify(arr));
+          } catch (_e) {}
+        };
+        const classifyBody = (txt) => {
+          const t = String(txt || '').slice(0, 6000);
+          if (!t) return 'empty';
+          if (/"(errors?|error_message|validation)"\s*:\s*(\{\s*"|\[\s*[{"]|"[^"]{2,})/i.test(t)) return 'errors';
+          if (/"(success|ok|status)"\s*:\s*(false|"error"|"fail)/i.test(t)) return 'errors';
+          if (/"(id|product_id|productId|item_id|advert_id)"\s*:\s*"?\d+/i.test(t)) return 'id';
+          if (/"(success|ok)"\s*:\s*true/i.test(t) || /"status"\s*:\s*"(ok|success|saved)"/i.test(t)) return 'ok';
+          if (/"(redirect|redirect_url|location|url)"\s*:\s*"[^"]*\/(edit|product|tovar|item|goods)/i.test(t)) return 'redirect';
+          return 'unknown';
+        };
+        const origFetch = window.fetch;
+        if (typeof origFetch === 'function') {
+          window.fetch = function (input, init) {
+            const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            const url = String((input && input.url) || input || '');
+            const p = origFetch.apply(this, arguments);
+            if (/^(POST|PUT|PATCH)$/.test(method) && !IGNORE_RX.test(url)) {
+              p.then((resp) => {
+                try {
+                  resp
+                    .clone()
+                    .text()
+                    .then((txt) => push({ ts: Date.now(), m: method, u: url.slice(0, 200), s: resp.status, b: classifyBody(txt) }))
+                    .catch(() => push({ ts: Date.now(), m: method, u: url.slice(0, 200), s: resp.status, b: 'unknown' }));
+                } catch (_e) {}
+              }).catch(() => {});
+            }
+            return p;
+          };
+        }
+        const XO = XMLHttpRequest.prototype.open;
+        const XS = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          this.__cartoM = String(method || 'GET').toUpperCase();
+          this.__cartoU = String(url || '');
+          return XO.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function () {
+          const xhr = this;
+          if (/^(POST|PUT|PATCH)$/.test(xhr.__cartoM || '') && !IGNORE_RX.test(xhr.__cartoU || '')) {
+            xhr.addEventListener('loadend', () => {
+              let body = '';
+              try {
+                body = typeof xhr.responseText === 'string' ? xhr.responseText : '';
+              } catch (_e) {}
+              push({ ts: Date.now(), m: xhr.__cartoM, u: String(xhr.__cartoU).slice(0, 200), s: xhr.status, b: classifyBody(body) });
+            });
+          }
+          return XS.apply(this, arguments);
+        };
+      },
+    });
+  } catch (_e) {}
 }
 
 async function runEngineInTab(tabId, payload) {
@@ -700,7 +870,20 @@ async function _runAutofillJobInner(job) {
   }
 
   // ALWAYS force a fresh clean load of the create-product page for EVERY new card!
-  let tab = await ensureSellerTab(targetUrl, { forceFresh: true });
+  let tab = null;
+  if (!targetUrl) {
+    const winId = await findPreferredWindowId();
+    const tabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
+    tab = tabs.find((t) => !t.incognito && t.url && !/cartoapp\.onrender\.com|127\.0\.0\.1|localhost/i.test(t.url));
+    if (!tab) {
+      throw new Error('Вкажіть URL адмінки магазину в налаштуваннях партії або відкрийте сторінку додавання товару у вкладці Chrome.');
+    }
+    workingTabId = tab.id;
+    await chrome.tabs.update(tab.id, { active: true });
+    await sleep(300);
+  } else {
+    tab = await ensureSellerTab(targetUrl, { forceFresh: true });
+  }
 
   // Step 1: Check login state (wait up to 90s if seller needs to sign in once)
   for (let waitAttempt = 0; waitAttempt < 45; waitAttempt++) {
@@ -762,6 +945,7 @@ async function _runAutofillJobInner(job) {
   }
 
   // Step 4: Execute full-form & self-healing visual autofill inside the clean tab!
+  await installSaveNetworkHook(tab.id);
   const fillRes = await runEngineInTab(tab.id, {
     phase: 'fill',
     job_id: job.job_id || '',
@@ -837,11 +1021,79 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'MANUAL_CONTINUE') {
+    (async () => {
+      if (workingTabId === null) {
+        sendResponse({ ok: false });
+        return;
+      }
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: workingTabId },
+          func: () => {
+            window.__cartoAppManualContinue = true;
+          },
+        });
+        sendResponse({ ok: true });
+      } catch (_e) {
+        sendResponse({ ok: false });
+      }
+    })();
+    return true;
+  }
+
   if (msg.type === 'RECONNECT') {
     (async () => {
       await loadSavedConfig();
       await connectWebSocket(true);
       sendResponse({ ok: true, connected: wsConnected });
+    })();
+    return true;
+  }
+
+  // 👁 Vision v3.9: capture the visible area of the SENDER tab (JPEG) for the "eyes" layer
+  if (msg.type === 'VISION_CAPTURE') {
+    (async () => {
+      try {
+        const tab = _sender && _sender.tab;
+        if (!tab || !tab.id) throw new Error('Невідома вкладка для скріншоту.');
+        if (!tab.active) {
+          await chrome.tabs.update(tab.id, { active: true });
+          await sleep(350);
+        }
+        const wait = 650 - (Date.now() - lastVisionCaptureTs);
+        if (wait > 0) await sleep(wait); // Chrome limit: max 2 captures / sec
+        lastVisionCaptureTs = Date.now();
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+          format: 'jpeg',
+          quality: Math.max(35, Math.min(85, Number(msg.quality) || 62)),
+        });
+        sendResponse({ ok: true, screenshot_b64: String(dataUrl || '').split(',')[1] || '' });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+      }
+    })();
+    return true;
+  }
+
+  // 👁 Vision v3.9: send screenshot + Set-of-Mark elements to CartoApp server -> Gemini Flash
+  if (msg.type === 'VISION_ASK') {
+    (async () => {
+      const resp = await postRunnerApi(
+        '/api/runner/vision',
+        {
+          task: String(msg.task || 'characteristics'),
+          screenshot_b64: String(msg.screenshot_b64 || ''),
+          elements: Array.isArray(msg.elements) ? msg.elements : [],
+          card: msg.card || {},
+          marketplace: String(msg.marketplace || 'universal'),
+          goal: String(msg.goal || ''),
+          history: Array.isArray(msg.history) ? msg.history.map(String) : [],
+          viewport: msg.viewport || {},
+        },
+        40000
+      );
+      sendResponse(resp);
     })();
     return true;
   }

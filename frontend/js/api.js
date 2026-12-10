@@ -282,6 +282,9 @@
     stopBatch(batchId) {
       return request(`/api/batches/${encodeURIComponent(batchId)}/stop`, { method: 'POST', body: {} });
     },
+    continueBatch(batchId) {
+      return request(`/api/batches/${encodeURIComponent(batchId)}/continue`, { method: 'POST', body: {} });
+    },
     retryFailedBatch(batchId) {
       return request(`/api/batches/${encodeURIComponent(batchId)}/retry-failed`, { method: 'POST', body: {} });
     },
@@ -399,6 +402,60 @@
           new_code: String(newCode || ''),
         },
       });
+    },
+
+    // AI Agent Chat (Gemini-like)
+    getAgentChatHistory() {
+      return request('/api/agent/chat/history');
+    },
+    clearAgentChatHistory() {
+      return request('/api/agent/chat/history', { method: 'DELETE' });
+    },
+    sendAgentChatFeedback(messageId, feedback) {
+      return request('/api/agent/chat/feedback', {
+        method: 'POST',
+        body: { message_id: Number(messageId), feedback: String(feedback || '') },
+      });
+    },
+    async parseAgentChatFile(file) {
+      const fd = new FormData();
+      fd.append('file', file);
+      return request('/api/agent/chat/parse-file', { method: 'POST', body: fd });
+    },
+    async streamAgentChat(message, attachments, onEvent) {
+      const tok = getToken();
+      const resp = await fetch('/api/agent/chat/stream', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+        },
+        body: JSON.stringify({ message: String(message || ''), attachments: attachments || [] }),
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${resp.status}`);
+      }
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder('utf-8');
+      let buf = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop() || '';
+        for (const chunk of parts) {
+          const line = chunk
+            .split('\n')
+            .find((l) => l.startsWith('data: '));
+          if (!line) continue;
+          try {
+            const ev = JSON.parse(line.slice(6));
+            onEvent(ev);
+          } catch (_e) {}
+        }
+      }
     },
   };
 

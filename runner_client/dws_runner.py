@@ -242,30 +242,15 @@ async def execute_cdp_autofill_job(
         or MARKETPLACE_DEFAULT_URLS.get(marketplace, "")
     )
 
-    # Auto-launch visible Seller Chrome if not already running on CDP port
+    # NEVER spawn a separate empty-profile Chrome — work only with an already-open Chrome.
     ok_cdp, _ = await check_local_cdp(cdp_url)
     if not ok_cdp:
-        print(f"[CHROME] Робочий Chrome ще не відкрито — запускаю автоматично ({target_url or 'https://my.zakupka.com'})...")
-        launch_res = launch_local_chrome_cdp(start_url=target_url or "https://my.zakupka.com")
-        if not launch_res.get("ok"):
-            return {
-                "success": False,
-                "marketplace": marketplace,
-                "error": launch_res.get("message", "Не вдалося запустити Chrome."),
-                "filled_fields": [],
-            }
-        for _ in range(24):
-            await asyncio.sleep(0.5)
-            ok_cdp, _ = await check_local_cdp(cdp_url)
-            if ok_cdp:
-                break
-        if not ok_cdp:
-            return {
-                "success": False,
-                "marketplace": marketplace,
-                "error": "Chrome відкрився, але порт CDP 9222 не відповів за 12 сек.",
-                "filled_fields": [],
-            }
+        return {
+            "success": False,
+            "marketplace": marketplace,
+            "error": "Chrome з портом 9222 не відкрито. Використовуйте Chrome-розширення CartoApp у своєму звичайному Chrome.",
+            "filled_fields": [],
+        }
 
     with tempfile.TemporaryDirectory(prefix="dws_card_imgs_") as tmp_str:
         local_imgs = await download_temp_images(image_urls, runner_token, Path(tmp_str))
@@ -514,7 +499,10 @@ async def run_connector() -> None:
                         if mtype == "launch_chrome":
                             job_id = msg["job_id"]
                             s_url = str(msg.get("start_url") or "https://my.prom.ua")
-                            res = launch_local_chrome_cdp(start_url=s_url)
+                            res = {
+                                "ok": False,
+                                "message": "Окремий Chrome більше не запускається — використовуйте Chrome-розширення CartoApp.",
+                            }
                             await ws.send(
                                 json.dumps(
                                     {"type": "job_result", "job_id": job_id, "result": res},

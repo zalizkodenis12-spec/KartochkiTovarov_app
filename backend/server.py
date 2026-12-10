@@ -19,7 +19,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -34,7 +34,7 @@ from .config import (
 from .db import Database
 from .models import FieldFillSettings, GeneratedCardData, RawProductInput
 from .orchestrator import BatchOrchestrator, build_raw_product_from_db_item
-from .runner_hub import build_windows_runner_zip, runner_hub
+from .runner_hub import RunnerRejected, build_windows_runner_zip, runner_hub
 from .security import (
     create_session_token,
     generate_license_key,
@@ -121,6 +121,24 @@ class RunnerFillCharacteristicsRequest(BaseModel):
     card: dict[str, Any] = Field(default_factory=dict)
     fields: list[dict[str, Any]] = Field(default_factory=list)
     marketplace: str = "zakupka"
+
+class RunnerVisionRequest(BaseModel):
+    task: str = "characteristics"
+    screenshot_b64: str
+    elements: list[dict[str, Any]] = Field(default_factory=list)
+    card: dict[str, Any] = Field(default_factory=dict)
+    marketplace: str = "universal"
+    goal: str = ""
+    history: list[str] = Field(default_factory=list)
+    viewport: dict[str, Any] = Field(default_factory=dict)
+
+class AgentChatRequest(BaseModel):
+    message: str = ""
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+
+class AgentChatFeedbackRequest(BaseModel):
+    message_id: int
+    feedback: str = ""
 
 class RunnerTranslateRequest(BaseModel):
     text: str
@@ -625,6 +643,15 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         await orchestrator.stop_batch(batch_id)
         return {"ok": True, "batch": db.get_batch(batch_id)}
 
+    @app.post("/api/batches/{batch_id}/continue")
+    async def api_continue_batch(
+        batch_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        batch = _check_batch_access(batch_id, user)
+        sent = await runner_hub.send_manual_continue(int(batch["license_id"]))
+        return {"ok": sent}
+
     @app.post("/api/batches/{batch_id}/retry-failed")
     async def api_retry_failed(
         batch_id: int,
@@ -785,6 +812,33 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         )
         return {"ok": True, "values": values}
 
+    @app.post("/api/runner/vision")
+    async def api_runner_vision(
+        body: RunnerVisionRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        if len(body.screenshot_b64) > 6_000_000:
+            raise HTTPException(status_code=413, detail="Скріншот завеликий.")
+        from .ai.gemini_engine import GeminiCardEngine
+        from .ai.vision_agent import run_vision_step
+
+        engine = GeminiCardEngine(db)
+        return await run_vision_step(
+            engine,
+            task=body.task,
+            screenshot_b64=body.screenshot_b64,
+            elements=body.elements,
+            card=body.card,
+            marketplace=body.marketplace,
+            goal=body.goal,
+            history=body.history,
+            viewport=body.viewport,
+        )
+
     @app.post("/api/runner/translate")
     async def api_runner_translate(
         body: RunnerTranslateRequest,
@@ -916,6 +970,79 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return {"ok": True, "lessons": db.list_all_agent_lessons(limit=100)}
 
+    @app.get("/api/agent/chat/history")
+    async def api_agent_chat_history(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return {"ok": True, "messages": db.list_chat_messages(int(user["id"]), limit=80)}
+
+    @app.delete("/api/agent/chat/history")
+    async def api_agent_chat_clear(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        db.clear_chat_messages(int(user["id"]))
+        return {"ok": True}
+
+    @app.post("/api/agent/chat/feedback")
+    async def api_agent_chat_feedback(
+        body: AgentChatFeedbackRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        ok = db.set_chat_feedback(body.message_id, int(user["id"]), body.feedback)
+        return {"ok": ok}
+
+    @app.post("/api/agent/chat/parse-file")
+    async def api_agent_chat_parse_file(
+        file: UploadFile = File(...),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        raw = await file.read()
+        fname = str(file.filename or "file")
+        ext = Path(fname).suffix.lower()
+        text_out = ""
+        if ext in (".xlsx", ".xls", ".csv"):
+            from .ingestion.file_parsers import parse_spreadsheet_bytes
+
+            items = parse_spreadsheet_bytes(raw, fname)
+            text_out = "\n".join(
+                f"- {it.raw_title} | SKU: {it.sku} | Ціна: {it.raw_price} | Категорія: {it.raw_category}"
+                for it in items[:200]
+            )
+        elif ext == ".xml":
+            from .ingestion.file_parsers import parse_xml_yml_bytes
+
+            items = parse_xml_yml_bytes(raw)
+            text_out = "\n".join(
+                f"- {it.raw_title} | SKU: {it.sku} | Ціна: {it.raw_price}" for it in items[:200]
+            )
+        else:
+            text_out = raw.decode("utf-8", errors="ignore")[:15000]
+        return {"ok": True, "name": fname, "text": text_out}
+
+    @app.post("/api/agent/chat/stream")
+    async def api_agent_chat_stream(
+        body: AgentChatRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> StreamingResponse:
+        from .ai.chat_agent import stream_agent_chat
+        from .ai.gemini_engine import GeminiCardEngine
+
+        engine = GeminiCardEngine(db)
+        gen = stream_agent_chat(
+            user=user,
+            message=body.message,
+            attachments=body.attachments,
+            db=db,
+            engine=engine,
+            orchestrator=orchestrator,
+            runner_hub=runner_hub,
+        )
+        return StreamingResponse(
+            gen,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     # ------------------------------------------------------------------
     # Browser CDP, Sandbox Polygon & Windows Connector Download
     # ------------------------------------------------------------------
@@ -942,7 +1069,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         remote = runner_hub.get_runner(int(user["id"]))
-        if remote is not None:
+        if remote is not None and remote.kind == "extension":
             try:
                 res = await runner_hub.dispatch_launch_chrome(
                     license_id=int(user["id"]),
@@ -950,18 +1077,14 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                 )
                 return res
             except Exception as exc:
-                return {"ok": False, "message": f"Не вдалося відкрити Chrome на ПК: {exc}", "cdp_url": DEFAULT_CDP_URL}
+                return {"ok": False, "message": f"Не вдалося відкрити вкладку у вашому Chrome: {exc}", "cdp_url": DEFAULT_CDP_URL}
 
-        if os.getenv("VERCEL") or os.getenv("RENDER"):
-            return {
-                "ok": False,
-                "message": "Chrome-розширення CartoApp ще не підключено. Встановіть його у Chrome (Блок 03 нижче) і оновіть сторінку — сайт керуватиме вашим Chrome напряму без .bat.",
-                "cdp_url": DEFAULT_CDP_URL,
-            }
-        from .automation.cdp_manager import launch_seller_chrome
-
-        res = launch_seller_chrome(start_url=body.start_url)
-        return res
+        # Never spawn a separate (empty-profile) Chrome: CartoApp works ONLY inside the user's open Chrome.
+        return {
+            "ok": False,
+            "message": "Chrome-розширення CartoApp не підключене. Відкрийте сайт CartoApp у своєму звичайному Chrome із встановленим розширенням і оновіть сторінку — окремий браузер не запускається.",
+            "cdp_url": DEFAULT_CDP_URL,
+        }
 
     @app.get("/sandbox/{marketplace}", response_class=HTMLResponse)
     async def sandbox_page(marketplace: str) -> HTMLResponse:
@@ -1110,12 +1233,20 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             await websocket.close(code=4001, reason=err[:120])
             return
         await websocket.accept()
-        runner = await runner_hub.register(
-            license_id=int(lic["id"]),
-            display_name=str(lic["display_name"]),
-            hwid=hwid,
-            websocket=websocket,
-        )
+        try:
+            runner = await runner_hub.register(
+                license_id=int(lic["id"]),
+                display_name=str(lic["display_name"]),
+                hwid=hwid,
+                websocket=websocket,
+            )
+        except RunnerRejected as rej:
+            try:
+                await websocket.send_json({"type": "revoked", "reason": str(rej)})
+                await websocket.close(code=4009)
+            except Exception:
+                pass
+            return
         try:
             while True:
                 msg = await websocket.receive_json()

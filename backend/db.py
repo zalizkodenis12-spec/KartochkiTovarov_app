@@ -187,6 +187,20 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_agent_lessons_marketplace
                     ON agent_lessons(marketplace, confidence DESC);
+
+                CREATE TABLE IF NOT EXISTS agent_chat_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    license_id INTEGER NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL DEFAULT '',
+                    attachments_json TEXT NOT NULL DEFAULT '[]',
+                    actions_json TEXT NOT NULL DEFAULT '[]',
+                    feedback TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_agent_chat_lic
+                    ON agent_chat_messages(license_id, id);
                 """
             )
             # Migration: the Windows connector has its own machine fingerprint, separate
@@ -1128,3 +1142,84 @@ class Database:
             "owner_share_uah": round(owner_cut_uah, 2),
             "partner_share_uah": round(partner_cut_uah, 2),
         }
+
+    # ------------------------------------------------------------------
+    # AI Agent Chat History
+    # ------------------------------------------------------------------
+    def add_chat_message(
+        self,
+        license_id: int,
+        role: str,
+        content: str,
+        attachments: list[dict[str, Any]] | None = None,
+        actions: list[str] | None = None,
+    ) -> dict[str, Any]:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO agent_chat_messages
+                    (license_id, role, content, attachments_json, actions_json, feedback, created_at)
+                VALUES (?, ?, ?, ?, ?, '', ?)
+                """,
+                (
+                    int(license_id),
+                    str(role),
+                    str(content or ""),
+                    json.dumps(attachments or [], ensure_ascii=False),
+                    json.dumps(actions or [], ensure_ascii=False),
+                    now,
+                ),
+            )
+            mid = int(cur.lastrowid)
+        return {
+            "id": mid,
+            "license_id": int(license_id),
+            "role": str(role),
+            "content": str(content or ""),
+            "attachments": attachments or [],
+            "actions": actions or [],
+            "feedback": "",
+            "created_at": now,
+        }
+
+    def list_chat_messages(self, license_id: int, limit: int = 80) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_chat_messages
+                WHERE license_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (int(license_id), int(limit)),
+            ).fetchall()
+        out = []
+        for r in reversed(rows):
+            d = dict(r)
+            out.append(
+                {
+                    "id": int(d["id"]),
+                    "license_id": int(d["license_id"]),
+                    "role": str(d["role"]),
+                    "content": str(d["content"] or ""),
+                    "attachments": json.loads(d.get("attachments_json") or "[]"),
+                    "actions": json.loads(d.get("actions_json") or "[]"),
+                    "feedback": str(d.get("feedback") or ""),
+                    "created_at": int(d.get("created_at") or 0),
+                }
+            )
+        return out
+
+    def clear_chat_messages(self, license_id: int) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM agent_chat_messages WHERE license_id = ?", (int(license_id),))
+
+    def set_chat_feedback(self, message_id: int, license_id: int, feedback: str) -> bool:
+        fb = feedback if feedback in ("up", "down", "") else ""
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE agent_chat_messages SET feedback = ? WHERE id = ? AND license_id = ?",
+                (fb, int(message_id), int(license_id)),
+            )
+            return cur.rowcount > 0

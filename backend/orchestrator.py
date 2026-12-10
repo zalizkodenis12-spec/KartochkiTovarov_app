@@ -253,6 +253,7 @@ class BatchOrchestrator:
                     "olx": "https://www.olx.ua/d/uk/adding/",
                     "shafa": "https://shafa.ua/uk/new",
                     "horoshop": "https://admin.horoshop.ua/",
+                    "opencart": "",
                 }
                 start_url = (settings.target_admin_url or "").strip() or default_mp_urls.get(
                     marketplace, "https://my.prom.ua"
@@ -262,36 +263,18 @@ class BatchOrchestrator:
                     f"Підключено до Windows-конектора на вашому ПК ({remote_runner.display_name}).",
                     "info",
                 )
-                if not remote_runner.cdp_connected:
+                if remote_runner.kind != "extension":
+                    # Старий Python-конектор відкривав ОКРЕМИЙ Chrome з порожнім профілем ("гостьовий").
+                    # Працюємо ТІЛЬКИ у вашому звичайному відкритому Chrome через розширення CartoApp.
                     self.db.add_batch_log(
                         batch_id,
-                        f"Відкриваю робочий Chrome на вашому ПК ({start_url})...",
-                        "info",
+                        "Підключено старий фоновий Python-конектор замість Chrome-розширення. "
+                        "Він відкриває окремий порожній Chrome, тому заповнення зупинено. "
+                        "Закрийте конектор, відкрийте сайт CartoApp у своєму Chrome з розширенням і натисніть СТАРТ.",
+                        "error",
                     )
-                    try:
-                        lres = await runner_hub.dispatch_launch_chrome(
-                            license_id=license_id,
-                            start_url=start_url,
-                            timeout_sec=15.0,
-                        )
-                        if lres.get("ok"):
-                            self.db.add_batch_log(
-                                batch_id,
-                                lres.get("message") or "Робочий Chrome запущено на ПК!",
-                                "success",
-                            )
-                        else:
-                            self.db.add_batch_log(
-                                batch_id,
-                                f"Попередження запуску Chrome: {lres.get('message', '')}",
-                                "warning",
-                            )
-                    except Exception as l_exc:
-                        self.db.add_batch_log(
-                            batch_id,
-                            f"Попередження запуску Chrome: {l_exc}",
-                            "warning",
-                        )
+                    self.db.update_batch_status(batch_id, "paused")
+                    return
 
             if use_browser and remote_runner is None:
                 try:
@@ -442,6 +425,10 @@ class BatchOrchestrator:
                         )
                         try:
                             active_remote = runner_hub.get_runner(license_id)
+                            if active_remote is not None and active_remote.kind != "extension":
+                                raise RuntimeError(
+                                    "Замість Chrome-розширення підключився фоновий Python-конектор (він відкриває окремий порожній Chrome). Закрийте його і натисніть СТАРТ."
+                                )
                             if active_remote is not None:
                                 self.db.add_batch_log(
                                     batch_id,
@@ -452,12 +439,14 @@ class BatchOrchestrator:
                                     f"{self.server_base_url}/api/runner/media?path={quote(p)}"
                                     for p in card.local_images
                                 ]
+                                af_timeout = 1800.0 if settings.specs_mode == "manual" else 180.0
                                 autofill_dict = await runner_hub.dispatch_autofill(
                                     license_id=license_id,
                                     card_payload=card.model_dump(),
                                     marketplace=marketplace,
                                     settings_payload=settings.model_dump(),
                                     image_download_urls=img_dl_urls,
+                                    timeout_sec=af_timeout,
                                 )
                                 self._log_agent_learning(batch_id, seq, autofill_dict)
                                 if not autofill_dict.get("success"):
@@ -523,7 +512,7 @@ class BatchOrchestrator:
                                     return
                             else:
                                 raise RuntimeError(
-                                    "Windows-конектор відключився! Запустіть «Запустити_Chrome_Міст.bat» на ПК і натисніть СТАРТ."
+                                    "Chrome-розширення CartoApp відключилось! Відкрийте/оновіть вкладку сайту CartoApp у своєму Chrome і натисніть СТАРТ."
                                 )
                         except asyncio.CancelledError:
                             raise

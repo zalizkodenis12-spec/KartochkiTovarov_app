@@ -4163,6 +4163,18 @@
           }
         }
         if (pickedAny) {
+          // v3.9: verify the choice REALLY landed in the field (React state), not just "clicked an option"
+          await sleep(120);
+          const shownTxt = String(el.value || el.getAttribute('data-value') || el.innerText || el.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const looksEmpty = !shownTxt || /^(оберіть|виберіть|выберите|не обрано|не выбрано|--|—)/i.test(shownTxt);
+          if (looksEmpty && el.isConnected) {
+            pickedAny = false;
+            window.__cartoAppUnverifiedSpecs = (window.__cartoAppUnverifiedSpecs || []).concat([desc.label]);
+          }
+        }
+        if (pickedAny) {
           filledCount++;
           const tag = `spec:${desc.label}`;
           if (!filled.includes(tag)) filled.push(tag);
@@ -5128,6 +5140,62 @@
     return errors;
   }
 
+  // v3.9: Save evidence collected from (a) MAIN-world fetch/XHR hook (<html data-carto-net>),
+  // and (b) a MutationObserver that catches short-lived success toasts.
+  const SAVE_SUCCESS_TEXT_RX = /(збережено|додано|створено|опубліковано|сохранено|добавлено|успешно|успішно|saved|відправлено\s*на\s*модерац|отправлено\s*на\s*модерац)/i;
+  let __cartoSaveClickTs = 0;
+  let __cartoToastSeen = false;
+  let __cartoToastObserver = null;
+
+  function markSaveClickStarted() {
+    __cartoSaveClickTs = Date.now();
+    __cartoToastSeen = false;
+    try {
+      if (__cartoToastObserver) __cartoToastObserver.disconnect();
+      __cartoToastObserver = new MutationObserver((muts) => {
+        for (const m of muts) {
+          for (const n of m.addedNodes || []) {
+            if (!n || n.nodeType !== 1) continue;
+            if (n.closest && n.closest('#__cartoapp_live_hud')) continue;
+            const txt = String(n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+            if (txt && txt.length < 220 && SAVE_SUCCESS_TEXT_RX.test(txt) && !/(помилк|ошибк|не\s*вдалос|не\s*удалос)/i.test(txt)) {
+              __cartoToastSeen = true;
+            }
+          }
+        }
+      });
+      __cartoToastObserver.observe(document.body, { childList: true, subtree: true });
+      setTimeout(() => {
+        try {
+          if (__cartoToastObserver) __cartoToastObserver.disconnect();
+        } catch (_e) {}
+      }, 15000);
+    } catch (_e) {}
+  }
+
+  function getNetworkSaveEvidence() {
+    // Returns 'strong' | 'weak' | 'error' | 'none' for mutating requests sent AFTER the Save click.
+    let arr = [];
+    try {
+      arr = JSON.parse(document.documentElement.getAttribute('data-carto-net') || '[]');
+    } catch (_e) {
+      arr = [];
+    }
+    const after = arr.filter((r) => r && r.ts >= __cartoSaveClickTs - 50);
+    if (after.length === 0) return 'none';
+    let verdict = 'none';
+    for (const r of after) {
+      const ok2xx = r.s >= 200 && r.s < 300;
+      if (!ok2xx || r.b === 'errors') {
+        if (r.s >= 400 || r.b === 'errors') verdict = verdict === 'strong' ? 'strong' : 'error';
+        continue;
+      }
+      if (r.b === 'id' || r.b === 'ok' || r.b === 'redirect') return 'strong';
+      if (verdict === 'none') verdict = 'weak';
+    }
+    return verdict;
+  }
+
   function checkSaveSuccess(initialUrl) {
     const errors = collectValidationErrors();
     if (errors.length > 0) return false;
@@ -5139,6 +5207,19 @@
     // Never treat tariff/paywall/login/error redirects as a successful save!
     if (/\/(tariffs?|pricing|payment|billing|login|signin|auth|error)(\/|\?|$)/i.test(currNoHash)) {
       return false;
+    }
+
+    // 0. v3.9: Server confirmed the save request (AJAX save without URL change)
+    if (__cartoSaveClickTs && getNetworkSaveEvidence() === 'strong') {
+      return true;
+    }
+    // 0b. A success toast flashed after the Save click (even if already gone)
+    if (__cartoSaveClickTs && __cartoToastSeen) {
+      return true;
+    }
+    // 0c. URL switched to an edit page of a concrete item (e.g. /new/ -> /edit/12345/)
+    if (initNoHash !== currNoHash && /\/(edit|update|product|tovar|item|goods)[\/=-]?\d{3,}/i.test(currNoHash) && !/\d{3,}/.test(initNoHash.replace(/^https?:\/\/[^/]+/, ''))) {
+      return true;
     }
 
     // 1. Real navigation away from /new, /create, /add, /adding
@@ -6254,6 +6335,379 @@
   // 8. MAIN ORCHESTRATOR: fillCardForm() — v3.2 Deterministic First + AI Supervisor
   // =========================================================================
 
+  // ===========================================================================
+  // 👁 VISION v3.9 — "Очі" CartoApp: screenshot + Set-of-Mark badges + Gemini Flash.
+  // Pure ADD-ON: runs only AFTER the deterministic script, to verify & fix what it missed.
+  // ===========================================================================
+  const VISION_BUDGET = { calls: 0, max: 14 };
+  const VISION_PLACEHOLDER_RX = /^(оберіть|виберіть|выберите|не обрано|не выбрано|--|—)/i;
+  const VISION_DANGER_BTN_RX = /(зберегти|сохранить|опублікувати|опубликовать|видалити|удалить|delete|remove|скасувати|отмена|вийти|выйти|оплат|тариф|купити|купить)/i;
+
+  function visionBudgetLeft() {
+    return VISION_BUDGET.calls < VISION_BUDGET.max;
+  }
+
+  function collectVisionTargets(scopeEl) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const baseSel =
+      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]), select, textarea, button, ' +
+      '[role="combobox"], [role="option"], [role="button"], [role="checkbox"], [role="radio"], [role="menuitem"], ' +
+      '[contenteditable="true"], [aria-haspopup]';
+    const popupSel =
+      '[role="option"], [role="menuitem"], [role="listbox"] li, [class*="option" i], [class*="dropdown" i] li, [class*="menu" i] li, [class*="select" i] li';
+    const raw = [];
+    const root = scopeEl || document;
+    try {
+      raw.push(...Array.from(root.querySelectorAll(baseSel)));
+    } catch (_e) {}
+    // Open dropdown popups are often portals OUTSIDE the scope -> always include them
+    try {
+      raw.push(...Array.from(document.querySelectorAll(popupSel)));
+    } catch (_e) {}
+    // Custom React "chevron" select boxes inside scope
+    try {
+      Array.from(root.querySelectorAll('div, span')).forEach((d) => {
+        if (d.children.length > 6) return;
+        const rr = d.getBoundingClientRect();
+        if (rr.height < 22 || rr.height > 66 || rr.width < 70 || rr.bottom < 0 || rr.top > vh) return;
+        const t = (d.innerText || '').trim();
+        if (t.length > 70) return;
+        if (hasRightSideChevron(d)) raw.push(d);
+      });
+    } catch (_e) {}
+
+    const uniq = [];
+    const seen = new Set();
+    for (const el of raw) {
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      if (el.closest && el.closest('#__cartoapp_live_hud, #__cartoapp_vision_overlay, #__cartoapp_manual_panel')) continue;
+      if (!isVisible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) continue;
+      if (r.width * r.height > vw * vh * 0.35) continue;
+      uniq.push(el);
+    }
+    // Prefer innermost: drop an element if it fully contains another candidate with ~same rect
+    const out = uniq.filter((el) => {
+      const r = el.getBoundingClientRect();
+      return !uniq.some((o) => {
+        if (o === el || !el.contains(o)) return false;
+        const q = o.getBoundingClientRect();
+        return Math.abs(q.width - r.width) < 6 && Math.abs(q.height - r.height) < 6;
+      });
+    });
+    return out.slice(0, 120);
+  }
+
+  function describeVisionTarget(el, id) {
+    const r = el.getBoundingClientRect();
+    const tag = el.tagName.toLowerCase();
+    let value = '';
+    try {
+      if (tag === 'select') value = (el.options[el.selectedIndex] && el.options[el.selectedIndex].textContent) || '';
+      else if (tag === 'input' || tag === 'textarea') value = el.type === 'checkbox' || el.type === 'radio' ? (el.checked ? 'checked' : 'unchecked') : el.value || '';
+      else value = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    } catch (_e) {}
+    let label = '';
+    try {
+      label = /^(input|select|textarea)$/.test(tag) || el.getAttribute('role') === 'combobox' ? getCleanFieldLabel(el) : '';
+    } catch (_e) {}
+    return {
+      id,
+      tag,
+      type: el.type || '',
+      role: el.getAttribute('role') || '',
+      label: String(label || '').slice(0, 80),
+      value: String(value || '').slice(0, 80),
+      placeholder: String(el.getAttribute('placeholder') || '').slice(0, 60),
+      x: Math.round(((r.left + r.width / 2) / window.innerWidth) * 1000),
+      y: Math.round(((r.top + r.height / 2) / window.innerHeight) * 1000),
+    };
+  }
+
+  function drawVisionBadges(targets) {
+    const ov = document.createElement('div');
+    ov.id = '__cartoapp_vision_overlay';
+    Object.assign(ov.style, { position: 'fixed', inset: '0', zIndex: '2147483646', pointerEvents: 'none' });
+    targets.forEach((el, i) => {
+      const r = el.getBoundingClientRect();
+      const box = document.createElement('div');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: `${r.left}px`,
+        top: `${r.top}px`,
+        width: `${r.width}px`,
+        height: `${r.height}px`,
+        outline: '1px solid rgba(0,128,255,0.85)',
+        pointerEvents: 'none',
+      });
+      const tag = document.createElement('div');
+      tag.textContent = String(i + 1);
+      Object.assign(tag.style, {
+        position: 'fixed',
+        left: `${Math.max(0, r.left - 2)}px`,
+        top: `${Math.max(0, r.top - 14)}px`,
+        background: '#0057ff',
+        color: '#fff',
+        font: 'bold 11px/13px Arial, sans-serif',
+        padding: '0 3px',
+        borderRadius: '3px',
+        pointerEvents: 'none',
+      });
+      ov.appendChild(box);
+      ov.appendChild(tag);
+    });
+    document.documentElement.appendChild(ov);
+    return ov;
+  }
+
+  async function visionLook(task, scopeEl, ctx) {
+    if (!visionBudgetLeft()) return { ok: false, error: 'Ліміт кроків зору для цієї картки вичерпано.' };
+    VISION_BUDGET.calls++;
+    const targets = collectVisionTargets(scopeEl);
+    const map = new Map();
+    const elements = targets.map((el, i) => {
+      map.set(i + 1, el);
+      return describeVisionTarget(el, i + 1);
+    });
+    const hud = document.getElementById('__cartoapp_live_hud');
+    const prevHudDisplay = hud ? hud.style.display : '';
+    let overlay = null;
+    let cap = null;
+    try {
+      if (hud) hud.style.display = 'none';
+      overlay = drawVisionBadges(targets);
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 80)));
+      cap = await askBackground({ type: 'VISION_CAPTURE', quality: 62 });
+    } finally {
+      if (overlay) overlay.remove();
+      if (hud) hud.style.display = prevHudDisplay;
+    }
+    if (!cap || !cap.ok || !cap.screenshot_b64) {
+      return { ok: false, error: `Скріншот не вдався: ${(cap && cap.error) || 'невідомо'}` };
+    }
+    const resp = await askBackground({
+      type: 'VISION_ASK',
+      task,
+      screenshot_b64: cap.screenshot_b64,
+      elements,
+      card: ctx.card,
+      marketplace: ctx.marketplace,
+      goal: ctx.goal || '',
+      history: ctx.history || [],
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+    });
+    if (!resp || resp.ok === false) {
+      return { ok: false, error: (resp && (resp.error || resp.detail)) || 'Сервер зору не відповів.' };
+    }
+    return { ok: true, status: resp.status || 'unknown', summary: resp.summary || '', actions: resp.actions || [], map };
+  }
+
+  async function executeVisionActions(actions, map, ctx) {
+    let done = 0;
+    const history = ctx.history;
+    for (const a of actions || []) {
+      if (window.__cartoAppCancelled) break;
+      if (a.action === 'wait') {
+        await sleep(700);
+        continue;
+      }
+      if (a.action === 'scroll') {
+        const up = a.y !== null && a.y !== undefined && a.y < 400;
+        window.scrollBy({ top: (up ? -1 : 1) * Math.round(window.innerHeight * 0.7), behavior: 'instant' });
+        history.push(`scroll ${up ? 'up' : 'down'}`);
+        await sleep(350);
+        continue;
+      }
+      let el = a.id ? map.get(a.id) : null;
+      if ((!el || !el.isConnected) && a.x !== null && a.x !== undefined && a.y !== null && a.y !== undefined) {
+        el = document.elementFromPoint((a.x / 1000) * window.innerWidth, (a.y / 1000) * window.innerHeight);
+      }
+      if (!el || !el.isConnected || (el.closest && el.closest('#__cartoapp_live_hud'))) {
+        history.push(`${a.action} [${a.id || '?'}] — елемент не знайдено`);
+        continue;
+      }
+      const elTxt = String(el.innerText || el.value || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      const isButtonLike = el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button';
+      if (!ctx.allowDangerous && isButtonLike && VISION_DANGER_BTN_RX.test(elTxt)) {
+        history.push(`skip [${a.id}] «${elTxt}» — небезпечна кнопка`);
+        continue;
+      }
+      try {
+        el.scrollIntoView({ behavior: 'instant', block: 'center' });
+      } catch (_e) {}
+      highlightAiEl(el);
+      const tag = el.tagName;
+      if (a.action === 'click') {
+        clickLikeHuman(el);
+      } else if (a.action === 'type') {
+        if (el.isContentEditable) {
+          el.focus();
+          el.innerText = a.text;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        } else if (tag === 'INPUT' || tag === 'TEXTAREA') {
+          const ph = String(el.getAttribute('placeholder') || '');
+          if (/(почніть|начните|пошук|поиск|search|введіть|введите)/i.test(ph) || el.getAttribute('role') === 'combobox') {
+            await fillAutocompleteInput(el, a.text);
+          } else {
+            setNativeValue(el, a.text);
+          }
+        } else {
+          clickLikeHuman(el);
+        }
+      } else if (a.action === 'select') {
+        if (tag === 'SELECT') {
+          selectBestOption(el, a.text, 10);
+        } else {
+          const before = snapshotVisibleOverlayPopups();
+          clickLikeHuman(el);
+          await sleep(380);
+          const opts = collectVisibleDropdownOptions(el, before);
+          let best = null;
+          let bestScore = 0;
+          for (const o of opts) {
+            const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), a.text);
+            if (s > bestScore) {
+              bestScore = s;
+              best = o;
+            }
+          }
+          if (best && bestScore >= 15) {
+            clickLikeHuman(best);
+          } else {
+            const searchInp = queryAllDeep('input').find((i) => i === document.activeElement && isVisible(i));
+            if (searchInp) setSearchInputValue(searchInp, a.text);
+          }
+        }
+      } else if (a.action === 'press_enter') {
+        const evOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+        el.dispatchEvent(new KeyboardEvent('keydown', evOpts));
+        el.dispatchEvent(new KeyboardEvent('keyup', evOpts));
+      }
+      history.push(`${a.action} [${a.id || `${a.x},${a.y}`}] «${elTxt}» ${a.text ? `= ${a.text}` : ''}`.trim());
+      done++;
+      await sleep(320);
+    }
+    return done;
+  }
+
+  async function visionVerifyCharacteristics(card, marketplace, filled, warnings) {
+    const ctx = { card, marketplace, history: [] };
+    let actionsDone = 0;
+    let scopes = findCharacteristicsContainers().filter((s) => isVisible(s));
+    if (scopes.length === 0) scopes = [null];
+    for (const scope of scopes.slice(0, 3)) {
+      try {
+        if (scope) scope.scrollIntoView({ behavior: 'instant', block: 'start' });
+      } catch (_e) {}
+      await sleep(250);
+      let idleScrolls = 0;
+      for (let step = 0; step < 7 && visionBudgetLeft(); step++) {
+        if (window.__cartoAppCancelled) return actionsDone;
+        showHud(card.title_uk || 'Товар', '👁 Дивлюся на характеристики (скріншот)...', 'info');
+        const look = await visionLook('characteristics', scope, ctx);
+        if (!look.ok) {
+          warnings.push(`Зір: ${look.error}`);
+          return actionsDone;
+        }
+        if (look.summary) showHud(card.title_uk || 'Товар', `👁 ${look.summary.slice(0, 140)}`, 'info');
+        if (look.status === 'done' || look.actions.length === 0) {
+          // Section may continue below the fold -> scroll and look again
+          const r = scope ? scope.getBoundingClientRect() : document.documentElement.getBoundingClientRect();
+          if (r.bottom > window.innerHeight + 40 && idleScrolls < 3) {
+            idleScrolls++;
+            window.scrollBy({ top: Math.round(window.innerHeight * 0.75), behavior: 'instant' });
+            await sleep(350);
+            continue;
+          }
+          break;
+        }
+        actionsDone += await executeVisionActions(look.actions, look.map, ctx);
+        await sleep(350);
+      }
+    }
+    if (actionsDone > 0) filled.push(`vision_fixed:${actionsDone}`);
+    return actionsDone;
+  }
+
+  async function visionFixErrors(card, marketplace, warnings, logList) {
+    const ctx = { card, marketplace, history: [] };
+    let fixed = 0;
+    for (let step = 0; step < 3 && visionBudgetLeft(); step++) {
+      const look = await visionLook('fix_errors', null, ctx);
+      if (!look.ok) {
+        warnings.push(`Зір: ${look.error}`);
+        break;
+      }
+      if (look.summary) showHud(card.title_uk || 'Товар', `👁 ${look.summary.slice(0, 140)}`, 'warn');
+      if (look.status === 'done' || look.actions.length === 0) break;
+      const n = await executeVisionActions(look.actions, look.map, ctx);
+      fixed += n;
+      if (n > 0) logList.push(`👁 Зір виправив: ${ctx.history.slice(-n).join('; ').slice(0, 200)}`);
+    }
+    return fixed;
+  }
+
+  // Asks the "eyes" whether the product is saved. Returns 'saved' | 'errors' | 'unsaved' | 'unknown'.
+  async function askVisionSaveState(card, marketplace) {
+    if (!visionBudgetLeft()) return 'unknown';
+    try {
+      showHud(card.title_uk || 'Товар', '👁 Перевіряю по скріншоту, чи збереглось...', 'info');
+      const look = await visionLook('save_state', null, { card, marketplace, history: [] });
+      if (!look.ok) return 'unknown';
+      return ['saved', 'errors', 'unsaved'].includes(look.status) ? look.status : 'unknown';
+    } catch (err) {
+      if (String(err && err.message) === 'CANCELLED_BY_USER') throw err;
+      return 'unknown';
+    }
+  }
+
+  // ===========================================================================
+  // ✋ MANUAL CHARACTERISTICS MODE v3.9 — robot fills everything else, then waits for "▶ Продовжити"
+  // ===========================================================================
+  async function waitForManualContinue(card) {
+    window.__cartoAppManualContinue = false;
+    let panel = document.getElementById('__cartoapp_manual_panel');
+    if (panel) panel.remove();
+    panel = document.createElement('div');
+    panel.id = '__cartoapp_manual_panel';
+    Object.assign(panel.style, {
+      position: 'fixed',
+      left: '50%',
+      top: '16px',
+      transform: 'translateX(-50%)',
+      zIndex: '2147483647',
+      background: '#0f172a',
+      color: '#fff',
+      border: '2px solid #f59e0b',
+      borderRadius: '14px',
+      padding: '12px 16px',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '14px',
+      boxShadow: '0 16px 40px rgba(0,0,0,0.35)',
+      font: '13px/1.4 -apple-system, "Segoe UI", Roboto, sans-serif',
+    });
+    panel.innerHTML = `
+      <div><div style="font-weight:700;color:#fbbf24;">✋ CartoApp чекає на вас</div>
+      <div style="color:#cbd5e1;font-size:12px;">Заповніть характеристики вручну, потім натисніть «Продовжити» — робот збереже товар і перейде до наступного.</div></div>
+      <button id="__cartoapp_manual_continue" style="background:#10b981;border:none;color:#fff;font-weight:700;border-radius:10px;padding:9px 16px;cursor:pointer;white-space:nowrap;">▶ Продовжити</button>`;
+    document.documentElement.appendChild(panel);
+    const btn = document.getElementById('__cartoapp_manual_continue');
+    if (btn) btn.onclick = () => (window.__cartoAppManualContinue = true);
+    showHud(card.title_uk || 'Товар', '✋ Ручний режим характеристик — чекаю «▶ Продовжити»', 'warn');
+    try {
+      while (!window.__cartoAppManualContinue) {
+        await sleep(400); // throws CANCELLED_BY_USER on Pause/Stop
+      }
+    } finally {
+      panel.remove();
+    }
+    showHud(card.title_uk || 'Товар', '▶ Продовжую: зберігаю товар...', 'info');
+  }
+
   async function fillCardForm(payload) {
     translationCache.clear();
     const card = payload.card || {};
@@ -6273,6 +6727,12 @@
     let lastAgentDiagnosis = '';
     const coreElements = new Set();
     const stepDelay = Math.max(150, Math.min(800, (Number(settings.human_delay_min_sec) || 0.5) * 320));
+    // v3.9: Vision ("eyes") + characteristics mode
+    const specsMode = ['auto', 'auto_vision', 'manual'].includes(String(settings.specs_mode)) ? String(settings.specs_mode) : 'auto_vision';
+    const visionOn = settings.vision_enabled !== false;
+    VISION_BUDGET.calls = 0;
+    VISION_BUDGET.max = Math.max(0, Math.min(40, Number(settings.vision_max_calls) || 14));
+    window.__cartoAppUnverifiedSpecs = [];
 
     showHud(card.title_uk || 'Товар', 'Очікую завантаження полів форми...', 'info');
 
@@ -6443,7 +6903,7 @@
     }
 
     // 8. ALL Dynamic Category Filters / Characteristics (AI FILL_CHARACTERISTICS + React dropdowns + strict no-fake-data)
-    if (settings.fill_specs !== false) {
+    if (settings.fill_specs !== false && specsMode !== 'manual') {
       await fillConditionButtons(card, coreElements, filled);
       await fillStandaloneBrandIfNeeded(card, marketplace, coreElements, filled);
       await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls);
@@ -6451,6 +6911,13 @@
         await fillPackagingType(card, document, coreElements, filled);
       }
       await sleep(stepDelay);
+
+      // 8.1 👁 Vision check: look at the REAL screen and fill what the script missed / failed to apply
+      if (specsMode === 'auto_vision' && visionOn) {
+        const unverified = window.__cartoAppUnverifiedSpecs || [];
+        if (unverified.length) warnings.push(`Не підтвердились після кліку: ${unverified.join(', ')} — перевіряю зором`);
+        await visionVerifyCharacteristics(card, marketplace, filled, warnings);
+      }
     }
 
     // 8.5. Zakupka `Мітка для товару` helper (if modal is open or visible trigger exists)
@@ -6581,7 +7048,8 @@
     failedLessonOutcomes = memoryState.failedLessonOutcomes;
 
     // AI Supervisor Part 1: Pre-Save Monitoring & Quality Audit BEFORE clicking Save!
-    await runPreSaveAudit(
+    // (skipped in manual-characteristics mode so the AI never overrides what the user fills by hand)
+    if (specsMode !== 'manual') await runPreSaveAudit(
       domain,
       card,
       settings,
@@ -6601,6 +7069,12 @@
     let saveConfirmed = false;
     let saveAttempts = 0;
 
+    // ✋ v3.9 Manual characteristics: everything else is filled -> wait for the user's «▶ Продовжити»
+    if (specsMode === 'manual' && settings.fill_specs !== false) {
+      await waitForManualContinue(card);
+      filled.push('manual_specs_by_user');
+    }
+
     if (saveMode !== 'fill_only_no_submit') {
       for (let attempt = 1; attempt <= 3; attempt++) {
         saveAttempts = attempt;
@@ -6616,12 +7090,13 @@
           'info'
         );
         suppressBeforeUnload();
+        markSaveClickStarted();
         clickLikeHuman(submitBtn);
 
-        // Poll up to 3800ms for EITHER an in-page Save confirmation modal OR redirect/success banner
+        // Poll up to ~7s for EITHER an in-page Save confirmation modal OR redirect/success banner/network confirmation
         let isSaved = false;
         let currentErrors = [];
-        const saveWaitEnd = Date.now() + 3800;
+        const saveWaitEnd = Date.now() + 7000;
         while (Date.now() < saveWaitEnd) {
           await sleep(320);
           const confirmedModal = await autoConfirmSaveModal();
@@ -6634,9 +7109,27 @@
             break;
           }
           // If Save errors clearly appeared and no modal is open, no need to keep waiting
-          if (currentErrors.length > 0 && Date.now() > saveWaitEnd - 2200) {
+          if (currentErrors.length > 0 && Date.now() > saveWaitEnd - 5000) {
             break;
           }
+        }
+
+        // v3.9: Uncertain outcome (server answered 2xx but no explicit sign) -> ask the "eyes" before clicking Save again (prevents duplicates!)
+        if (!isSaved && currentErrors.length === 0) {
+          const net = getNetworkSaveEvidence();
+          const formGone = !hasProductFormOpen();
+          if (formGone && net !== 'error') {
+            isSaved = true;
+          } else if (settings.vision_enabled !== false) {
+            const vis = await askVisionSaveState(card, marketplace);
+            if (vis === 'saved') {
+              isSaved = true;
+            } else if (vis === 'errors') {
+              currentErrors = collectValidationErrors();
+              if (currentErrors.length === 0) currentErrors = ['Зір: на екрані є помилки валідації'];
+            }
+          }
+          if (isSaved) filled.push('save_verified');
         }
 
         if (isSaved && currentErrors.length === 0) {
@@ -6691,6 +7184,11 @@
             if (Array.isArray(diagRes.learned_rules) && diagRes.learned_rules.length > 0) {
               queueUniqueLearnedRules(pendingLearnedRules, diagRes.learned_rules, diagRes.actions || []);
             }
+          }
+
+          // 👁 v3.9: look at the real screen and fix red/required fields the DOM heuristics can't see
+          if (visionOn) {
+            await visionFixErrors(card, marketplace, warnings, validationErrorsFixed);
           }
 
           // Safety net: classic local validation healer for any remaining standard empty required fields
@@ -7000,5 +7498,33 @@
         error: msg,
       };
     }
+  };
+  window.__cartoAppRunVisionGoal = async function (opts) {
+    window.__cartoAppCancelled = false;
+    const goal = String((opts && opts.goal) || '').trim();
+    const marketplace = String((opts && opts.marketplace) || 'universal').toLowerCase();
+    const maxSteps = Math.max(1, Math.min(12, Number(opts && opts.maxSteps) || 8));
+    VISION_BUDGET.calls = 0;
+    VISION_BUDGET.max = maxSteps + 2;
+    const ctx = { card: {}, marketplace, goal, history: [], allowDangerous: true };
+    let lastSummary = '';
+    for (let step = 0; step < maxSteps; step++) {
+      if (window.__cartoAppCancelled) {
+        return { ok: false, error: 'Зупинено користувачем.', steps: ctx.history };
+      }
+      showHud('AI-Агент (Зір)', `👁 Крок ${step + 1}/${maxSteps}: аналізую екран...`, 'info');
+      const look = await visionLook('agent_goal', null, ctx);
+      if (!look.ok) {
+        return { ok: false, error: look.error, summary: lastSummary, steps: ctx.history, url: window.location.href };
+      }
+      lastSummary = look.summary || lastSummary;
+      if (look.status === 'done' || !look.actions || look.actions.length === 0) {
+        showHud('AI-Агент (Зір)', `✓ ${lastSummary || 'Готово!'}`, 'ok');
+        return { ok: true, summary: lastSummary || 'Виконано.', steps: ctx.history, url: window.location.href };
+      }
+      await executeVisionActions(look.actions, look.map, ctx);
+      await sleep(500);
+    }
+    return { ok: true, summary: lastSummary || 'Досягнуто ліміт кроків.', steps: ctx.history, url: window.location.href };
   };
 })();

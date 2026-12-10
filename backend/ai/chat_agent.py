@@ -1,0 +1,314 @@
+"""
+CartoApp In-App AI Agent (Gemini-like Chat + Live Tool Execution + Browser Vision Control).
+
+Streams SSE events:
+  - {"type": "thinking"}
+  - {"type": "tool", "label": "..."}
+  - {"type": "delta", "text": "..."}
+  - {"type": "done", "message": {...}}
+  - {"type": "error", "error": "..."}
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from typing import TYPE_CHECKING, Any, AsyncIterator
+
+from google import genai
+from google.genai import types
+
+if TYPE_CHECKING:
+    from ..db import Database
+    from ..orchestrator import BatchOrchestrator
+    from ..runner_hub import RunnerHub
+    from .gemini_engine import GeminiCardEngine
+
+
+def _build_tools() -> list[types.Tool]:
+    decls = [
+        types.FunctionDeclaration(
+            name="list_batches",
+            description="Повертає список останніх партій користувача (id, назва, маркетплейс, статус, скільки готово/помилок).",
+            parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+        ),
+        types.FunctionDeclaration(
+            name="get_batch_details",
+            description="Отримує деталі партії: налаштування, останні логи і список товарів зі статусами та помилками.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "batch_id": types.Schema(type=types.Type.INTEGER, description="ID партії"),
+                },
+                required=["batch_id"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="control_batch",
+            description="Керування партією: 'start' (запустити/відновити), 'pause' (пауза), 'retry_failed' (повернути помилкові в чергу).",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "batch_id": types.Schema(type=types.Type.INTEGER),
+                    "action": types.Schema(type=types.Type.STRING, enum=["start", "pause", "retry_failed"]),
+                },
+                required=["batch_id", "action"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="run_browser_task",
+            description=(
+                "Виконує завдання прямо в живому браузері Chrome користувача за допомогою ЗОРУ (скріншоти + кліки/введення). "
+                "Використовуй, коли треба відкрити кабінет, змінити категорію/опис/характеристики товару, додати фото чи перевірити сторінку."
+            ),
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "goal": types.Schema(
+                        type=types.Type.STRING,
+                        description="Чітка інструкція, що саме зробити на сторінці (українською).",
+                    ),
+                    "start_url": types.Schema(
+                        type=types.Type.STRING,
+                        description="URL, який треба відкрити (необов'язково, якщо вже відкрито потрібну вкладку).",
+                    ),
+                    "marketplace": types.Schema(
+                        type=types.Type.STRING,
+                        description="Назва маркетплейсу: shafa, prom, rozetka, zakupka, olx, horoshop, bigl, opencart, universal.",
+                    ),
+                },
+                required=["goal"],
+            ),
+        ),
+    ]
+    return [types.Tool(function_declarations=decls)]
+
+
+async def _exec_tool(
+    name: str,
+    args: dict[str, Any],
+    user_id: int,
+    is_owner: bool,
+    db: "Database",
+    orchestrator: "BatchOrchestrator",
+    runner_hub: "RunnerHub",
+) -> tuple[str, dict[str, Any]]:
+    if name == "list_batches":
+        rows = db.list_batches(license_id=None if is_owner else user_id)[:25]
+        slim = [
+            {
+                "id": b["id"],
+                "title": b["title"],
+                "marketplace": b["marketplace"],
+                "status": b["status"],
+                "total": b["total_items"],
+                "done": b["done_items"],
+                "failed": b["failed_items"],
+            }
+            for b in rows
+        ]
+        return "📋 Переглядаю список партій...", {"batches": slim}
+
+    if name == "get_batch_details":
+        bid = int(args.get("batch_id") or 0)
+        b = db.get_batch(bid)
+        if not b or (not is_owner and int(b["license_id"]) != user_id):
+            return f"🔍 Партію #{bid} не знайдено", {"error": "Партію не знайдено або немає доступу."}
+        logs = db.get_batch_logs(bid, limit=40)
+        prods = db.list_batch_products(bid, limit=40)
+        slim_prods = [
+            {
+                "seq": p["seq_num"],
+                "title": (p.get("generated") or {}).get("title_uk") or p.get("raw_title"),
+                "status": p["status"],
+                "error": p.get("error_message") or "",
+            }
+            for p in prods
+        ]
+        return f"🔍 Читаю логи та товари партії #{bid}...", {
+            "batch": {"id": b["id"], "title": b["title"], "marketplace": b["marketplace"], "status": b["status"]},
+            "logs": [{"level": l["level"], "msg": l["message"]} for l in logs[-25:]],
+            "products": slim_prods,
+        }
+
+    if name == "control_batch":
+        bid = int(args.get("batch_id") or 0)
+        act = str(args.get("action") or "")
+        b = db.get_batch(bid)
+        if not b or (not is_owner and int(b["license_id"]) != user_id):
+            return f"⚙️ Партію #{bid} не знайдено", {"error": "Партію не знайдено."}
+        if act == "start":
+            await orchestrator.start_batch(bid)
+            return f"▶️ Запускаю партію #{bid}...", {"ok": True, "status": "running"}
+        if act == "pause":
+            await orchestrator.pause_batch(bid)
+            return f"⏸ Ставлю партію #{bid} на паузу...", {"ok": True, "status": "paused"}
+        if act == "retry_failed":
+            cnt = db.reset_failed_products(bid)
+            return f"🔄 Повертаю помилкові товари партії #{bid} ({cnt})...", {"ok": True, "reset_count": cnt}
+        return "⚙️ Невідома дія", {"error": "Невідома дія"}
+
+    if name == "run_browser_task":
+        goal = str(args.get("goal") or "").strip()
+        start_url = str(args.get("start_url") or "").strip()
+        mp = str(args.get("marketplace") or "universal").strip()
+        label = f"👁 Працюю в Chrome: {goal[:70]}..."
+        try:
+            res = await runner_hub.dispatch_vision_task(
+                license_id=user_id,
+                goal=goal,
+                start_url=start_url,
+                marketplace=mp,
+                max_steps=8,
+            )
+            return label, res
+        except Exception as exc:  # noqa: BLE001
+            return label, {"ok": False, "error": str(exc)}
+
+    return f"🔧 {name}", {"error": "Unknown tool"}
+
+
+def _build_user_parts(message: str, attachments: list[dict[str, Any]]) -> list[types.Part]:
+    parts: list[types.Part] = []
+    if message:
+        parts.append(types.Part.from_text(text=message))
+    for att in attachments[:6]:
+        name = str(att.get("name") or "file")
+        mime = str(att.get("mime") or "")
+        b64 = str(att.get("b64") or "").split(",", 1)[-1]
+        text_preview = str(att.get("text") or "")
+        if mime.startswith("image/") and b64:
+            try:
+                raw = base64.b64decode(b64, validate=False)
+                if len(raw) <= 6_000_000:
+                    parts.append(types.Part.from_bytes(data=raw, mime_type=mime))
+                    continue
+            except Exception:
+                pass
+        if text_preview:
+            parts.append(types.Part.from_text(text=f"\n[Вкладений файл: {name}]\n{text_preview[:15000]}"))
+    if not parts:
+        parts.append(types.Part.from_text(text="Привіт!"))
+    return parts
+
+
+async def stream_agent_chat(
+    *,
+    user: dict[str, Any],
+    message: str,
+    attachments: list[dict[str, Any]],
+    db: "Database",
+    engine: "GeminiCardEngine",
+    orchestrator: "BatchOrchestrator",
+    runner_hub: "RunnerHub",
+) -> AsyncIterator[str]:
+    user_id = int(user["id"])
+    is_owner = str(user.get("role") or "") == "owner"
+
+    # Save user message immediately
+    saved_att_meta = [{"name": str(a.get("name") or ""), "mime": str(a.get("mime") or "")} for a in attachments[:6]]
+    db.add_chat_message(user_id, "user", message, attachments=saved_att_meta)
+
+    def _sse(obj: dict[str, Any]) -> str:
+        return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+
+    yield _sse({"type": "thinking"})
+
+    # Load recent conversation history (excluding the message we just saved, we'll append full parts for it)
+    history_rows = db.list_chat_messages(user_id, limit=20)
+    contents: list[types.Content] = []
+    for row in history_rows[:-1]:
+        role = "model" if row["role"] == "assistant" else "user"
+        if row["content"]:
+            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=row["content"])]))
+    contents.append(types.Content(role="user", parts=_build_user_parts(message, attachments)))
+
+    system_instruction = (
+        "Ти — вбудований AI-асистент CartoApp (як Gemini). Відповідай українською, живо, зрозуміло, "
+        "використовуй markdown (жирний шрифт, списки, нумерацію, доречні емодзі). "
+        "Ти маєш доступ до партій, логів і товарів користувача, а також можеш керувати його відкритим Chrome через `run_browser_task`. "
+        "Перед масовими змінами (наприклад, змінити десятки товарів) спершу коротко уточни/підтвердь план у користувача."
+    )
+
+    tools = _build_tools()
+    actions_log: list[str] = []
+    final_text = ""
+
+    candidates = engine._get_candidate_keys()
+    if not candidates:
+        err_msg = "Не додано жодного активного Gemini API-ключа (вкладка «Захист & API» або `GEMINI_API_KEY`)."
+        saved = db.add_chat_message(user_id, "assistant", err_msg)
+        yield _sse({"type": "delta", "text": err_msg})
+        yield _sse({"type": "done", "message": saved})
+        return
+
+    last_exc: Exception | None = None
+    succeeded = False
+    for key in candidates:
+        kid = int(key["id"])
+        client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=45000))
+        model_name = str(key.get("model_name") or "gemini-3.8-flash").strip()
+        cfg = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            tools=tools,
+            temperature=0.4,
+        )
+        round_contents = list(contents)
+        round_actions: list[str] = []
+        try:
+            # Tool-calling loop (up to 6 rounds)
+            for _round in range(6):
+                resp = await asyncio.to_thread(
+                    client.models.generate_content,
+                    model=model_name,
+                    contents=round_contents,
+                    config=cfg,
+                )
+                fcalls = list(getattr(resp, "function_calls", None) or [])
+                if not fcalls:
+                    final_text = (resp.text or "").strip()
+                    break
+
+                cand_content = resp.candidates[0].content if resp.candidates else None
+                if cand_content:
+                    round_contents.append(cand_content)
+
+                fn_response_parts: list[types.Part] = []
+                for fc in fcalls:
+                    fname = str(fc.name or "")
+                    fargs = dict(fc.args or {})
+                    label, tool_res = await _exec_tool(fname, fargs, user_id, is_owner, db, orchestrator, runner_hub)
+                    round_actions.append(label)
+                    actions_log.append(label)
+                    yield _sse({"type": "tool", "label": label})
+                    fn_response_parts.append(
+                        types.Part.from_function_response(name=fname, response=tool_res)
+                    )
+                round_contents.append(types.Content(role="user", parts=fn_response_parts))
+
+            engine._record_success(kid)
+            succeeded = True
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            engine._record_failure(kid, cooldown_sec=65.0, err_msg=f"ChatAgent: {exc}")
+            continue
+
+    if not succeeded:
+        err_txt = f"⚠️ Усі ключі Gemini повернули помилку: {str(last_exc)[:220]}"
+        saved = db.add_chat_message(user_id, "assistant", err_txt, actions=actions_log)
+        yield _sse({"type": "delta", "text": err_txt})
+        yield _sse({"type": "done", "message": saved})
+        return
+
+    if not final_text:
+        final_text = "Готово! Якщо потрібно щось уточнити — напиши."
+
+    # Stream text in smooth chunks so the user sees real-time typing like Gemini
+    chunk_size = 18
+    for i in range(0, len(final_text), chunk_size):
+        yield _sse({"type": "delta", "text": final_text[i : i + chunk_size]})
+        await asyncio.sleep(0.015)
+
+    saved = db.add_chat_message(user_id, "assistant", final_text, actions=actions_log)
+    yield _sse({"type": "done", "message": saved})

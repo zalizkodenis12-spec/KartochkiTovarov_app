@@ -13,6 +13,7 @@ MarketplaceType = Literal[
     "prom",
     "rozetka",
     "olx",
+    "shafa",
     "horoshop",
     "bigl",
     "zakupka",
@@ -87,6 +88,8 @@ class FieldFillSettings(BaseModel):
 
     # Browser & Anti-detect controls
     save_mode: Literal["draft", "publish", "fill_only_no_submit"] = "draft"
+    specs_mode: Literal["auto", "auto_vision", "manual"] = "auto_vision"
+    vision_enabled: bool = True
     human_delay_min_sec: float = Field(default=1.2, ge=0.1, le=15.0)
     human_delay_max_sec: float = Field(default=3.2, ge=0.2, le=30.0)
     between_cards_delay_sec: float = Field(default=4.0, ge=0.2, le=60.0)

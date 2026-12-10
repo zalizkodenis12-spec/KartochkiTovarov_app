@@ -39,6 +39,14 @@
     });
   }
 
+  document.getElementById('manualContinueBtn').onclick = () => {
+    chrome.runtime.sendMessage({ type: 'MANUAL_CONTINUE' }, (resp) => {
+      if (lastJobText) {
+        lastJobText.textContent = resp && resp.ok ? '▶ Продовжую збереження...' : 'Немає активного очікування';
+      }
+    });
+  };
+
   document.getElementById('openSiteBtn').onclick = () => {
     chrome.tabs.create({ url: 'https://cartoapp.onrender.com', active: true });
   };

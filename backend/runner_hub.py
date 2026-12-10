@@ -34,9 +34,21 @@ class ConnectedRunner:
     browser_info: str = ""
     pending_jobs: dict[str, asyncio.Future] = field(default_factory=dict)
 
+    @property
+    def kind(self) -> str:
+        """'extension' = Chrome-розширення у ВАШОМУ відкритому Chrome; 'python' = старий Windows-конектор."""
+        return "extension" if str(self.hwid or "").startswith("ext_") else "python"
+
+
+class RunnerRejected(Exception):
+    """Raised when a lower-priority runner tries to replace the live Chrome extension."""
+
 
 class RunnerHub:
     """Manages active WebSocket connections from Windows Runner clients."""
+
+    # A heartbeat older than this means the old socket is effectively dead
+    STALE_AFTER_SEC = 45
 
     def __init__(self) -> None:
         self._runners: dict[int, ConnectedRunner] = {}
@@ -47,6 +59,19 @@ class RunnerHub:
     ) -> ConnectedRunner:
         async with self._lock:
             old = self._runners.get(license_id)
+            new_kind = "extension" if str(hwid or "").startswith("ext_") else "python"
+            # The Chrome extension (user's REAL open Chrome) always has priority:
+            # a background Python connector must never kick it out and spawn a separate Chrome.
+            if (
+                old
+                and old.websocket is not websocket
+                and old.kind == "extension"
+                and new_kind == "python"
+                and (int(time.time()) - int(old.last_heartbeat)) < self.STALE_AFTER_SEC
+            ):
+                raise RunnerRejected(
+                    "Chrome-розширення вже підключене — фоновий Python-конектор не потрібен."
+                )
             if old and old.websocket is not websocket:
                 for fut in old.pending_jobs.values():
                     if not fut.done():
@@ -108,6 +133,7 @@ class RunnerHub:
                     "last_heartbeat": r.last_heartbeat,
                     "cdp_connected": r.cdp_connected,
                     "browser_info": r.browser_info,
+                    "kind": r.kind,
                 }
             )
         return items
@@ -193,6 +219,47 @@ class RunnerHub:
         for job_id, fut in list(runner.pending_jobs.items()):
             if not fut.done():
                 fut.cancel()
+            runner.pending_jobs.pop(job_id, None)
+
+    async def send_manual_continue(self, license_id: int) -> bool:
+        runner = self._runners.get(license_id)
+        if not runner:
+            return False
+        try:
+            await runner.websocket.send_json({"type": "manual_continue"})
+            return True
+        except Exception:
+            return False
+
+    async def dispatch_vision_task(
+        self,
+        license_id: int,
+        goal: str,
+        start_url: str = "",
+        marketplace: str = "universal",
+        max_steps: int = 8,
+        timeout_sec: float = 150.0,
+    ) -> dict[str, Any]:
+        runner = self._runners.get(license_id)
+        if not runner or runner.kind != "extension":
+            raise RuntimeError("Chrome-розширення CartoApp не підключене у вашому браузері.")
+        job_id = uuid.uuid4().hex
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        runner.pending_jobs[job_id] = fut
+        try:
+            await runner.websocket.send_json(
+                {
+                    "type": "vision_task",
+                    "job_id": job_id,
+                    "goal": goal,
+                    "start_url": start_url,
+                    "marketplace": marketplace,
+                    "max_steps": max_steps,
+                }
+            )
+            return await asyncio.wait_for(fut, timeout=timeout_sec)
+        finally:
             runner.pending_jobs.pop(job_id, None)
 
 
