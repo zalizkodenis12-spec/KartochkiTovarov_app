@@ -340,7 +340,14 @@ async function waitForTabComplete(tabId, timeoutMs = 25000, expectReload = false
   while (Date.now() - start < timeoutMs) {
     try {
       const tab = await chrome.tabs.get(tabId);
-      if (tab && tab.status === 'complete' && tab.url && !tab.url.startsWith('about:')) {
+      if (
+        tab &&
+        tab.status === 'complete' &&
+        !tab.pendingUrl &&
+        tab.url &&
+        !tab.url.startsWith('about:') &&
+        !tab.url.startsWith('chrome-error:')
+      ) {
         await sleep(700);
         return tab;
       }
@@ -363,7 +370,12 @@ async function ensureSellerTab(targetUrl, options = {}) {
 
   if (workingTabId !== null) {
     try {
-      tab = await chrome.tabs.get(workingTabId);
+      const candidate = await chrome.tabs.get(workingTabId);
+      if (candidate && !candidate.incognito && !candidate.pinned && (!preferredWinId || candidate.windowId === preferredWinId)) {
+        tab = candidate;
+      } else {
+        workingTabId = null;
+      }
     } catch (_e) {
       workingTabId = null;
       tab = null;
@@ -876,6 +888,9 @@ async function _runAutofillJobInner(job) {
   // Strict per-card fresh form URL selection:
   // If we previously discovered the exact /new/ form URL for this marketplace & origin,
   // navigate directly to it when targetUrl is a list page or unset.
+  if (lastMarketplace && lastMarketplace !== marketplace) {
+    lastKnownNewFormUrl = '';
+  }
   let targetUrl = configuredTarget || defaultMpUrl;
   if (marketplace === 'zakupka' && /zakupka\.com\/cabinet\/tovary-foto\/?$/i.test(targetUrl)) {
     targetUrl = 'https://zakupka.com/cabinet/tovary-foto/new/';
@@ -904,9 +919,16 @@ async function _runAutofillJobInner(job) {
     tab = await ensureSellerTab(targetUrl, { forceFresh: true });
   }
 
-  // Step 1: Check login state (wait up to 90s if seller needs to sign in once)
+  // Step 1: Check login state & wait for SPA form/button to mount (do NOT break on first empty tick!)
+  let spaMountRetries = 0;
+  let reloadedOnce = false;
   for (let waitAttempt = 0; waitAttempt < 45; waitAttempt++) {
-    const prep = await runEngineInTab(tab.id, { phase: 'inspect', card, settings, marketplace });
+    let prep = null;
+    try {
+      prep = await runEngineInTab(tab.id, { phase: 'inspect', card, settings, marketplace });
+    } catch (_e) {
+      prep = null;
+    }
     if (prep && prep.needs_login) {
       await sleep(2000);
       try {
@@ -918,7 +940,7 @@ async function _runAutofillJobInner(job) {
     }
 
     if (prep && prep.form_ready) {
-      if (tab.url && (looksLikeCreateFormUrl(tab.url) || !lastKnownNewFormUrl)) {
+      if (tab.url && looksLikeCreateFormUrl(tab.url)) {
         lastKnownNewFormUrl = stripHash(tab.url);
         lastMarketplace = marketplace;
       }
@@ -929,7 +951,7 @@ async function _runAutofillJobInner(job) {
     if (prep && prep.add_button_href) {
       await chrome.tabs.update(tab.id, { url: prep.add_button_href, active: true });
       tab = await waitForTabComplete(tab.id, 25000, true);
-      if (tab.url) {
+      if (tab.url && looksLikeCreateFormUrl(tab.url)) {
         lastKnownNewFormUrl = stripHash(tab.url);
         lastMarketplace = marketplace;
       }
@@ -949,6 +971,19 @@ async function _runAutofillJobInner(job) {
         }
       }
       break;
+    }
+
+    // SPA (Prom / Rozetka / Shafa / Horoshop) may still be hydrating after tab.status === 'complete'
+    spaMountRetries++;
+    if (spaMountRetries === 4 && targetUrl && !reloadedOnce) {
+      reloadedOnce = true;
+      await chrome.tabs.update(tab.id, { url: targetUrl, active: true }).catch(() => {});
+      tab = await waitForTabComplete(tab.id, 25000, true).catch(() => tab);
+      continue;
+    }
+    if (spaMountRetries < 8) {
+      await sleep(800);
+      continue;
     }
     break;
   }
