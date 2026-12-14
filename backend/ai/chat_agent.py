@@ -246,53 +246,64 @@ async def stream_agent_chat(
     succeeded = False
     for key in candidates:
         kid = int(key["id"])
-        client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=45000))
-        model_name = str(key.get("model_name") or "gemini-3.8-flash").strip()
+        client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=18000))
+        primary_model = str(key.get("model_name") or "gemini-2.5-flash").strip()
+        models_to_try = [primary_model]
+        if primary_model != "gemini-2.5-flash":
+            models_to_try.append("gemini-2.5-flash")
         cfg = types.GenerateContentConfig(
             system_instruction=system_instruction,
             tools=tools,
             temperature=0.4,
         )
-        round_contents = list(contents)
-        round_actions: list[str] = []
-        try:
-            # Tool-calling loop (up to 6 rounds)
-            for _round in range(6):
-                resp = await asyncio.to_thread(
-                    client.models.generate_content,
-                    model=model_name,
-                    contents=round_contents,
-                    config=cfg,
-                )
-                fcalls = list(getattr(resp, "function_calls", None) or [])
-                if not fcalls:
-                    final_text = (resp.text or "").strip()
-                    break
-
-                cand_content = resp.candidates[0].content if resp.candidates else None
-                if cand_content:
-                    round_contents.append(cand_content)
-
-                fn_response_parts: list[types.Part] = []
-                for fc in fcalls:
-                    fname = str(fc.name or "")
-                    fargs = dict(fc.args or {})
-                    label, tool_res = await _exec_tool(fname, fargs, user_id, is_owner, db, orchestrator, runner_hub)
-                    round_actions.append(label)
-                    actions_log.append(label)
-                    yield _sse({"type": "tool", "label": label})
-                    fn_response_parts.append(
-                        types.Part.from_function_response(name=fname, response=tool_res)
+        for model_name in models_to_try:
+            round_contents = list(contents)
+            round_actions: list[str] = []
+            try:
+                # Tool-calling loop (up to 6 rounds)
+                for _round in range(6):
+                    resp = await asyncio.to_thread(
+                        client.models.generate_content,
+                        model=model_name,
+                        contents=round_contents,
+                        config=cfg,
                     )
-                round_contents.append(types.Content(role="user", parts=fn_response_parts))
+                    fcalls = list(getattr(resp, "function_calls", None) or [])
+                    if not fcalls:
+                        final_text = (resp.text or "").strip()
+                        break
 
-            engine._record_success(kid)
-            succeeded = True
+                    cand_content = resp.candidates[0].content if resp.candidates else None
+                    if cand_content:
+                        round_contents.append(cand_content)
+
+                    fn_response_parts: list[types.Part] = []
+                    for fc in fcalls:
+                        fname = str(fc.name or "")
+                        fargs = dict(fc.args or {})
+                        label, tool_res = await _exec_tool(fname, fargs, user_id, is_owner, db, orchestrator, runner_hub)
+                        round_actions.append(label)
+                        actions_log.append(label)
+                        yield _sse({"type": "tool", "label": label})
+                        fn_response_parts.append(
+                            types.Part.from_function_response(name=fname, response=tool_res)
+                        )
+                    round_contents.append(types.Content(role="user", parts=fn_response_parts))
+
+                engine._record_success(kid)
+                succeeded = True
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                err_l = str(exc).lower()
+                if model_name != "gemini-2.5-flash" and any(
+                    tok in err_l for tok in ("404", "not found", "504", "deadline", "503", "unavailable")
+                ):
+                    continue
+                engine._record_failure(kid, cooldown_sec=65.0, err_msg=f"ChatAgent: {exc}")
+                break
+        if succeeded:
             break
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
-            engine._record_failure(kid, cooldown_sec=65.0, err_msg=f"ChatAgent: {exc}")
-            continue
 
     if not succeeded:
         err_txt = f"⚠️ Усі ключі Gemini повернули помилку: {str(last_exc)[:220]}"

@@ -1055,8 +1055,28 @@ html[data-theme="black"] .status-dot.online {
   grid-column: 1 / -1;
 }
 
+.toggles-grid > .switch-card:last-child:nth-child(odd),
 .switch-grid > .switch-card:last-child:nth-child(odd) {
   grid-column: 1 / -1;
+}
+
+#cdpStatusPill.state-pill--done,
+#connectedRunnersList .state-pill--done {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+#tab-browser .grid-2col {
+  align-items: stretch;
+}
+#tab-browser .grid-2col > .block-card {
+  display: flex;
+  flex-direction: column;
+}
+#tab-browser .grid-2col > .block-card > .inline-actions:last-child {
+  margin-top: auto;
+  padding-top: 16px;
 }
 
 .form-field--end {

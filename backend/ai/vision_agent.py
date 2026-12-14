@@ -173,7 +173,7 @@ def _sanitize_result(raw: dict[str, Any], elements: list[dict[str, Any]]) -> dic
 def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: bytes) -> str:
     from google import genai
 
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=25000))
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=18000))
     config = types.GenerateContentConfig(temperature=0.2, response_mime_type="application/json")
     target_model = (model_name or "gemini-3.8-flash").strip()
     contents = [
@@ -191,7 +191,7 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
             if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
                 time.sleep(1.0)
                 continue
-            if ("404" in err_l or "not found" in err_l):
+            if any(tok in err_l for tok in ("404", "not found", "504", "deadline", "503", "unavailable")):
                 if target_model != "gemini-2.5-flash":
                     target_model = "gemini-2.5-flash"
                     continue
