@@ -5213,14 +5213,18 @@
     return true;
   }
 
-  // v3.9.8: Fast deterministic Shafa helpers (max 2 colors + "Производство") so Vision doesn't spend 2 min on color tiles
-  async function fillShafaFastHelpers(card, filled) {
+  // v3.9.10: Fast deterministic Shafa helpers (max 2 colors + "Производство") + lock all 26 color checkboxes into coreElements so fillDynamicCharacteristics NEVER unchecks/clicks all 26!
+  async function fillShafaFastHelpers(card, filled, coreElements) {
     if (!/shafa\.ua/i.test(window.location.hostname || '')) return;
     // 1. "Производство" vs "Хендмейд" -> always pick "Производство" / "Виробництво"
     const allBtns = queryAllDeep('button, [role="button"], label').filter((el) => isVisible(el) && !isOutsideMainForm(el));
     const prodBtn = allBtns.find((b) => /^(производство|виробництво)$/i.test((b.innerText || b.textContent || '').trim()));
     const hmBtn = allBtns.find((b) => /^(хендмейд|handmade)$/i.test((b.innerText || b.textContent || '').trim()));
     if (prodBtn && hmBtn) {
+      if (coreElements) {
+        coreElements.add(prodBtn);
+        coreElements.add(hmBtn);
+      }
       const isActive = (el) =>
         el.getAttribute('aria-pressed') === 'true' ||
         el.getAttribute('aria-selected') === 'true' ||
@@ -5228,43 +5232,76 @@
       if (!isActive(prodBtn) && !isActive(hmBtn)) {
         clickLikeHuman(prodBtn);
         if (!filled.includes('spec:made_in_ua_production')) filled.push('spec:made_in_ua_production');
-        await sleep(150);
+        await sleep(120);
       }
     }
 
-    // 2. "Выберите до 2 оттенков" color grid -> pick strictly 1–2 matching colors (NEVER > 2!)
+    // 2. "Выберите до 2 оттенков" color grid -> pick strictly 1–2 matching colors and lock ALL color controls in coreElements!
     const colorMap = [
-      [/\b(белый|білий)\b/i, /(біл|бел|white)/i],
-      [/\b(чёрный|черный|чорний)\b/i, /(чорн|черн|black)/i],
-      [/\b(синий|синій)\b/i, /(син|сине|blue|facebook)/i],
-      [/\b(голубой|блакитний)\b/i, /(блакит|голуб|cyan|telegram)/i],
-      [/\b(красный|червоний)\b/i, /(червон|красн|red|youtube|instagram)/i],
-      [/\b(зелёный|зеленый|зелений)\b/i, /(зелен|green)/i],
-      [/\b(жёлтый|желтый|жовтий)\b/i, /(жовт|желт|yellow)/i],
-      [/\b(серый|сірий)\b/i, /(сір|сер|gray|grey)/i],
-      [/\b(золотистый|золотий)\b/i, /(золот|gold)/i],
-      [/\b(серебристый|сріблястий)\b/i, /(срібл|серебр|silver)/i],
-      [/\b(розовый|рожевий)\b/i, /(рожев|розов|pink)/i],
-      [/\b(фиолетовый|фіолетовий)\b/i, /(фіолет|фиолет|purple)/i],
-      [/\b(разноцветный|різнокольоровий)\b/i, /(кольор|цветн|multi|google)/i],
+      [/^(белый|білий)$/i, /(біл|бел|white)/i],
+      [/^(чёрный|черный|чорний)$/i, /(чорн|черн|black)/i],
+      [/^(синий|синій)$/i, /(син|сине|blue|facebook)/i],
+      [/^(голубой|блакитний)$/i, /(блакит|голуб|cyan|telegram)/i],
+      [/^(красный|червоний)$/i, /(червон|красн|red|youtube|instagram)/i],
+      [/^(розовый|рожевий)$/i, /(рожев|розов|pink|instagram)/i],
+      [/^(зелёный|зеленый|зелений)$/i, /(зелен|green)/i],
+      [/^(жёлтый|желтый|жовтий)$/i, /(жовт|желт|yellow)/i],
+      [/^(серый|сірий)$/i, /(сір|сер|gray|grey)/i],
+      [/^(золотистый|золотий)$/i, /(золот|gold)/i],
+      [/^(серебристый|сріблястий)$/i, /(срібл|серебр|silver)/i],
+      [/^(фиолетовый|фіолетовий)$/i, /(фіолет|фиолет|purple)/i],
+      [/^(разноцветный|різнокольоровий)$/i, /(кольор|цветн|multi|google)/i],
+      [/^(оранжевый|помаранчевий|бежевый|бежевий|бирюзовый|бірюзовий|хаки|хакі|коричневый|коричневий|бордовый|бордовий|салатовый|салатовий|персиковый|персиковий|сиреневый|бузковий|коралловый|кораловий|горчичный|гірчичний|фуксия|фуксія|мятный|м'ятний|малиновый|малиновий|молочный|молочний|графитовый|графітовий|оливковый|оливковий|нюдовый|нюдовий|прозрачный|прозорий)$/i, /^__never__$/],
     ];
-    const colorTiles = queryAllDeep('button, label, li, div').filter((el) => {
+    // Prefer <label> or <button> or leaf clickable container for each color
+    const rawTiles = queryAllDeep('label, button, li, div').filter((el) => {
       if (!isVisible(el) || isOutsideMainForm(el)) return false;
-      if (el.children && el.children.length > 3) return false;
+      if (el.children && el.children.length > 4) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!t || t.length > 24) return false;
+      if (!t || t.length > 22) return false;
       return colorMap.some(([tileRx]) => tileRx.test(t));
     });
+    // Deduplicate nested elements: prefer <label> / <button>, or innermost element per color text
+    const tileByText = new Map();
+    for (const el of rawTiles) {
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const prev = tileByText.get(t);
+      if (!prev || el.tagName === 'LABEL' || el.tagName === 'BUTTON' || prev.contains(el)) {
+        tileByText.set(t, el);
+      }
+    }
+    const colorTiles = Array.from(tileByText.values());
     if (colorTiles.length >= 6) {
-      const alreadyPicked = colorTiles.filter((el) => {
-        const inp = el.querySelector && el.querySelector('input[type="checkbox"], input[type="radio"]');
-        return (
+      // Lock ALL color tiles & their inner checkboxes/inputs into coreElements so nothing else touches them!
+      if (coreElements) {
+        for (const el of colorTiles) {
+          coreElements.add(el);
+          const inp = el.querySelector && el.querySelector('input');
+          if (inp) coreElements.add(inp);
+          if (el.tagName === 'LABEL' && el.htmlFor) {
+            const linked = document.getElementById(el.htmlFor);
+            if (linked) coreElements.add(linked);
+          }
+        }
+      }
+      const getTileCheckbox = (el) => {
+        if (!el) return null;
+        if (el.tagName === 'INPUT') return el;
+        const inner = el.querySelector && el.querySelector('input[type="checkbox"], input[type="radio"]');
+        if (inner) return inner;
+        if (el.tagName === 'LABEL' && el.htmlFor) return document.getElementById(el.htmlFor);
+        return null;
+      };
+      const isTileSelected = (el) => {
+        const inp = getTileCheckbox(el);
+        return Boolean(
           (inp && inp.checked) ||
-          el.getAttribute('aria-pressed') === 'true' ||
-          el.getAttribute('aria-checked') === 'true' ||
-          /\b(active|selected|checked)\b/i.test(el.className || '')
+            el.getAttribute('aria-pressed') === 'true' ||
+            el.getAttribute('aria-checked') === 'true' ||
+            /\b(active|selected|checked)\b/i.test(el.className || '')
         );
-      });
+      };
+      const alreadyPicked = colorTiles.filter(isTileSelected);
       if (alreadyPicked.length === 0) {
         const blob = `${card.title_uk || ''} ${card.title_ru || ''} ${Object.values(card.specs || {}).join(' ')} ${card.description_uk || ''}`;
         const picked = [];
@@ -5280,8 +5317,13 @@
           if (fallback) picked.push(fallback);
         }
         for (const tile of picked.slice(0, 2)) {
+          const inp = getTileCheckbox(tile);
           clickLikeHuman(tile);
-          await sleep(160);
+          await sleep(120);
+          if (inp && !inp.checked) {
+            setCheckboxState(inp, true);
+            await sleep(80);
+          }
         }
         if (picked.length > 0 && !filled.includes('spec:color_shafa')) filled.push('spec:color_shafa');
       }
@@ -7003,7 +7045,7 @@
     if (settings.fill_specs !== false && specsMode !== 'manual') {
       await fillConditionButtons(card, coreElements, filled);
       await fillStandaloneBrandIfNeeded(card, marketplace, coreElements, filled);
-      await fillShafaFastHelpers(card, filled);
+      await fillShafaFastHelpers(card, filled, coreElements);
       await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls);
       if (card.packaging_type && !filled.includes('packaging_type')) {
         await fillPackagingType(card, document, coreElements, filled);
