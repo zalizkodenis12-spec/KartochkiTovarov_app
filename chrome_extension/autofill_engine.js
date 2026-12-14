@@ -136,7 +136,7 @@
     hud.style.borderColor = borderColor;
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.8 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.9 · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>

@@ -1808,6 +1808,10 @@
         const targetUrlInp = $('#batchTargetUrlInput');
         if (targetUrlInp) {
           const prevVal = String(targetUrlInp.value || '').trim();
+          const otherMpDomains = ['prom.ua', 'rozetka.com.ua', 'olx.ua', 'shafa.ua', 'horoshop.ua', 'zakupka.com', 'bigl.ua'];
+          const belongsToOtherMp =
+            prevVal &&
+            otherMpDomains.some((dom) => prevVal.toLowerCase().includes(dom) && !(defaultUrl || '').toLowerCase().includes(dom));
           const isPrevDefault = prevVal && Object.values(MARKETPLACE_DEFAULT_URLS).includes(prevVal);
           targetUrlInp.placeholder =
             mp === 'opencart'
@@ -1815,7 +1819,7 @@
               : mp === 'horoshop'
               ? 'Вставте URL вашої адмінки Хорошоп (або залиште https://admin.horoshop.ua/)'
               : defaultUrl || 'https://...';
-          if (isPrevDefault) {
+          if (isPrevDefault || belongsToOtherMp || !prevVal) {
             targetUrlInp.value = defaultUrl;
           }
         }
