@@ -29,7 +29,7 @@ def _load_or_create_master_secret() -> bytes:
     if len(env_sec) >= 16:
         return hashlib.sha256(env_sec.encode("utf-8")).digest()
 
-    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+    if os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME") or os.getenv("RENDER"):
         seed = f"cartoapp-serverless-vault-v1:{DEFAULT_OWNER_MASTER_CODE}"
         return hashlib.sha256(seed.encode("utf-8")).digest()
 

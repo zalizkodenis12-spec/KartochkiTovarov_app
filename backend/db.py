@@ -9,7 +9,9 @@ Stores:
 """
 from __future__ import annotations
 
+import atexit
 import json
+import os
 import sqlite3
 import threading
 import time
@@ -30,14 +32,75 @@ from .security import (
 
 
 class Database:
-    """Thread-safe, WAL-enabled SQLite persistence layer."""
+    """Thread-safe, WAL-enabled SQLite persistence layer with optional Postgres cloud snapshot sync."""
 
     def __init__(self, db_path: Path = DB_PATH) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._pg_url = os.getenv("DATABASE_URL", "").strip() if self.db_path.resolve() == DB_PATH.resolve() else ""
+        self._backup_timer: threading.Timer | None = None
+        self._restore_from_cloud_pg()
         self._init_schema()
         self._ensure_default_owner()
+        if self._pg_url:
+            atexit.register(self.flush_cloud_backup)
+
+    def _restore_from_cloud_pg(self) -> None:
+        if not self._pg_url:
+            return
+        try:
+            import psycopg  # type: ignore
+
+            with psycopg.connect(self._pg_url, connect_timeout=10) as pg:
+                pg.execute(
+                    "CREATE TABLE IF NOT EXISTS carto_sqlite_snapshots (id INTEGER PRIMARY KEY, data BYTEA NOT NULL, updated_at BIGINT NOT NULL)"
+                )
+                row = pg.execute("SELECT data FROM carto_sqlite_snapshots WHERE id = 1").fetchone()
+                if row and row[0]:
+                    self.db_path.write_bytes(bytes(row[0]))
+        except Exception:
+            pass
+
+    def flush_cloud_backup(self) -> None:
+        if not self._pg_url or not self.db_path.exists():
+            return
+        try:
+            import psycopg  # type: ignore
+
+            tmp_bak = self.db_path.with_suffix(".bak.db")
+            with self._lock:
+                src = sqlite3.connect(str(self.db_path), timeout=15.0)
+                dst = sqlite3.connect(str(tmp_bak), timeout=15.0)
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+            raw = tmp_bak.read_bytes()
+            tmp_bak.unlink(missing_ok=True)
+            with psycopg.connect(self._pg_url, connect_timeout=10) as pg:
+                pg.execute(
+                    """
+                    INSERT INTO carto_sqlite_snapshots (id, data, updated_at)
+                    VALUES (1, %s, %s)
+                    ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = EXCLUDED.updated_at
+                    """,
+                    (raw, int(time.time())),
+                )
+        except Exception:
+            pass
+
+    def _schedule_cloud_backup(self) -> None:
+        if not self._pg_url:
+            return
+        with self._lock:
+            if self._backup_timer is not None:
+                self._backup_timer.cancel()
+            t = threading.Timer(1.5, self.flush_cloud_backup)
+            t.daemon = True
+            self._backup_timer = t
+            t.start()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -49,8 +112,11 @@ class Database:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA foreign_keys=ON;")
+            before_changes = conn.total_changes
             yield conn
             conn.commit()
+            if conn.total_changes > before_changes:
+                self._schedule_cloud_backup()
         except Exception:
             conn.rollback()
             raise
@@ -85,7 +151,7 @@ class Database:
                     label TEXT NOT NULL DEFAULT '',
                     encrypted_key TEXT NOT NULL,
                     key_masked TEXT NOT NULL,
-                    model_name TEXT NOT NULL DEFAULT 'gemini-2.5-flash',
+                    model_name TEXT NOT NULL DEFAULT 'gemini-3.8-flash',
                     rpm_limit INTEGER NOT NULL DEFAULT 14,
                     rpd_limit INTEGER NOT NULL DEFAULT 1400,
                     requests_today INTEGER NOT NULL DEFAULT 0,
@@ -188,9 +254,21 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_agent_lessons_marketplace
                     ON agent_lessons(marketplace, confidence DESC);
 
+                CREATE TABLE IF NOT EXISTS agent_chat_sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    license_id INTEGER NOT NULL,
+                    title TEXT NOT NULL DEFAULT 'Новий чат',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_agent_chat_sess_lic
+                    ON agent_chat_sessions(license_id, updated_at DESC, id DESC);
+
                 CREATE TABLE IF NOT EXISTS agent_chat_messages (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     license_id INTEGER NOT NULL,
+                    session_id INTEGER NOT NULL DEFAULT 0,
                     role TEXT NOT NULL,
                     content TEXT NOT NULL DEFAULT '',
                     attachments_json TEXT NOT NULL DEFAULT '[]',
@@ -200,7 +278,7 @@ class Database:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_agent_chat_lic
-                    ON agent_chat_messages(license_id, id);
+                    ON agent_chat_messages(license_id, session_id, id);
                 """
             )
             # Migration: the Windows connector has its own machine fingerprint, separate
@@ -215,6 +293,14 @@ class Database:
                 conn.execute(
                     "ALTER TABLE products ADD COLUMN raw_extra_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            chat_cols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_chat_messages)").fetchall()}
+            if "session_id" not in chat_cols:
+                conn.execute(
+                    "ALTER TABLE agent_chat_messages ADD COLUMN session_id INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute(
+                "UPDATE api_keys SET model_name = 'gemini-3.8-flash' WHERE model_name = 'gemini-2.5-flash'"
+            )
 
     def _ensure_default_owner(self) -> None:
         with self._lock, self._connect() as conn:
@@ -1144,8 +1230,44 @@ class Database:
         }
 
     # ------------------------------------------------------------------
-    # AI Agent Chat History
+    # AI Agent Chat History & Sessions
     # ------------------------------------------------------------------
+    def create_chat_session(self, license_id: int, title: str = "Новий чат") -> dict[str, Any]:
+        now = int(time.time())
+        clean_title = (title or "Новий чат").strip()[:80] or "Новий чат"
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO agent_chat_sessions (license_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (int(license_id), clean_title, now, now),
+            )
+            sid = int(cur.lastrowid)
+        return {"id": sid, "license_id": int(license_id), "title": clean_title, "created_at": now, "updated_at": now}
+
+    def list_chat_sessions(self, license_id: int, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM agent_chat_sessions
+                WHERE license_id = ?
+                ORDER BY updated_at DESC, id DESC
+                LIMIT ?
+                """,
+                (int(license_id), int(limit)),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_chat_session(self, session_id: int, license_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM agent_chat_messages WHERE session_id = ? AND license_id = ?",
+                (int(session_id), int(license_id)),
+            )
+            cur = conn.execute(
+                "DELETE FROM agent_chat_sessions WHERE id = ? AND license_id = ?",
+                (int(session_id), int(license_id)),
+            )
+            return cur.rowcount > 0
+
     def add_chat_message(
         self,
         license_id: int,
@@ -1153,17 +1275,19 @@ class Database:
         content: str,
         attachments: list[dict[str, Any]] | None = None,
         actions: list[str] | None = None,
+        session_id: int = 0,
     ) -> dict[str, Any]:
         now = int(time.time())
         with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO agent_chat_messages
-                    (license_id, role, content, attachments_json, actions_json, feedback, created_at)
-                VALUES (?, ?, ?, ?, ?, '', ?)
+                    (license_id, session_id, role, content, attachments_json, actions_json, feedback, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, '', ?)
                 """,
                 (
                     int(license_id),
+                    int(session_id),
                     str(role),
                     str(content or ""),
                     json.dumps(attachments or [], ensure_ascii=False),
@@ -1172,9 +1296,15 @@ class Database:
                 ),
             )
             mid = int(cur.lastrowid)
+            if session_id:
+                conn.execute(
+                    "UPDATE agent_chat_sessions SET updated_at = ? WHERE id = ? AND license_id = ?",
+                    (now, int(session_id), int(license_id)),
+                )
         return {
             "id": mid,
             "license_id": int(license_id),
+            "session_id": int(session_id),
             "role": str(role),
             "content": str(content or ""),
             "attachments": attachments or [],
@@ -1183,17 +1313,30 @@ class Database:
             "created_at": now,
         }
 
-    def list_chat_messages(self, license_id: int, limit: int = 80) -> list[dict[str, Any]]:
+    def list_chat_messages(
+        self, license_id: int, session_id: int | None = None, limit: int = 80
+    ) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            rows = conn.execute(
-                """
-                SELECT * FROM agent_chat_messages
-                WHERE license_id = ?
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                (int(license_id), int(limit)),
-            ).fetchall()
+            if session_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM agent_chat_messages
+                    WHERE license_id = ? AND session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (int(license_id), int(session_id), int(limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM agent_chat_messages
+                    WHERE license_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (int(license_id), int(limit)),
+                ).fetchall()
         out = []
         for r in reversed(rows):
             d = dict(r)
@@ -1201,6 +1344,7 @@ class Database:
                 {
                     "id": int(d["id"]),
                     "license_id": int(d["license_id"]),
+                    "session_id": int(d.get("session_id") or 0),
                     "role": str(d["role"]),
                     "content": str(d["content"] or ""),
                     "attachments": json.loads(d.get("attachments_json") or "[]"),

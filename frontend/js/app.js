@@ -2576,24 +2576,81 @@
     });
   }
 
-  async function loadAgentChatHistory() {
+  let currentAgentSessionId = 0;
+
+  function setAgentEmptyMode(isEmpty) {
+    const shell = $('#agentShell');
+    if (shell) shell.classList.toggle('agent-shell--empty', Boolean(isEmpty));
+  }
+
+  function toggleAgentSidebar(forceState) {
+    const sb = $('#agentSidebar');
+    const btn = $('#agentMenuBtn');
+    if (!sb || !btn) return;
+    const open = forceState !== undefined ? Boolean(forceState) : !sb.classList.contains('open');
+    sb.classList.toggle('open', open);
+    btn.classList.toggle('open', open);
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    sb.setAttribute('aria-hidden', open ? 'false' : 'true');
+  }
+
+  async function loadAgentSessionsList() {
+    const listEl = $('#agentSessionsList');
+    if (!listEl) return [];
+    try {
+      const res = await api.listAgentChatSessions();
+      const sessions = (res && res.sessions) || [];
+      listEl.innerHTML = '';
+      if (sessions.length === 0) {
+        listEl.innerHTML = '<div class="muted-note" style="padding:8px 10px;font-size:0.82rem;">Історія розмов порожня</div>';
+        return [];
+      }
+      for (const s of sessions) {
+        const oval = document.createElement('div');
+        oval.className = `agent-session-oval${Number(s.id) === Number(currentAgentSessionId) ? ' active' : ''}`;
+        oval.innerHTML = `<span class="agent-session-title">${esc(s.title || 'Чат')}</span><button type="button" class="agent-session-del" title="Видалити">×</button>`;
+        oval.querySelector('.agent-session-title').onclick = () => {
+          currentAgentSessionId = Number(s.id);
+          toggleAgentSidebar(false);
+          loadAgentChatHistory(currentAgentSessionId);
+          loadAgentSessionsList();
+        };
+        oval.querySelector('.agent-session-del').onclick = async (e) => {
+          e.stopPropagation();
+          await api.deleteAgentChatSession(s.id).catch(() => {});
+          if (Number(currentAgentSessionId) === Number(s.id)) {
+            currentAgentSessionId = 0;
+            loadAgentChatHistory(0);
+          }
+          loadAgentSessionsList();
+        };
+        listEl.appendChild(oval);
+      }
+      return sessions;
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  async function loadAgentChatHistory(sessionId = currentAgentSessionId) {
     const box = $('#agentChatMessages');
     if (!box) return;
+    loadAgentSessionsList();
+    if (!sessionId) {
+      box.innerHTML = '<div class="agent-empty"><h3>З чого почнемо?</h3></div>';
+      setAgentEmptyMode(true);
+      return;
+    }
     try {
-      const res = await api.getAgentChatHistory();
+      const res = await api.getAgentChatHistory(sessionId);
       const msgs = (res && res.messages) || [];
       box.innerHTML = '';
       if (msgs.length === 0) {
-        const prompts = [
-          'З чого почнемо?',
-          'Яке завдання виконаємо зараз?',
-          'Чим допомогти з картками?',
-          'Готовий до роботи. Що перевіримо?',
-        ];
-        const title = prompts[Math.floor(Math.random() * prompts.length)];
-        box.innerHTML = `<div class="agent-empty"><h3>${esc(title)}</h3><p>Перевірка помилок партій, аналіз прайсів і фото, керування картками у Chrome.</p></div>`;
+        box.innerHTML = '<div class="agent-empty"><h3>З чого почнемо?</h3></div>';
+        setAgentEmptyMode(true);
         return;
       }
+      setAgentEmptyMode(false);
       for (const m of msgs) {
         if (m.role === 'user') appendUserMessageNode(m);
         else box.appendChild(createAssistantMessageNode(m));
@@ -2615,6 +2672,7 @@
       inp.style.height = 'auto';
     }
 
+    setAgentEmptyMode(false);
     appendUserMessageNode({ content: text, attachments: atts });
     const box = $('#agentChatMessages');
     const aiNode = createAssistantMessageNode({ thinking: true, content: '', actions: [] });
@@ -2625,18 +2683,27 @@
     if ($('#agentSendBtn')) $('#agentSendBtn').disabled = true;
     let acc = '';
     try {
-      await api.streamAgentChat(text, atts, (ev) => {
-        if (ev.type === 'tool' && ev.label) {
-          aiNode._addAction(ev.label);
-        } else if (ev.type === 'delta' && ev.text) {
-          acc += ev.text;
-          aiNode._setRawText(acc);
-        } else if (ev.type === 'done' && ev.message) {
-          aiNode.dataset.msgId = String(ev.message.id || '');
-          if (!acc && ev.message.content) aiNode._setRawText(ev.message.content);
-        }
-        box.scrollTop = box.scrollHeight;
-      });
+      await api.streamAgentChat(
+        text,
+        atts,
+        (ev) => {
+          if (ev.session_id && !currentAgentSessionId) {
+            currentAgentSessionId = Number(ev.session_id);
+          }
+          if (ev.type === 'tool' && ev.label) {
+            aiNode._addAction(ev.label);
+          } else if (ev.type === 'delta' && ev.text) {
+            acc += ev.text;
+            aiNode._setRawText(acc);
+          } else if (ev.type === 'done' && ev.message) {
+            aiNode.dataset.msgId = String(ev.message.id || '');
+            if (!acc && ev.message.content) aiNode._setRawText(ev.message.content);
+            loadAgentSessionsList();
+          }
+          box.scrollTop = box.scrollHeight;
+        },
+        currentAgentSessionId
+      );
     } catch (err) {
       aiNode._setRawText(`⚠️ ${err.message || 'Не вдалося отримати відповідь'}`);
     } finally {
@@ -2650,7 +2717,16 @@
     const inp = $('#agentChatInput');
     const attachBtn = $('#agentAttachBtn');
     const fileInp = $('#agentFileInput');
-    const clearBtn = $('#agentClearChatBtn');
+    const menuBtn = $('#agentMenuBtn');
+    const newChatBtn = $('#agentNewChatBtn');
+    if (menuBtn) menuBtn.onclick = () => toggleAgentSidebar();
+    if (newChatBtn) {
+      newChatBtn.onclick = () => {
+        currentAgentSessionId = 0;
+        toggleAgentSidebar(false);
+        loadAgentChatHistory(0);
+      };
+    }
     if (sendBtn) sendBtn.onclick = sendAgentChatMessage;
     if (inp) {
       inp.addEventListener('keydown', (e) => {
@@ -2696,12 +2772,6 @@
       });
       scrollBtn.onclick = () => {
         box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
-      };
-    }
-    if (clearBtn) {
-      clearBtn.onclick = async () => {
-        await api.clearAgentChatHistory().catch(() => {});
-        loadAgentChatHistory();
       };
     }
   }

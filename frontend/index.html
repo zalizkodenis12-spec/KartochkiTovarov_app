@@ -28,7 +28,7 @@
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=2.0.1" />
+  <link rel="stylesheet" href="/css/app.css?v=2.1.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -1184,35 +1184,43 @@
            TAB 6: AI-АГЕНТ (ЧАТ ЯК GEMINI + КЕРУВАННЯ БРАУЗЕРОМ)
            ============================================================ -->
       <section id="tab-agent" class="tab-panel">
-        <div class="agent-shell">
+        <div id="agentShell" class="agent-shell agent-shell--empty">
           <div class="agent-topbar">
-            <div>
-              <h1 class="section-title" style="margin:0;font-size:1.28rem;font-weight:800;">AI-Агент CartoApp</h1>
-              <p class="section-subtitle" style="margin:2px 0 0;font-size:0.84rem;">
-                Аналізує партії й логи, приймає фото та файли, керує картками у Chrome.
-              </p>
+            <div class="agent-topbar-left">
+              <button type="button" id="agentMenuBtn" class="agent-menu-btn" title="Історія розмов" aria-expanded="false">
+                <span></span><span></span><span></span>
+              </button>
+              <h1 class="section-title" style="margin:0;font-size:1.22rem;font-weight:800;">AI-Агент CartoApp</h1>
             </div>
-            <button type="button" id="agentClearChatBtn" class="btn btn--out btn--sm">Очистити чат</button>
           </div>
 
-          <div id="agentChatMessages" class="agent-messages">
-            <!-- Rendered by JS -->
-          </div>
-          <button type="button" id="agentScrollBottomBtn" class="agent-scroll-btn" title="Донизу" style="display:none;">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
-          </button>
+          <aside id="agentSidebar" class="agent-sidebar" aria-hidden="true">
+            <div class="agent-sidebar-head">
+              <button type="button" id="agentNewChatBtn" class="agent-newchat-pill">+ Новий чат</button>
+            </div>
+            <div id="agentSessionsList" class="agent-sessions-list"></div>
+          </aside>
 
-          <div class="agent-composer-wrap">
-            <div id="agentAttachmentsBar" class="agent-attachments" style="display:none;"></div>
-            <div class="agent-composer">
-              <input type="file" id="agentFileInput" multiple accept="image/*,.txt,.csv,.json,.xml,.xlsx,.xls,.md" style="display:none;" />
-              <button type="button" id="agentAttachBtn" class="agent-icon-btn" title="Прикріпити фото або файл">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-              </button>
-              <textarea id="agentChatInput" class="agent-input" rows="1" placeholder="Напиши завдання агенту (напр.: перевір помилки партії #5 або відкрий Шафу і зміни категорію)..."></textarea>
-              <button type="button" id="agentSendBtn" class="agent-send-btn" title="Надіслати">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
-              </button>
+          <div class="agent-stage">
+            <div id="agentChatMessages" class="agent-messages">
+              <!-- Rendered by JS -->
+            </div>
+            <button type="button" id="agentScrollBottomBtn" class="agent-scroll-btn" title="Донизу" style="display:none;">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
+            </button>
+
+            <div class="agent-composer-wrap">
+              <div id="agentAttachmentsBar" class="agent-attachments" style="display:none;"></div>
+              <div class="agent-composer">
+                <input type="file" id="agentFileInput" multiple accept="image/*,.txt,.csv,.json,.xml,.xlsx,.xls,.md" style="display:none;" />
+                <button type="button" id="agentAttachBtn" class="agent-icon-btn" title="Прикріпити фото або файл">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                </button>
+                <textarea id="agentChatInput" class="agent-input" rows="1" placeholder="Напиши завдання агенту..."></textarea>
+                <button type="button" id="agentSendBtn" class="agent-send-btn" title="Надіслати">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1248,7 +1256,7 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=2.0.2"></script>
-  <script src="/js/app.js?v=2.0.2"></script>
+  <script src="/js/api.js?v=2.1.0"></script>
+  <script src="/js/app.js?v=2.1.0"></script>
 </body>
 </html>

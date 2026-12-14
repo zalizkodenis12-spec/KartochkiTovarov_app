@@ -404,9 +404,22 @@
       });
     },
 
-    // AI Agent Chat (Gemini-like)
-    getAgentChatHistory() {
-      return request('/api/agent/chat/history');
+    // AI Agent Chat (Gemini-like + Multi-Session)
+    listAgentChatSessions() {
+      return request('/api/agent/chat/sessions');
+    },
+    createAgentChatSession(title = 'Новий чат') {
+      return request('/api/agent/chat/sessions', {
+        method: 'POST',
+        body: { title: String(title || 'Новий чат') },
+      });
+    },
+    deleteAgentChatSession(sessionId) {
+      return request(`/api/agent/chat/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    },
+    getAgentChatHistory(sessionId = null) {
+      const qs = sessionId !== null && sessionId !== undefined ? `?session_id=${encodeURIComponent(sessionId)}` : '';
+      return request(`/api/agent/chat/history${qs}`);
     },
     clearAgentChatHistory() {
       return request('/api/agent/chat/history', { method: 'DELETE' });
@@ -422,7 +435,7 @@
       fd.append('file', file);
       return request('/api/agent/chat/parse-file', { method: 'POST', body: fd });
     },
-    async streamAgentChat(message, attachments, onEvent) {
+    async streamAgentChat(message, attachments, onEvent, sessionId = 0) {
       const tok = getToken();
       const resp = await fetch('/api/agent/chat/stream', {
         method: 'POST',
@@ -430,7 +443,11 @@
           'Content-Type': 'application/json',
           ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
         },
-        body: JSON.stringify({ message: String(message || ''), attachments: attachments || [] }),
+        body: JSON.stringify({
+          message: String(message || ''),
+          session_id: Number(sessionId || 0),
+          attachments: attachments || [],
+        }),
       });
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));

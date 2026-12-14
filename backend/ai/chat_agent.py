@@ -56,6 +56,11 @@ def _build_tools() -> list[types.Tool]:
             ),
         ),
         types.FunctionDeclaration(
+            name="get_browser_status",
+            description="Перевіряє, чи підключене Chrome-розширення CartoApp у браузері користувача.",
+            parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+        ),
+        types.FunctionDeclaration(
             name="run_browser_task",
             description=(
                 "Виконує завдання прямо в живому браузері Chrome користувача за допомогою ЗОРУ (скріншоти + кліки/введення). "
@@ -148,6 +153,16 @@ async def _exec_tool(
             return f"🔄 Повертаю помилкові товари партії #{bid} ({cnt})...", {"ok": True, "reset_count": cnt}
         return "⚙️ Невідома дія", {"error": "Невідома дія"}
 
+    if name == "get_browser_status":
+        runner = runner_hub.get_runner(user_id)
+        if runner and runner.kind == "extension":
+            return "🌐 Перевіряю статус Chrome...", {
+                "connected": True,
+                "browser": runner.browser_info,
+                "display_name": runner.display_name,
+            }
+        return "🌐 Перевіряю статус Chrome...", {"connected": False, "error": "Chrome-розширення не підключене."}
+
     if name == "run_browser_task":
         goal = str(args.get("goal") or "").strip()
         start_url = str(args.get("start_url") or "").strip()
@@ -197,6 +212,7 @@ async def stream_agent_chat(
     user: dict[str, Any],
     message: str,
     attachments: list[dict[str, Any]],
+    session_id: int = 0,
     db: "Database",
     engine: "GeminiCardEngine",
     orchestrator: "BatchOrchestrator",
@@ -205,17 +221,25 @@ async def stream_agent_chat(
     user_id = int(user["id"])
     is_owner = str(user.get("role") or "") == "owner"
 
+    # Auto-create session if none provided
+    session_obj: dict[str, Any] | None = None
+    sid = int(session_id or 0)
+    if sid <= 0:
+        title_seed = (message or "").strip() or (attachments[0].get("name") if attachments else "") or "Новий чат"
+        session_obj = db.create_chat_session(user_id, title=title_seed[:60])
+        sid = int(session_obj["id"])
+
     # Save user message immediately
     saved_att_meta = [{"name": str(a.get("name") or ""), "mime": str(a.get("mime") or "")} for a in attachments[:6]]
-    db.add_chat_message(user_id, "user", message, attachments=saved_att_meta)
+    db.add_chat_message(user_id, "user", message, attachments=saved_att_meta, session_id=sid)
 
     def _sse(obj: dict[str, Any]) -> str:
         return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
 
-    yield _sse({"type": "thinking"})
+    yield _sse({"type": "thinking", "session_id": sid, "session": session_obj})
 
-    # Load recent conversation history (excluding the message we just saved, we'll append full parts for it)
-    history_rows = db.list_chat_messages(user_id, limit=20)
+    # Load recent conversation history for this session
+    history_rows = db.list_chat_messages(user_id, session_id=sid, limit=24)
     contents: list[types.Content] = []
     for row in history_rows[:-1]:
         role = "model" if row["role"] == "assistant" else "user"
@@ -237,9 +261,9 @@ async def stream_agent_chat(
     candidates = engine._get_candidate_keys()
     if not candidates:
         err_msg = "Не додано жодного активного Gemini API-ключа (вкладка «Захист & API» або `GEMINI_API_KEY`)."
-        saved = db.add_chat_message(user_id, "assistant", err_msg)
+        saved = db.add_chat_message(user_id, "assistant", err_msg, session_id=sid)
         yield _sse({"type": "delta", "text": err_msg})
-        yield _sse({"type": "done", "message": saved})
+        yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
         return
 
     last_exc: Exception | None = None
@@ -310,9 +334,9 @@ async def stream_agent_chat(
 
     if not succeeded:
         err_txt = f"⚠️ Усі ключі Gemini повернули помилку: {str(last_exc)[:220]}"
-        saved = db.add_chat_message(user_id, "assistant", err_txt, actions=actions_log)
+        saved = db.add_chat_message(user_id, "assistant", err_txt, actions=actions_log, session_id=sid)
         yield _sse({"type": "delta", "text": err_txt})
-        yield _sse({"type": "done", "message": saved})
+        yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
         return
 
     if not final_text:
@@ -324,5 +348,5 @@ async def stream_agent_chat(
         yield _sse({"type": "delta", "text": final_text[i : i + chunk_size]})
         await asyncio.sleep(0.015)
 
-    saved = db.add_chat_message(user_id, "assistant", final_text, actions=actions_log)
-    yield _sse({"type": "done", "message": saved})
+    saved = db.add_chat_message(user_id, "assistant", final_text, actions=actions_log, session_id=sid)
+    yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})

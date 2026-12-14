@@ -134,7 +134,11 @@ class RunnerVisionRequest(BaseModel):
 
 class AgentChatRequest(BaseModel):
     message: str = ""
+    session_id: int = 0
     attachments: list[dict[str, Any]] = Field(default_factory=list)
+
+class AgentChatSessionRequest(BaseModel):
+    title: str = "Новий чат"
 
 class AgentChatFeedbackRequest(BaseModel):
     message_id: int
@@ -970,11 +974,37 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return {"ok": True, "lessons": db.list_all_agent_lessons(limit=100)}
 
-    @app.get("/api/agent/chat/history")
-    async def api_agent_chat_history(
+    @app.get("/api/agent/chat/sessions")
+    async def api_agent_chat_sessions(
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        return {"ok": True, "messages": db.list_chat_messages(int(user["id"]), limit=80)}
+        return {"ok": True, "sessions": db.list_chat_sessions(int(user["id"]), limit=50)}
+
+    @app.post("/api/agent/chat/sessions")
+    async def api_agent_chat_create_session(
+        body: AgentChatSessionRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        sess = db.create_chat_session(int(user["id"]), title=body.title)
+        return {"ok": True, "session": sess}
+
+    @app.delete("/api/agent/chat/sessions/{session_id}")
+    async def api_agent_chat_delete_session(
+        session_id: int,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        ok = db.delete_chat_session(session_id, int(user["id"]))
+        return {"ok": ok}
+
+    @app.get("/api/agent/chat/history")
+    async def api_agent_chat_history(
+        session_id: int | None = Query(default=None),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "messages": db.list_chat_messages(int(user["id"]), session_id=session_id, limit=80),
+        }
 
     @app.delete("/api/agent/chat/history")
     async def api_agent_chat_clear(
@@ -1032,6 +1062,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             user=user,
             message=body.message,
             attachments=body.attachments,
+            session_id=body.session_id,
             db=db,
             engine=engine,
             orchestrator=orchestrator,
