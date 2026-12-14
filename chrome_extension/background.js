@@ -24,7 +24,7 @@ const MARKETPLACE_LIST_URLS = {
   bigl: 'https://my.prom.ua/cms/product',
   rozetka: 'https://seller.rozetka.com.ua/main/goods',
   olx: 'https://www.olx.ua/uk/myaccount/',
-  shafa: 'https://shafa.ua/uk/my-clothes',
+  shafa: '',
 };
 
 const existingCatalogCache = new Map(); // cacheKey -> { ts, items: [{title, sku}] }
@@ -71,6 +71,21 @@ async function findPreferredWindowId() {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+async function safeTabCall(fn) {
+  for (let i = 0; i < 6; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = String(err && err.message ? err.message : err);
+      if (/cannot be edited right now/i.test(msg) && i < 5) {
+        await sleep(450);
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 function stripHash(url) {
@@ -433,7 +448,7 @@ async function ensureSellerTab(targetUrl, options = {}) {
       } catch (_e) {}
       const createOpts = { url: targetUrl, active: true };
       if (targetWinId) createOpts.windowId = targetWinId;
-      const newTab = await chrome.tabs.create(createOpts);
+      const newTab = await safeTabCall(() => chrome.tabs.create(createOpts));
       workingTabId = newTab.id;
       chrome.tabs.remove(oldTabId).catch(() => {});
       return await waitForTabComplete(newTab.id, 25000, false);
@@ -456,13 +471,13 @@ async function ensureSellerTab(targetUrl, options = {}) {
       } catch (_e) {}
       updateOpts.url = targetUrl;
     }
-    tab = await chrome.tabs.update(tab.id, updateOpts);
+    tab = await safeTabCall(() => chrome.tabs.update(tab.id, updateOpts));
     return await waitForTabComplete(tab.id, 25000, Boolean(updateOpts.url));
   }
 
   const createOpts = { url: targetUrl, active: true };
   if (preferredWinId) createOpts.windowId = preferredWinId;
-  tab = await chrome.tabs.create(createOpts);
+  tab = await safeTabCall(() => chrome.tabs.create(createOpts));
   workingTabId = tab.id;
   return await waitForTabComplete(tab.id, 25000, false);
 }
