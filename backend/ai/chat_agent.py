@@ -246,11 +246,14 @@ async def stream_agent_chat(
     succeeded = False
     for key in candidates:
         kid = int(key["id"])
-        client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=18000))
-        primary_model = str(key.get("model_name") or "gemini-2.5-flash").strip()
-        models_to_try = [primary_model]
-        if primary_model != "gemini-2.5-flash":
-            models_to_try.append("gemini-2.5-flash")
+        client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=30000))
+        primary_model = str(key.get("model_name") or "gemini-3.8-flash").strip()
+        if primary_model == "gemini-2.5-flash":
+            primary_model = "gemini-3.8-flash"
+        models_to_try: list[str] = []
+        for m in (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+            if m and m not in models_to_try:
+                models_to_try.append(m)
         cfg = types.GenerateContentConfig(
             system_instruction=system_instruction,
             tools=tools,
@@ -296,8 +299,8 @@ async def stream_agent_chat(
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 err_l = str(exc).lower()
-                if model_name != "gemini-2.5-flash" and any(
-                    tok in err_l for tok in ("404", "not found", "504", "deadline", "503", "unavailable")
+                if model_name != models_to_try[-1] and any(
+                    tok in err_l for tok in ("404", "not found", "no longer available", "504", "deadline", "503", "unavailable")
                 ):
                     continue
                 engine._record_failure(kid, cooldown_sec=65.0, err_msg=f"ChatAgent: {exc}")

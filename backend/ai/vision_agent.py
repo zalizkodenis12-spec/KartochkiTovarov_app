@@ -173,29 +173,34 @@ def _sanitize_result(raw: dict[str, Any], elements: list[dict[str, Any]]) -> dic
 def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: bytes) -> str:
     from google import genai
 
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=18000))
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=25000))
     config = types.GenerateContentConfig(temperature=0.2, response_mime_type="application/json")
-    target_model = (model_name or "gemini-3.8-flash").strip()
+    primary_model = (model_name or "gemini-3.8-flash").strip()
+    if primary_model == "gemini-2.5-flash":
+        primary_model = "gemini-3.8-flash"
+    fallback_chain = []
+    for m in (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+        if m and m not in fallback_chain:
+            fallback_chain.append(m)
     contents = [
         types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
         prompt,
     ]
     last_exc: Exception | None = None
-    for attempt in range(2):
-        try:
-            resp = client.models.generate_content(model=target_model, contents=contents, config=config)
-            return (resp.text or "").strip()
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
-            err_l = str(exc).lower()
-            if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
-                time.sleep(1.0)
-                continue
-            if any(tok in err_l for tok in ("404", "not found", "504", "deadline", "503", "unavailable")):
-                if target_model != "gemini-2.5-flash":
-                    target_model = "gemini-2.5-flash"
+    for target_model in fallback_chain:
+        for attempt in range(2):
+            try:
+                resp = client.models.generate_content(model=target_model, contents=contents, config=config)
+                return (resp.text or "").strip()
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+                err_l = str(exc).lower()
+                if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
+                    time.sleep(1.0)
                     continue
-            raise
+                if any(tok in err_l for tok in ("404", "not found", "no longer available", "504", "deadline")):
+                    break
+                raise
     raise last_exc or RuntimeError("Gemini vision request failed")
 
 
