@@ -5,7 +5,7 @@
  * strictly-isolated, self-auditing, self-learning product card autofill inside the user's Chrome.
  */
 
-const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.8 AI-Контролер (Ваш Chrome)';
+const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.9 AI-Контролер + Зір (Ваш Chrome)';
 
 const MARKETPLACE_DEFAULT_URLS = {
   zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
@@ -528,31 +528,38 @@ function arrayBufferToBase64(buffer) {
 
 async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
   const limit = Math.max(1, Math.min(10, Number(maxPhotos) || 4));
-  const candidates = [];
-  if (Array.isArray(imageUrls)) {
-    for (const u of imageUrls) if (u) candidates.push({ url: u, withToken: true });
-  }
-  if (Array.isArray(remoteImages)) {
-    for (const u of remoteImages) if (u) candidates.push({ url: u, withToken: false });
-  }
+  // imageUrls = already deduplicated & normalized local photos from backend.
+  // NEVER mix imageUrls + remoteImages for the same card, otherwise the exact same photos get uploaded twice!
+  const localList = Array.isArray(imageUrls) ? imageUrls.filter(Boolean) : [];
+  const remoteList = Array.isArray(remoteImages) ? remoteImages.filter(Boolean) : [];
+  const candidates =
+    localList.length > 0
+      ? localList.map((u) => ({ url: u, withToken: true }))
+      : remoteList.map((u) => ({ url: u, withToken: false }));
 
   const out = [];
-  const seen = new Set();
-  for (const item of candidates) {
-    if (out.length >= limit) break;
-    if (seen.has(item.url)) continue;
-    seen.add(item.url);
+  const seenUrls = new Set();
+  const seenHashes = new Set();
+
+  async function tryFetch(item) {
+    if (out.length >= limit) return;
+    if (seenUrls.has(item.url)) return;
+    seenUrls.add(item.url);
     try {
       const headers = {};
       if (item.withToken && activeConfig && activeConfig.runnerToken) {
         headers['X-Runner-Token'] = activeConfig.runnerToken;
       }
       const resp = await fetch(item.url, { headers });
-      if (!resp.ok) continue;
+      if (!resp.ok) return;
       const blob = await resp.blob();
-      if (!blob || blob.size < 400 || blob.size > 12 * 1024 * 1024) continue;
+      if (!blob || blob.size < 400 || blob.size > 12 * 1024 * 1024) return;
       const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
       const buf = await blob.arrayBuffer();
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      const hashHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      if (seenHashes.has(hashHex)) return;
+      seenHashes.add(hashHex);
       const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
       out.push({
         name: `photo_${out.length + 1}.${ext}`,
@@ -561,6 +568,18 @@ async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
       });
     } catch (_e) {
       // Try next image source
+    }
+  }
+
+  for (const item of candidates) {
+    if (out.length >= limit) break;
+    await tryFetch(item);
+  }
+  // Fallback to remoteList ONLY if localList yielded 0 usable images
+  if (out.length === 0 && localList.length > 0 && remoteList.length > 0) {
+    for (const u of remoteList) {
+      if (out.length >= limit) break;
+      await tryFetch({ url: u, withToken: false });
     }
   }
   return out;

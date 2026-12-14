@@ -519,7 +519,7 @@
       round_price_to_int: true,
       default_currency: 'UAH',
       default_in_stock: true,
-      max_photos: clampInt($('#setMaxPhotos')?.value, 1, 8, 4),
+      max_photos: clampInt($('#setMaxPhotos')?.value, 1, 10, 4),
       white_background_normalize: true,
       auto_search_photos_if_missing: fillPhotos,
       save_mode: $('#setSaveMode')?.value || 'draft',
@@ -2576,8 +2576,14 @@
       const msgs = (res && res.messages) || [];
       box.innerHTML = '';
       if (msgs.length === 0) {
-        box.innerHTML =
-          '<div class="agent-empty"><h3>Привіт! Я AI-Агент CartoApp ✨</h3><p>Запитай про помилки партії, скинь фото/прайс або напиши команду на кшталт: «Відкрий Шафу та перевір характеристики товару».</p></div>';
+        const prompts = [
+          'З чого почнемо?',
+          'Яке завдання виконаємо зараз?',
+          'Чим допомогти з картками?',
+          'Готовий до роботи. Що перевіримо?',
+        ];
+        const title = prompts[Math.floor(Math.random() * prompts.length)];
+        box.innerHTML = `<div class="agent-empty"><h3>${esc(title)}</h3><p>Перевірка помилок партій, аналіз прайсів і фото, керування картками у Chrome.</p></div>`;
         return;
       }
       for (const m of msgs) {
@@ -2671,6 +2677,17 @@
         }
         fileInp.value = '';
         renderAgentAttachmentsBar();
+      };
+    }
+    const box = $('#agentChatMessages');
+    const scrollBtn = $('#agentScrollBottomBtn');
+    if (box && scrollBtn) {
+      box.addEventListener('scroll', () => {
+        const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
+        scrollBtn.style.display = nearBottom ? 'none' : 'inline-flex';
+      });
+      scrollBtn.onclick = () => {
+        box.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
       };
     }
     if (clearBtn) {

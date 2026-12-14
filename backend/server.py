@@ -1000,10 +1000,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         fname = str(file.filename or "file")
         ext = Path(fname).suffix.lower()
         text_out = ""
-        if ext in (".xlsx", ".xls", ".csv"):
-            from .ingestion.file_parsers import parse_spreadsheet_bytes
+        if ext in (".xlsx", ".xls", ".csv", ".tsv"):
+            from .ingestion.file_parsers import parse_tabular_bytes
 
-            items = parse_spreadsheet_bytes(raw, fname)
+            items = parse_tabular_bytes(raw, fname)
             text_out = "\n".join(
                 f"- {it.raw_title} | SKU: {it.sku} | Ціна: {it.raw_price} | Категорія: {it.raw_category}"
                 for it in items[:200]

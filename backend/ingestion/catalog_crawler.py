@@ -1001,11 +1001,14 @@ def _discover_product_links(soup: BeautifulSoup, base_url: str, max_links: int) 
 
 
 def filter_products_by_queries(
-    products: list[RawProductInput], filter_list: str, min_score: int = 55
+    products: list[RawProductInput], filter_list: str, min_score: int = 62
 ) -> list[RawProductInput]:
     """
-    Filters a site's catalog to ONLY the exact products requested by the user
-    (exact SKU match first, then RapidFuzz token_set + partial ratio).
+    Filters a site's catalog to ONLY the exact products requested by the user:
+      1. Exact SKU match
+      2. Exact normalized word-for-word title match
+      3. Exact phrase substring (preferring closest length)
+      4. Strict weighted fuzzy match (penalizing extra/mismatched words like color/variant)
     """
     queries = [
         _clean_text(line)
@@ -1015,11 +1018,15 @@ def filter_products_by_queries(
     if not queries:
         return products
 
+    def _norm_words(s: str) -> str:
+        return re.sub(r"\s+", " ", re.sub(r"[^\w\s]+", " ", s.lower())).strip()
+
     selected: list[RawProductInput] = []
     used_indices: set[int] = set()
 
     for q in queries:
-        q_low = q.lower()
+        q_low = q.lower().strip()
+        q_norm = _norm_words(q)
         best_idx = -1
         best_score = -1.0
 
@@ -1028,21 +1035,29 @@ def filter_products_by_queries(
                 continue
             sku_low = (prod.sku or "").lower().strip()
             title_low = (prod.raw_title or "").lower().strip()
+            title_norm = _norm_words(prod.raw_title or "")
 
-            # Exact SKU match wins immediately
-            if sku_low and (q_low == sku_low or sku_low in q_low or q_low in sku_low):
+            # 1. Exact SKU match wins immediately
+            if sku_low and (q_low == sku_low or (len(sku_low) >= 4 and sku_low in q_low)):
                 best_idx = idx
                 best_score = 100.0
                 break
 
-            # Substring title match
-            if q_low in title_low:
-                score = 95.0
+            # 2. Exact title match (case/punctuation insensitive)
+            if q_low == title_low or (q_norm and q_norm == title_norm):
+                best_idx = idx
+                best_score = 99.5
+                break
+
+            # 3. Exact phrase substring match (closer length wins!)
+            if q_low in title_low or (q_norm and q_norm in title_norm):
+                len_diff = abs(len(title_norm) - len(q_norm))
+                score = max(86.0, 96.0 - len_diff * 0.12)
             else:
-                haystack = f"{title_low} {sku_low} {(prod.brand or '').lower()}".strip()
-                s1 = fuzz.token_set_ratio(q_low, haystack)
-                s2 = fuzz.partial_ratio(q_low, haystack)
-                score = max(s1, s2 * 0.92)
+                haystack = f"{title_norm} {sku_low} {(prod.brand or '').lower()}".strip()
+                sort_r = fuzz.token_sort_ratio(q_norm or q_low, title_norm or title_low)
+                set_r = fuzz.token_set_ratio(q_norm or q_low, haystack)
+                score = 0.65 * sort_r + 0.35 * set_r
 
             if score > best_score:
                 best_score = score

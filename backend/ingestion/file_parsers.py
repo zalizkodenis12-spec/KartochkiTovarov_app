@@ -571,6 +571,13 @@ def parse_tabular_bytes(content: bytes, filename: str) -> list[RawProductInput]:
     if ext in {".xml", ".yml"} or stripped_head.startswith((b"<?xml", b"<yml_catalog", b"<offers", b"<price")):
         return _parse_xml_yml_bytes(content)
 
+    # Many supplier .xls exports are actually HTML tables
+    head_low = stripped_head.lower()
+    if b"<table" in head_low or b"<html" in head_low or b"<!doctype html" in head_low:
+        html_rows = _parse_html_table_bytes(content)
+        if html_rows:
+            return _rows_to_products(html_rows)
+
     text = _decode_bytes_smart(content)
     if ext == ".txt":
         # Check if it's actually a TSV/CSV with recognizable headers
@@ -773,6 +780,22 @@ def _discover_xlsx_sheet_paths(zf: zipfile.ZipFile) -> list[str]:
     return ordered
 
 
+def _parse_html_table_bytes(content: bytes) -> list[list[str]]:
+    from bs4 import BeautifulSoup
+
+    text = _decode_bytes_smart(content)
+    soup = BeautifulSoup(text, "lxml")
+    rows: list[list[str]] = []
+    for tr in soup.find_all("tr"):
+        cells = [
+            re.sub(r"\s+", " ", td.get_text(" ", strip=True))
+            for td in tr.find_all(["th", "td"])
+        ]
+        if any(cells):
+            rows.append(cells)
+    return rows
+
+
 def _parse_xlsx_bytes(content: bytes) -> list[RawProductInput]:
     parser = _safe_xml_parser()
     products: list[RawProductInput] = []
@@ -918,9 +941,10 @@ def _rows_to_products(rows: list[list[str]]) -> list[RawProductInput]:
         or _is_prom_spec_col(nh, _PROM_SPEC_NAME_PREFIXES)
     )
     if recognized_count == 0 and len(rows) >= 1:
-        # If first row looks like data (has URL or numeric price) rather than column labels, parse as lines
+        # If first row looks like data (has URL, numeric price, or single column) rather than column labels, parse all rows
         joined_first = " | ".join(c for c in raw_headers if c.strip())
-        if len(raw_headers) == 1 or _URL_RE.search(joined_first):
+        has_price_cell = any(re.fullmatch(r"\d+(?:[.,]\d{1,2})?(?:\s*(?:грн|uah|usd|\$|€))?", c.strip(), re.I) for c in raw_headers if c.strip())
+        if len(raw_headers) == 1 or _URL_RE.search(joined_first) or has_price_cell:
             joined_all = "\n".join(" | ".join(c.strip() for c in r if c.strip()) for r in rows)
             return parse_raw_text_lines(joined_all)
 

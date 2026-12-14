@@ -28,7 +28,7 @@
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=1.9.0" />
+  <link rel="stylesheet" href="/css/app.css?v=2.0.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -520,8 +520,8 @@
               <input type="number" id="setMarkupFixed" class="form-input" value="0" step="1" />
             </div>
             <div class="form-field">
-              <label class="field-label" for="setMaxPhotos">Макс. фото (1–8)</label>
-              <input type="number" id="setMaxPhotos" class="form-input" value="4" min="1" max="8" />
+              <label class="field-label" for="setMaxPhotos">Макс. фото (1–10)</label>
+              <input type="number" id="setMaxPhotos" class="form-input" value="4" min="1" max="10" />
             </div>
             <div class="form-field">
               <label class="field-label" for="setSaveMode">Режим збереження</label>
@@ -531,7 +531,7 @@
                 <option value="fill_only_no_submit">Тільки заповнити без збереження</option>
               </select>
             </div>
-            <div class="form-field">
+            <div class="form-field form-field--full">
               <label class="field-label" for="setSpecsMode">Режим характеристик</label>
               <select id="setSpecsMode" class="form-select">
                 <option value="auto_vision" selected>Авто + 👁 Зір (рекомендовано)</option>
@@ -1187,9 +1187,9 @@
         <div class="agent-shell">
           <div class="agent-topbar">
             <div>
-              <h1 class="section-title" style="margin:0;font-size:1.35rem;">✨ AI-Агент CartoApp</h1>
-              <p class="section-subtitle" style="margin:2px 0 0;font-size:0.86rem;">
-                Аналізує партії й логи, приймає фото та файли, і може сам правити картки прямо у твоєму Chrome.
+              <h1 class="section-title" style="margin:0;font-size:1.28rem;font-weight:800;">AI-Агент CartoApp</h1>
+              <p class="section-subtitle" style="margin:2px 0 0;font-size:0.84rem;">
+                Аналізує партії й логи, приймає фото та файли, керує картками у Chrome.
               </p>
             </div>
             <button type="button" id="agentClearChatBtn" class="btn btn--out btn--sm">Очистити чат</button>
@@ -1198,6 +1198,9 @@
           <div id="agentChatMessages" class="agent-messages">
             <!-- Rendered by JS -->
           </div>
+          <button type="button" id="agentScrollBottomBtn" class="agent-scroll-btn" title="Донизу" style="display:none;">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
+          </button>
 
           <div class="agent-composer-wrap">
             <div id="agentAttachmentsBar" class="agent-attachments" style="display:none;"></div>
@@ -1245,7 +1248,7 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=1.9.0"></script>
-  <script src="/js/app.js?v=1.9.0"></script>
+  <script src="/js/api.js?v=2.0.0"></script>
+  <script src="/js/app.js?v=2.0.0"></script>
 </body>
 </html>

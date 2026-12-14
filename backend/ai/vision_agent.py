@@ -47,12 +47,13 @@ def _card_brief(card: dict[str, Any]) -> dict[str, Any]:
 def _task_instructions(task: str) -> str:
     if task == "characteristics":
         return (
-            "ЗАВДАННЯ: перевір блок ХАРАКТЕРИСТИК товару на скріншоті. Знайди характеристики, які ПОРОЖНІ "
-            "(placeholder «Оберіть/Виберіть/Не вибрано», порожнє поле) або заповнені НЕПРАВИЛЬНО, і які можна "
-            "чесно заповнити з даних товару. Якщо відкритий випадаючий список — обери в ньому правильний пункт "
-            "(клік по його номеру). НІКОЛИ не вигадуй дані: якщо характеристика не стосується товару "
-            "(наприклад, діагональ екрана для NFC-картки) — пропусти її. Не чіпай назву, опис, ціну, фото, рубрику. "
-            "Коли все, що можна, заповнено — поверни status=\"done\" і порожні actions."
+            "ЗАВДАННЯ: уважно оглянь блок ХАРАКТЕРИСТИК товару на скріншоті (Prom.ua, Rozetka, Shafa, Zakupka тощо). "
+            "Знайди порожні характеристики (placeholder «Оберіть/Виберіть/Не вибрано», порожній input або необрані радіокнопки/чекбокси) "
+            "і заповни все, що чесно випливає з даних товару (назва, бренд, країна, specs, опис). "
+            "Для випадаючого списку: якщо він закритий — поверни дію select (або click по його номеру); "
+            "якщо список уже ВІДКРИТИЙ на скріншоті — поверни click по номеру потрібного пункту зі списку. "
+            "НІКОЛИ не вигадуй дані: якщо характеристика не стосується товару (наприклад, діагональ екрана для NFC-картки) — пропусти її. "
+            "Не чіпай назву, опис, ціну, фото, рубрику. Коли заповнювати більше нічого — поверни status=\"done\" і порожні actions."
         )
     if task == "save_state":
         return (
@@ -190,9 +191,10 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
             if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
                 time.sleep(1.0)
                 continue
-            if target_model != "gemini-3.8-flash" and ("404" in err_l or "not found" in err_l):
-                target_model = "gemini-3.8-flash"
-                continue
+            if ("404" in err_l or "not found" in err_l):
+                if target_model != "gemini-2.5-flash":
+                    target_model = "gemini-2.5-flash"
+                    continue
             raise
     raise last_exc or RuntimeError("Gemini vision request failed")
 
