@@ -6774,7 +6774,7 @@
   async function visionFixErrors(card, marketplace, warnings, logList) {
     const ctx = { card, marketplace, history: [] };
     let fixed = 0;
-    for (let step = 0; step < 3 && visionBudgetLeft(); step++) {
+    for (let step = 0; step < 1 && visionBudgetLeft(); step++) {
       const look = await visionLook('fix_errors', null, ctx);
       if (!look.ok) {
         warnings.push(`Зір: ${look.error}`);
@@ -7216,7 +7216,8 @@
     }
 
     if (saveMode !== 'fill_only_no_submit') {
-      for (let attempt = 1; attempt <= 3; attempt++) {
+      const MAX_SAVE_ATTEMPTS = 5;
+      for (let attempt = 1; attempt <= MAX_SAVE_ATTEMPTS; attempt++) {
         saveAttempts = attempt;
         const submitBtn = findSubmitButton(saveMode);
         if (!submitBtn) {
@@ -7226,22 +7227,22 @@
 
         showHud(
           card.title_uk || 'Товар',
-          attempt === 1 ? `Зберігаю картку (${saveMode})...` : `Повторне збереження (спроба ${attempt}/3)...`,
+          attempt === 1 ? `Зберігаю картку (${saveMode})...` : `Повторне збереження (спроба ${attempt}/${MAX_SAVE_ATTEMPTS})...`,
           'info'
         );
         suppressBeforeUnload();
         markSaveClickStarted();
         clickLikeHuman(submitBtn);
 
-        // Poll up to ~7s for EITHER an in-page Save confirmation modal OR redirect/success banner/network confirmation
+        // Poll up to ~4.5s for modal, promo page, redirect, or validation errors
         let isSaved = false;
         let currentErrors = [];
-        const saveWaitEnd = Date.now() + 7000;
+        const saveWaitEnd = Date.now() + 4500;
         while (Date.now() < saveWaitEnd) {
-          await sleep(320);
+          await sleep(260);
           const confirmedModal = await autoConfirmSaveModal();
           if (confirmedModal) {
-            await sleep(700);
+            await sleep(500);
           }
           const skippedPromo = await autoSkipPromoUpsell();
           if (skippedPromo) {
@@ -7254,8 +7255,7 @@
             await autoSkipPromoUpsell();
             break;
           }
-          // If Save errors clearly appeared and no modal is open, no need to keep waiting
-          if (currentErrors.length > 0 && Date.now() > saveWaitEnd - 5000) {
+          if (currentErrors.length > 0 && Date.now() > saveWaitEnd - 3000) {
             break;
           }
         }
@@ -7298,49 +7298,21 @@
           if (!validationErrorsSeen.includes(errTxt)) validationErrorsSeen.push(errTxt);
         }
 
-        if (attempt < 3) {
-          // Capture fresh DOM snapshot (now containing ALL red post-submit validation errors!)
-          const diagSnapshot = captureAgentDomSnapshot(filled);
-          const diagRes = await askBackground({
-            type: 'AGENT_DIAGNOSE',
-            domain,
-            marketplace,
-            url: window.location.href || '',
-            card,
-            errors: currentErrors,
-            dom_snapshot: diagSnapshot,
-          });
-
-          if (diagRes && diagRes.ok !== false) {
-            if (diagRes.diagnosis) {
-              lastAgentDiagnosis = diagRes.diagnosis;
-              showHud(card.title_uk || 'Товар', `🧠 Діагноз AI: ${diagRes.diagnosis.slice(0, 120)}`, 'warn');
-              await sleep(250);
-            }
-            if (Array.isArray(diagRes.actions) && diagRes.actions.length > 0) {
-              await executeAgentActions(
-                diagRes.actions,
-                card,
-                marketplace,
-                coreElements,
-                filled,
-                validationErrorsFixed
-              );
-            }
-            if (Array.isArray(diagRes.learned_rules) && diagRes.learned_rules.length > 0) {
-              queueUniqueLearnedRules(pendingLearnedRules, diagRes.learned_rules, diagRes.actions || []);
-            }
+        if (attempt < MAX_SAVE_ATTEMPTS) {
+          const errBlob = currentErrors.join(' | ');
+          // 1. Instant local targeted fixes FIRST (0.2s — no AI wait!)
+          if (/(цвет|колір|оттенк|відтінк)/i.test(errBlob)) {
+            await fillShafaFastHelpers(card, filled, coreElements);
+          }
+          if (/(цена|ціна|больше\s*ноля|більше\s*нуля|price)/i.test(errBlob)) {
+            const pIdx = filled.indexOf('price');
+            if (pIdx >= 0) filled.splice(pIdx, 1);
+            await fillPriceAndWholesale(card, coreElements, filled);
           }
 
-          // 👁 v3.9: look at the real screen and fix red/required fields the DOM heuristics can't see
-          if (visionOn) {
-            await visionFixErrors(card, marketplace, warnings, validationErrorsFixed);
-          }
-
-          // Safety net: classic local validation healer for any remaining standard empty required fields
           showHud(
             card.title_uk || 'Товар',
-            `Виправляю помилки валідації (спроба ${attempt + 1}/3)...`,
+            `Виправляю помилки (спроба ${attempt + 1}/${MAX_SAVE_ATTEMPTS})...`,
             'warn'
           );
           await healValidationErrors(
@@ -7353,8 +7325,43 @@
             validationErrorsFixed,
             preRubricControls
           );
+
+          // 2. Fast AI repair: Vision (1 step) on early attempts, DOM Diagnose on later attempts (never stack both slow calls!)
+          if (visionOn && attempt <= 2) {
+            await visionFixErrors(card, marketplace, warnings, validationErrorsFixed);
+          } else {
+            const diagSnapshot = captureAgentDomSnapshot(filled);
+            const diagRes = await askBackground({
+              type: 'AGENT_DIAGNOSE',
+              domain,
+              marketplace,
+              url: window.location.href || '',
+              card,
+              errors: currentErrors,
+              dom_snapshot: diagSnapshot,
+            });
+            if (diagRes && diagRes.ok !== false) {
+              if (diagRes.diagnosis) {
+                lastAgentDiagnosis = diagRes.diagnosis;
+                showHud(card.title_uk || 'Товар', `Діагноз AI: ${diagRes.diagnosis.slice(0, 120)}`, 'warn');
+              }
+              if (Array.isArray(diagRes.actions) && diagRes.actions.length > 0) {
+                await executeAgentActions(
+                  diagRes.actions,
+                  card,
+                  marketplace,
+                  coreElements,
+                  filled,
+                  validationErrorsFixed
+                );
+              }
+              if (Array.isArray(diagRes.learned_rules) && diagRes.learned_rules.length > 0) {
+                queueUniqueLearnedRules(pendingLearnedRules, diagRes.learned_rules, diagRes.actions || []);
+              }
+            }
+          }
           preSavePassiveLessons = collectPassiveSuccessLessons(domain, card, filled);
-          await sleep(500);
+          await sleep(250);
         }
       }
     }
