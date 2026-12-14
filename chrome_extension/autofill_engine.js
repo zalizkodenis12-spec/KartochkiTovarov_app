@@ -5196,6 +5196,98 @@
     return verdict;
   }
 
+  // v3.9.8: Auto-click "Опубликовать без рекламы" / "Опублікувати без реклами" on Shafa / OLX post-save promo pages!
+  async function autoSkipPromoUpsell() {
+    const promoRx = /^(опублікувати|опубликовать|розмістити|разместить|продовжити|продолжить|зберегти|сохранить)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн)/i;
+    const shortRx = /^без\s+реклам[иы]$/i;
+    const btns = queryAllDeep('button, a, [role="button"]').filter((el) => isVisible(el));
+    const hit = btns.find((b) => {
+      const t = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
+      return t && t.length <= 45 && (promoRx.test(t) || shortRx.test(t));
+    });
+    if (!hit) return false;
+    showHud('Публікація', `Натискаю «${(hit.innerText || '').trim()}»...`, 'ok');
+    suppressBeforeUnload();
+    clickLikeHuman(hit);
+    await sleep(900);
+    return true;
+  }
+
+  // v3.9.8: Fast deterministic Shafa helpers (max 2 colors + "Производство") so Vision doesn't spend 2 min on color tiles
+  async function fillShafaFastHelpers(card, filled) {
+    if (!/shafa\.ua/i.test(window.location.hostname || '')) return;
+    // 1. "Производство" vs "Хендмейд" -> always pick "Производство" / "Виробництво"
+    const allBtns = queryAllDeep('button, [role="button"], label').filter((el) => isVisible(el) && !isOutsideMainForm(el));
+    const prodBtn = allBtns.find((b) => /^(производство|виробництво)$/i.test((b.innerText || b.textContent || '').trim()));
+    const hmBtn = allBtns.find((b) => /^(хендмейд|handmade)$/i.test((b.innerText || b.textContent || '').trim()));
+    if (prodBtn && hmBtn) {
+      const isActive = (el) =>
+        el.getAttribute('aria-pressed') === 'true' ||
+        el.getAttribute('aria-selected') === 'true' ||
+        /\b(active|selected|checked)\b/i.test(el.className || '');
+      if (!isActive(prodBtn) && !isActive(hmBtn)) {
+        clickLikeHuman(prodBtn);
+        if (!filled.includes('spec:made_in_ua_production')) filled.push('spec:made_in_ua_production');
+        await sleep(150);
+      }
+    }
+
+    // 2. "Выберите до 2 оттенков" color grid -> pick strictly 1–2 matching colors (NEVER > 2!)
+    const colorMap = [
+      [/\b(белый|білий)\b/i, /(біл|бел|white)/i],
+      [/\b(чёрный|черный|чорний)\b/i, /(чорн|черн|black)/i],
+      [/\b(синий|синій)\b/i, /(син|сине|blue|facebook)/i],
+      [/\b(голубой|блакитний)\b/i, /(блакит|голуб|cyan|telegram)/i],
+      [/\b(красный|червоний)\b/i, /(червон|красн|red|youtube|instagram)/i],
+      [/\b(зелёный|зеленый|зелений)\b/i, /(зелен|green)/i],
+      [/\b(жёлтый|желтый|жовтий)\b/i, /(жовт|желт|yellow)/i],
+      [/\b(серый|сірий)\b/i, /(сір|сер|gray|grey)/i],
+      [/\b(золотистый|золотий)\b/i, /(золот|gold)/i],
+      [/\b(серебристый|сріблястий)\b/i, /(срібл|серебр|silver)/i],
+      [/\b(розовый|рожевий)\b/i, /(рожев|розов|pink)/i],
+      [/\b(фиолетовый|фіолетовий)\b/i, /(фіолет|фиолет|purple)/i],
+      [/\b(разноцветный|різнокольоровий)\b/i, /(кольор|цветн|multi|google)/i],
+    ];
+    const colorTiles = queryAllDeep('button, label, li, div').filter((el) => {
+      if (!isVisible(el) || isOutsideMainForm(el)) return false;
+      if (el.children && el.children.length > 3) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 24) return false;
+      return colorMap.some(([tileRx]) => tileRx.test(t));
+    });
+    if (colorTiles.length >= 6) {
+      const alreadyPicked = colorTiles.filter((el) => {
+        const inp = el.querySelector && el.querySelector('input[type="checkbox"], input[type="radio"]');
+        return (
+          (inp && inp.checked) ||
+          el.getAttribute('aria-pressed') === 'true' ||
+          el.getAttribute('aria-checked') === 'true' ||
+          /\b(active|selected|checked)\b/i.test(el.className || '')
+        );
+      });
+      if (alreadyPicked.length === 0) {
+        const blob = `${card.title_uk || ''} ${card.title_ru || ''} ${Object.values(card.specs || {}).join(' ')} ${card.description_uk || ''}`;
+        const picked = [];
+        for (const [tileRx, kwRx] of colorMap) {
+          if (picked.length >= 2) break;
+          if (kwRx.test(blob)) {
+            const tile = colorTiles.find((el) => tileRx.test((el.innerText || '').trim()));
+            if (tile && !picked.includes(tile)) picked.push(tile);
+          }
+        }
+        if (picked.length === 0) {
+          const fallback = colorTiles.find((el) => /^(белый|білий|разноцветный|різнокольоровий)$/i.test((el.innerText || '').trim())) || colorTiles[0];
+          if (fallback) picked.push(fallback);
+        }
+        for (const tile of picked.slice(0, 2)) {
+          clickLikeHuman(tile);
+          await sleep(160);
+        }
+        if (picked.length > 0 && !filled.includes('spec:color_shafa')) filled.push('spec:color_shafa');
+      }
+    }
+  }
+
   function checkSaveSuccess(initialUrl) {
     const errors = collectValidationErrors();
     if (errors.length > 0) return false;
@@ -5219,6 +5311,11 @@
     }
     // 0c. URL switched to an edit page of a concrete item (e.g. /new/ -> /edit/12345/)
     if (initNoHash !== currNoHash && /\/(edit|update|product|tovar|item|goods)[\/=-]?\d{3,}/i.test(currNoHash) && !/\d{3,}/.test(initNoHash.replace(/^https?:\/\/[^/]+/, ''))) {
+      return true;
+    }
+
+    // 0d. Shafa / OLX post-save promotion upsell page (product IS already created!)
+    if (/\/(promotion-packages|promote|upsell|success)(\/|\?|$)/i.test(currNoHash)) {
       return true;
     }
 
@@ -6604,7 +6701,7 @@
       } catch (_e) {}
       await sleep(250);
       let idleScrolls = 0;
-      for (let step = 0; step < 7 && visionBudgetLeft(); step++) {
+      for (let step = 0; step < 4 && visionBudgetLeft(); step++) {
         if (window.__cartoAppCancelled) return actionsDone;
         showHud(card.title_uk || 'Товар', '👁 Дивлюся на характеристики (скріншот)...', 'info');
         const look = await visionLook('characteristics', scope, ctx);
@@ -6614,9 +6711,9 @@
         }
         if (look.summary) showHud(card.title_uk || 'Товар', `👁 ${look.summary.slice(0, 140)}`, 'info');
         if (look.status === 'done' || look.actions.length === 0) {
-          // Section may continue below the fold -> scroll and look again
+          // Section may continue below the fold -> scroll and look again (max 2 scrolls)
           const r = scope ? scope.getBoundingClientRect() : document.documentElement.getBoundingClientRect();
-          if (r.bottom > window.innerHeight + 40 && idleScrolls < 3) {
+          if (r.bottom > window.innerHeight + 40 && idleScrolls < 2) {
             idleScrolls++;
             window.scrollBy({ top: Math.round(window.innerHeight * 0.75), behavior: 'instant' });
             await sleep(350);
@@ -6906,6 +7003,7 @@
     if (settings.fill_specs !== false && specsMode !== 'manual') {
       await fillConditionButtons(card, coreElements, filled);
       await fillStandaloneBrandIfNeeded(card, marketplace, coreElements, filled);
+      await fillShafaFastHelpers(card, filled);
       await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls);
       if (card.packaging_type && !filled.includes('packaging_type')) {
         await fillPackagingType(card, document, coreElements, filled);
@@ -7103,9 +7201,15 @@
           if (confirmedModal) {
             await sleep(700);
           }
+          const skippedPromo = await autoSkipPromoUpsell();
+          if (skippedPromo) {
+            isSaved = true;
+            break;
+          }
           currentErrors = collectValidationErrors();
           isSaved = checkSaveSuccess(initialUrl);
           if (isSaved && currentErrors.length === 0) {
+            await autoSkipPromoUpsell();
             break;
           }
           // If Save errors clearly appeared and no modal is open, no need to keep waiting
