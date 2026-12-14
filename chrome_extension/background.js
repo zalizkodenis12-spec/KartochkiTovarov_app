@@ -1013,6 +1013,46 @@ async function _runAutofillJobInner(job) {
     photos: photosB64,
   });
 
+  // Step 4.5: If marketplace redirected to a post-save promo/upsell page (e.g. Shafa /promotion-packages or OLX),
+  // click "Опубликовать без рекламы" / "Опублікувати без реклами" on the NEW page!
+  if (settings.save_mode !== 'fill_only_no_submit' && tab && tab.id) {
+    try {
+      await sleep(900);
+      const afterTab = await waitForTabComplete(tab.id, 10000, false).catch(() => null);
+      const afterUrl = (afterTab && afterTab.url) || '';
+      if (/promotion-packages|promote|upsell/i.test(afterUrl) || marketplace === 'shafa' || marketplace === 'olx') {
+        const promoRes = await chrome.scripting
+          .executeScript({
+            target: { tabId: tab.id },
+            func: () => {
+              const promoRx =
+                /^(опублікувати|опубликовать|розмістити|разместить|продовжити|продолжить|зберегти|сохранить)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн)/i;
+              const shortRx = /^без\s+реклам[иы]$/i;
+              const els = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+              const hit = els.find((el) => {
+                const r = el.getBoundingClientRect();
+                if (r.width < 20 || r.height < 16) return false;
+                const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                return t && t.length <= 45 && (promoRx.test(t) || shortRx.test(t));
+              });
+              if (!hit) return false;
+              hit.scrollIntoView({ behavior: 'instant', block: 'center' });
+              hit.click();
+              return true;
+            },
+          })
+          .catch(() => null);
+        if (promoRes && promoRes[0] && promoRes[0].result) {
+          fillRes.success = true;
+          if (Array.isArray(fillRes.filled_fields) && !fillRes.filled_fields.includes('published_without_ads')) {
+            fillRes.filled_fields.push('published_without_ads');
+          }
+          await sleep(1100);
+        }
+      }
+    } catch (_e) {}
+  }
+
   fillRes.duration_sec = Math.round(((Date.now() - started) / 1000) * 100) / 100;
   fillRes.marketplace = marketplace;
   if (fillRes.success && !fillRes.skipped_duplicate && existingCatalogCache.has(originKey)) {

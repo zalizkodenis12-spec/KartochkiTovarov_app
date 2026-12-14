@@ -6576,8 +6576,8 @@
     try {
       if (hud) hud.style.display = 'none';
       overlay = drawVisionBadges(targets);
-      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 80)));
-      cap = await askBackground({ type: 'VISION_CAPTURE', quality: 62 });
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 40)));
+      cap = await askBackground({ type: 'VISION_CAPTURE', quality: 48 });
     } finally {
       if (overlay) overlay.remove();
       if (hud) hud.style.display = prevHudDisplay;
@@ -6685,7 +6685,7 @@
       }
       history.push(`${a.action} [${a.id || `${a.x},${a.y}`}] «${elTxt}» ${a.text ? `= ${a.text}` : ''}`.trim());
       done++;
-      await sleep(320);
+      await sleep(150);
     }
     return done;
   }
@@ -6695,34 +6695,34 @@
     let actionsDone = 0;
     let scopes = findCharacteristicsContainers().filter((s) => isVisible(s));
     if (scopes.length === 0) scopes = [null];
-    for (const scope of scopes.slice(0, 3)) {
+    // Fast pass: inspect primary characteristics block in max 2 steps (keeps total card time fast!)
+    for (const scope of scopes.slice(0, 1)) {
       try {
         if (scope) scope.scrollIntoView({ behavior: 'instant', block: 'start' });
       } catch (_e) {}
-      await sleep(250);
+      await sleep(120);
       let idleScrolls = 0;
-      for (let step = 0; step < 4 && visionBudgetLeft(); step++) {
+      for (let step = 0; step < 2 && visionBudgetLeft(); step++) {
         if (window.__cartoAppCancelled) return actionsDone;
-        showHud(card.title_uk || 'Товар', '👁 Дивлюся на характеристики (скріншот)...', 'info');
+        showHud(card.title_uk || 'Товар', 'Зір перевіряє характеристики...', 'info');
         const look = await visionLook('characteristics', scope, ctx);
         if (!look.ok) {
           warnings.push(`Зір: ${look.error}`);
           return actionsDone;
         }
-        if (look.summary) showHud(card.title_uk || 'Товар', `👁 ${look.summary.slice(0, 140)}`, 'info');
+        if (look.summary) showHud(card.title_uk || 'Товар', look.summary.slice(0, 140), 'info');
         if (look.status === 'done' || look.actions.length === 0) {
-          // Section may continue below the fold -> scroll and look again (max 2 scrolls)
           const r = scope ? scope.getBoundingClientRect() : document.documentElement.getBoundingClientRect();
-          if (r.bottom > window.innerHeight + 40 && idleScrolls < 2) {
+          if (r.bottom > window.innerHeight + 40 && idleScrolls < 1) {
             idleScrolls++;
             window.scrollBy({ top: Math.round(window.innerHeight * 0.75), behavior: 'instant' });
-            await sleep(350);
+            await sleep(180);
             continue;
           }
           break;
         }
         actionsDone += await executeVisionActions(look.actions, look.map, ctx);
-        await sleep(350);
+        await sleep(180);
       }
     }
     if (actionsDone > 0) filled.push(`vision_fixed:${actionsDone}`);
@@ -6823,12 +6823,12 @@
     const lessonsLearned = [];
     let lastAgentDiagnosis = '';
     const coreElements = new Set();
-    const stepDelay = Math.max(150, Math.min(800, (Number(settings.human_delay_min_sec) || 0.5) * 320));
+    const stepDelay = Math.max(80, Math.min(350, (Number(settings.human_delay_min_sec) || 0.4) * 180));
     // v3.9: Vision ("eyes") + characteristics mode
     const specsMode = ['auto', 'auto_vision', 'manual'].includes(String(settings.specs_mode)) ? String(settings.specs_mode) : 'auto_vision';
     const visionOn = settings.vision_enabled !== false;
     VISION_BUDGET.calls = 0;
-    VISION_BUDGET.max = Math.max(0, Math.min(40, Number(settings.vision_max_calls) || 14));
+    VISION_BUDGET.max = Math.max(0, Math.min(20, Number(settings.vision_max_calls) || 6));
     window.__cartoAppUnverifiedSpecs = [];
 
     showHud(card.title_uk || 'Товар', 'Очікую завантаження полів форми...', 'info');
