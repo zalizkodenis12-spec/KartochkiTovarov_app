@@ -74,6 +74,8 @@ def _task_instructions(task: str) -> str:
     return (
         "ЗАВДАННЯ: виконай мету користувача на цій сторінці, крок за кроком. За один крок можеш повернути до 5 дій "
         "(щоб заповнити одразу кілька видимих полів без зайвих скріншотів). "
+        "СУВОРО ЗАБОРОНЕНО повертати status=\"done\", якщо потрібні поля на скріншоті ПОРОЖНІ або ще не змінені! "
+        "Якщо потрібних полів не видно на поточному екрані — поверни дію scroll вниз (y=800), а не done! "
         "ВАЖЛИВО: якщо в меті сказано зберегти або вийти — ОБОВ'ЯЗКОВО знайди й натисни кнопку «Зберегти / Зберегти та вийти / "
         "Сохранить / Сохранить и выйти / Опублікувати» (за потреби прокрути сторінку), і тільки після цього повертай status=\"done\"."
     )
@@ -196,7 +198,7 @@ def _shrink_screenshot(image_bytes: bytes, max_width: int = 1100) -> bytes:
     return image_bytes
 
 
-def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: bytes) -> str:
+def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: bytes, prefer_smart: bool = False) -> str:
     from google import genai
 
     client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=18000))
@@ -210,7 +212,14 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
     if primary_model == "gemini-2.5-flash":
         primary_model = "gemini-3.8-flash"
     fallback_chain = []
-    for m in ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash-lite"):
+    # For interactive agent_goal / fix_errors, use the smarter primary_model (gemini-3.8-flash) FIRST
+    # so it accurately sees empty fields and clicks the right controls instead of hallucinating "done"!
+    order = (
+        (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite")
+        if prefer_smart
+        else ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash-lite")
+    )
+    for m in order:
         if m and m not in fallback_chain:
             fallback_chain.append(m)
     contents = [
@@ -293,6 +302,7 @@ async def run_vision_step(
                     str(key.get("model_name") or "gemini-3.8-flash"),
                     prompt,
                     image_bytes,
+                    task in ("agent_goal", "fix_errors"),
                 ),
                 timeout=timeout_sec,
             )

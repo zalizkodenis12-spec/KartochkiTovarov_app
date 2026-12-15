@@ -7751,9 +7751,46 @@
     askBackground({ type: 'SAVE_VISION_SCRIPT', domain, marketplace, lessons: [lesson] }).catch(() => {});
   }
 
+  function matchFieldLabelScore(domLabel, requestedField) {
+    let sc = scoreTextMatch(domLabel, requestedField);
+    const dL = String(domLabel || '').toLowerCase();
+    const rL = String(requestedField || '').toLowerCase();
+    const aliasGroups = [
+      [/гарант/i, /гарант/i],
+      [/(собствен\w*\s+производ|власн\w*\s+виробництв|производств)/i, /(собствен|власн|производств|виробництв)/i],
+      [/(состоян|стан\b|condition)/i, /(состоян|стан\b|condition)/i],
+      [/(стран\w*\s+производ|країн\w*\s+вироб|країн|стран)/i, /(стран|країн|country)/i],
+      [/(налич|наявн|статус\s+налич|под\s+заказ|під\s+замовл)/i, /(налич|наявн|под\s+заказ|під\s+замовл)/i],
+      [/(срок\s+достав|термін\s+достав|срок\s+отправ|дней|днів|термін)/i, /(срок|термін|дней|днів|достав)/i],
+      [/(производител|виробник|бренд|brand)/i, /(производител|виробник|бренд|brand)/i],
+      [/(цен[аы]|цін[аи]|price)/i, /(цен[аы]|цін[аи]|price)/i],
+      [/(количеств|кількіст|остат|залиш)/i, /(количеств|кількіст|остат|залиш)/i],
+    ];
+    for (const [rxDom, rxReq] of aliasGroups) {
+      if (rxDom.test(dL) && rxReq.test(rL)) {
+        sc = Math.max(sc, 82);
+      }
+    }
+    return sc;
+  }
+
+  function expandValueSynonyms(valStr) {
+    const out = [valStr];
+    const v = valStr.toLowerCase();
+    if (/1\s*(місяц|месяц|міс|мес)/i.test(v)) out.push('1 мес.', '1 мес', '1 місяць');
+    if (/^(нове|новий|новая|новый|new)$/i.test(v)) out.push('новый', 'новий', 'нове', 'Новий');
+    if (/^(україна|украина|ukraine)$/i.test(v)) out.push('Україна', 'Украина');
+    if (/(под\s*заказ|під\s*замовлен)/i.test(v)) out.push('Под заказ', 'Під замовлення');
+    if (/(в\s*наличии|в\s*наявності)/i.test(v)) out.push('В наличии', 'В наявності');
+    const numOnly = v.match(/^(\d+)\s*(дні|дня|днів|дней|day)/i);
+    if (numOnly) out.push(numOnly[1]);
+    return Array.from(new Set(out));
+  }
+
   async function applyValueToControl(el, rawVal, controlTypeHint = '') {
     if (!el || !el.isConnected) return false;
     const valStr = String(rawVal == null ? '' : rawVal).trim();
+    const valVariants = expandValueSynonyms(valStr);
     const cType = controlTypeHint || detectControlType(el);
     try {
       el.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -7764,49 +7801,57 @@
       const wantChecked = !/^(false|0|ні|нет|off|unchecked|прибрати|зняти)$/i.test(valStr);
       if (Boolean(el.checked) !== wantChecked) {
         clickLikeHuman(el);
-        await sleep(160);
+        await sleep(180);
       }
       return true;
     }
     if (cType === 'radio') {
       if (!el.checked) {
         clickLikeHuman(el);
-        await sleep(160);
+        await sleep(180);
       }
       return true;
     }
     if (cType === 'select' || el.tagName === 'SELECT') {
-      const ok = selectBestOption(el, valStr, 8);
-      await sleep(140);
-      return Boolean(ok);
+      for (const cand of valVariants) {
+        if (selectBestOption(el, cand, 8)) {
+          await sleep(150);
+          return true;
+        }
+      }
+      return false;
     }
     if (cType === 'autocomplete') {
       await fillAutocompleteInput(el, valStr);
-      await sleep(220);
+      await sleep(250);
       return true;
     }
     if (cType === 'input' || cType === 'textarea' || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      setNativeValue(el, valStr);
-      await sleep(140);
+      const writeVal = el.type === 'number' && valVariants.find((x) => /^\d+$/.test(x)) ? valVariants.find((x) => /^\d+$/.test(x)) : valStr;
+      setNativeValue(el, writeVal);
+      await sleep(150);
       return true;
     }
-    // Custom dropdown / combobox / button
+    // Custom dropdown / combobox / chevron box
     const before = snapshotVisibleOverlayPopups();
     clickLikeHuman(el);
-    await sleep(340);
+    await sleep(420);
     const opts = collectVisibleDropdownOptions(el, before);
     let best = null;
     let bestScore = 0;
     for (const o of opts) {
-      const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), valStr);
-      if (s > bestScore) {
-        bestScore = s;
-        best = o;
+      const oTxt = (o.innerText || o.textContent || '').trim();
+      for (const cand of valVariants) {
+        const s = scoreTextMatch(oTxt, cand);
+        if (s > bestScore) {
+          bestScore = s;
+          best = o;
+        }
       }
     }
     if (best && bestScore >= 12) {
       clickLikeHuman(best);
-      await sleep(180);
+      await sleep(220);
       return true;
     }
     const activeInp = document.activeElement;
@@ -7828,7 +7873,7 @@
     let bestScript = null;
     let bestScriptScore = 0;
     for (const sc of scripts) {
-      const s = scoreTextMatch(String(sc.field_role || ''), fNorm);
+      const s = matchFieldLabelScore(String(sc.field_role || ''), fNorm);
       if (s > bestScriptScore) {
         bestScriptScore = s;
         bestScript = sc;
@@ -7848,7 +7893,7 @@
       } catch (_e) {}
     }
 
-    // 2. Live DOM label scan (excluding sidebar/nav) -> apply AND auto-compile into vision_script!
+    // 2. Live DOM label scan (including custom React chevron dropdowns, excluding sidebar/nav) -> apply AND auto-compile!
     const candidates = queryAllDeep(
       'input:not([type="hidden"]):not([type="file"]):not([type="password"]), textarea, select, [role="combobox"], [role="listbox"], [role="checkbox"], [aria-haspopup="listbox"]'
     ).filter((el) => {
@@ -7858,8 +7903,21 @@
       }
       return true;
     });
+    // Also add custom React chevron select boxes (Zakupka "Гарантийный срок", "Состояние", etc.)!
+    try {
+      const seenC = new Set(candidates);
+      queryAllDeep('div, span').forEach((d) => {
+        if (seenC.has(d) || d.children.length > 6 || !isVisible(d)) return;
+        if (d.closest && d.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return;
+        const rr = d.getBoundingClientRect();
+        if (rr.height < 26 || rr.height > 66 || rr.width < 110) return;
+        if (hasRightSideChevron(d)) {
+          seenC.add(d);
+          candidates.push(d);
+        }
+      });
+    } catch (_e) {}
 
-    // Also include clickable label-text checkboxes/radios (e.g. "Собственное производство" or "Под заказ")
     const valStr = String(value == null ? '' : value).trim();
     const isBoolLike = /^(true|false|1|0|так|да|ні|нет|галочк|вкл|викл|checked)$/i.test(valStr);
 
@@ -7868,21 +7926,42 @@
     for (const el of candidates) {
       const lbl = String(getCleanFieldLabel(el) || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').trim();
       if (!lbl) continue;
-      let sc = scoreTextMatch(lbl, fieldName);
-      if (isBoolLike && el.tagName === 'INPUT' && el.type === 'checkbox') sc += 8;
+      let sc = matchFieldLabelScore(lbl, fieldName);
+      if (isBoolLike && el.tagName === 'INPUT' && el.type === 'checkbox') sc += 10;
       if (sc > bestScore) {
         bestScore = sc;
         bestEl = el;
       }
     }
 
+    // Special case: checkbox label text (e.g. "Собственное производство") where checkbox is custom div/label
+    if ((!bestEl || bestScore < 42) && isBoolLike) {
+      const cbLabel = queryAllDeep('label, span, div').find((el) => {
+        if (!isVisible(el) || el.children.length > 3) return false;
+        if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return false;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return t.length >= 4 && t.length <= 60 && matchFieldLabelScore(t, fieldName) >= 70;
+      });
+      if (cbLabel) {
+        const cb = cbLabel.querySelector('input[type="checkbox"]') || (cbLabel.parentElement && cbLabel.parentElement.querySelector('input[type="checkbox"]'));
+        const target = cb || cbLabel;
+        const ok = await applyValueToControl(target, value, cb ? 'checkbox' : 'button');
+        if (ok) {
+          compileElementToVisionScript(target, 'click', marketplace, ctx);
+          ctx.history.push(`script[dom-checkbox] «${fieldName}» = ${value}`);
+          return true;
+        }
+      }
+    }
+
     // Special case: radio/button group where the option text itself matches `value` (e.g. "Наличие": "Под заказ")
     if ((!bestEl || bestScore < 42) && valStr.length >= 3 && !isBoolLike) {
+      const valVariants = expandValueSynonyms(valStr);
       const directChoice = queryAllDeep('label, button, [role="radio"], [role="option"], span').find((el) => {
         if (!isVisible(el)) return false;
         if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return false;
         const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-        return t.length >= 3 && t.length <= 45 && scoreTextMatch(t, valStr) >= 75;
+        return t.length >= 3 && t.length <= 45 && valVariants.some((cand) => scoreTextMatch(t, cand) >= 75);
       });
       if (directChoice) {
         directChoice.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -8143,7 +8222,23 @@
       ctx.goal = `${goal}\nЗалишилось заповнити тільки ці поля: ${JSON.stringify(remainingFields)}`;
     }
 
-    // PHASE 3: Fast Vision fallback (2–5s/step) — every successful action auto-compiles into vision_script!
+    // PHASE 3: Fast Vision fallback — every successful action auto-compiles into vision_script!
+    // Pre-scroll to Характеристики block if goal mentions characteristics so Vision immediately sees the empty fields
+    if (!stillOnListPage && /(характер|гарант|состоян|стан|країн|стран|производ|виробництв)/i.test(goal)) {
+      const charHdr = queryAllDeep('h2, h3, h4, div, span').find((el) => {
+        if (!isVisible(el) || el.children.length > 2) return false;
+        if (el.closest && el.closest('aside, nav, header, footer')) return false;
+        return /^(характеристики|параметри|параметры)$/i.test((el.innerText || '').trim());
+      });
+      if (charHdr) {
+        try {
+          charHdr.scrollIntoView({ behavior: 'instant', block: 'start' });
+          await sleep(200);
+        } catch (_e) {}
+      }
+    }
+
+    let emptyDoneRetries = 0;
     for (let step = 0; step < maxSteps; step++) {
       if (window.__cartoAppCancelled) {
         return { ok: false, error: 'Зупинено користувачем.', steps: ctx.history };
@@ -8168,6 +8263,20 @@
             steps: ctx.history,
             url: window.location.href,
           };
+        }
+        // HARD GUARD: NEVER trust Vision saying "done" when 0 real edits were performed!
+        const realEditsCount = ctx.history.filter((h) => !/^scroll\b/i.test(h)).length;
+        if (realEditsCount === 0 && emptyDoneRetries < 2) {
+          emptyDoneRetries++;
+          window.scrollBy({ top: Math.round(window.innerHeight * 0.65), behavior: 'instant' });
+          ctx.history.push('scroll down (жодне поле ще не змінено — шукаю потрібні поля!)');
+          await sleep(350);
+          continue;
+        }
+        if (realEditsCount === 0) {
+          const errMsg = 'Жодне поле на сторінці не було змінено (Зір повернув done без дій).';
+          showHud('AI-Агент (Зір)', `⚠ ${errMsg}`, 'err');
+          return { ok: false, error: errMsg, summary: lastSummary, steps: ctx.history, url: window.location.href };
         }
         const wantsSave = saveAfter || /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
         const alreadyClickedSave = ctx.history.some((h) => /(зберег|сохран|опублік|опублик)/i.test(h));
