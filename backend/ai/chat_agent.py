@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from google import genai
@@ -264,6 +265,8 @@ async def stream_agent_chat(
         "Ти — вбудований AI-асистент CartoApp. Спілкуйся українською у спокійному, діловому, експертному тоні "
         "(без зайвих смайликів). Використовуй структурований markdown (жирний шрифт, нумеровані та марковані списки). "
         "Ти маєш доступ до партій, логів і товарів користувача, а також можеш керувати його відкритим Chrome через `run_browser_task`. "
+        "СУВОРЕ ПРАВИЛО: НІКОЛИ не пиши «Запускаю виконання у браузері» чи «Зараз зроблю» просто текстом без реального виклику інструмента! "
+        "Якщо користувач просить щось зробити на сайті/з карткою/товаром — ОБОВ'ЯЗКОВО одразу виклич `run_browser_task` у цьому ж ході. "
         "ВАЖЛИВО для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари в партії/кабінеті — "
         "опрацюй їх УСІ ПО ЧЕРЗІ, викликаючи `run_browser_task` окремо для кожного товару (відкрив товар → змінив → зберіг і вийшов → перейшов до наступного), "
         "не зупиняйся після першого товару! Якщо вказано один конкретний товар — міняй лише його."
@@ -303,6 +306,7 @@ async def stream_agent_chat(
             round_actions: list[str] = []
             try:
                 # Tool-calling loop (up to 60 rounds so bulk edits of 10–100+ items run uninterrupted)
+                forced_tool_once = False
                 for _round in range(60):
                     if user_id in _ACTIVE_CANCELS:
                         final_text = "Зупинено користувачем."
@@ -320,8 +324,41 @@ async def stream_agent_chat(
                         break
                     fcalls = list(getattr(resp, "function_calls", None) or [])
                     if not fcalls:
-                        final_text = (resp.text or "").strip()
-                        break
+                        draft_txt = (resp.text or "").strip()
+                        # If the model promised to run in the browser (or user asked for an action) without calling a tool on round 0,
+                        # force a real function_call right now so it NEVER fakes execution!
+                        action_intent = bool(
+                            re.search(
+                                r"(запускаю\s+виконання|виконую\s+в\s+браузер|зараз\s+зробл|переходжу|застосовую)",
+                                draft_txt,
+                                re.I,
+                            )
+                            or re.search(
+                                r"(зроб|виправ|поміня|змін|відкри|зайд|постав|додай|продовж|картк|товар|характер|наявн|заказ|zakupka|shafa|prom|rozetka|olx)",
+                                message or "",
+                                re.I,
+                            )
+                        )
+                        if _round == 0 and not forced_tool_once and action_intent:
+                            forced_tool_once = True
+                            force_cfg = types.GenerateContentConfig(
+                                system_instruction=system_instruction,
+                                tools=tools,
+                                tool_config=types.ToolConfig(
+                                    function_calling_config=types.FunctionCallingConfig(mode="ANY")
+                                ),
+                                temperature=0.3,
+                            )
+                            resp = await asyncio.to_thread(
+                                client.models.generate_content,
+                                model=model_name,
+                                contents=round_contents,
+                                config=force_cfg,
+                            )
+                            fcalls = list(getattr(resp, "function_calls", None) or [])
+                        if not fcalls:
+                            final_text = (resp.text or "").strip()
+                            break
 
                     cand_content = resp.candidates[0].content if resp.candidates else None
                     if cand_content:
