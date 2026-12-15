@@ -72,8 +72,10 @@ def _task_instructions(task: str) -> str:
             "Коли виправляти більше нічого — status=\"done\"."
         )
     return (
-        "ЗАВДАННЯ: виконай мету користувача на цій сторінці, крок за кроком. Поверни 1–3 наступні дії. "
-        "Коли мета досягнута — status=\"done\"."
+        "ЗАВДАННЯ: виконай мету користувача на цій сторінці, крок за кроком. За один крок можеш повернути до 5 дій "
+        "(щоб заповнити одразу кілька видимих полів без зайвих скріншотів). "
+        "ВАЖЛИВО: якщо в меті сказано зберегти або вийти — ОБОВ'ЯЗКОВО знайди й натисни кнопку «Зберегти / Зберегти та вийти / "
+        "Сохранить / Сохранить и выйти / Опублікувати» (за потреби прокрути сторінку), і тільки після цього повертай status=\"done\"."
     )
 
 
@@ -127,7 +129,7 @@ def _sanitize_result(raw: dict[str, Any], elements: list[dict[str, Any]]) -> dic
     if status not in _ALLOWED_STATUS:
         status = "unknown"
     actions_out: list[dict[str, Any]] = []
-    for a in (raw.get("actions") or [])[:3]:
+    for a in (raw.get("actions") or [])[:5]:
         if not isinstance(a, dict):
             continue
         act = str(a.get("action") or "").strip().lower()

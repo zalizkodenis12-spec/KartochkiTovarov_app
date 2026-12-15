@@ -7052,11 +7052,19 @@
       }
       await sleep(stepDelay);
 
-      // 8.1 👁 Vision check: look at the REAL screen and fill what the script missed / failed to apply
+      // 8.1 👁 Vision check: on card #1 (or when specs failed verification), look at the REAL screen.
+      // Once this domain+marketplace is verified in the session/memory, skip redundant screenshots on cards #2+ for 10x speed!
+      const domainKey = `${domain}|${marketplace}`;
+      const alreadyVerifiedDomain = Boolean(
+        (window.__cartoAppDomainVerified && window.__cartoAppDomainVerified[domainKey]) ||
+          (lessonsApplied.length >= 2 && (window.__cartoAppUnverifiedSpecs || []).length === 0)
+      );
       if (specsMode === 'auto_vision' && visionOn) {
         const unverified = window.__cartoAppUnverifiedSpecs || [];
         if (unverified.length) warnings.push(`Не підтвердились після кліку: ${unverified.join(', ')} — перевіряю зором`);
-        await visionVerifyCharacteristics(card, marketplace, filled, warnings);
+        if (!alreadyVerifiedDomain || unverified.length > 0) {
+          await visionVerifyCharacteristics(card, marketplace, filled, warnings);
+        }
       }
     }
 
@@ -7369,6 +7377,8 @@
     // Layer D (Part 3): ON SAVE SUCCESS — PASSIVE BACKGROUND SELF-LEARNING (`AGENT_LEARN`)
     // Observes verified working selectors & winning rubric path silently on EVERY successful save!
     if (saveConfirmed) {
+      window.__cartoAppDomainVerified = window.__cartoAppDomainVerified || {};
+      window.__cartoAppDomainVerified[`${domain}|${marketplace}`] = true;
       const livePassive = collectPassiveSuccessLessons(domain, card, filled);
       const passiveLessons = livePassive.length >= preSavePassiveLessons.length ? livePassive : preSavePassiveLessons;
       if (passiveLessons.length > 0) {
@@ -7672,11 +7682,25 @@
       }
       lastSummary = look.summary || lastSummary;
       if (look.status === 'done' || !look.actions || look.actions.length === 0) {
+        // Safety net: if the user's goal asked to save/publish and Vision didn't click Save yet, click it now!
+        const wantsSave = /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
+        const alreadyClickedSave = ctx.history.some((h) => /(зберег|сохран|опублік|опублик)/i.test(h));
+        if (wantsSave && !alreadyClickedSave) {
+          const saveBtn = findSubmitButton('publish') || findSubmitButton('draft');
+          if (saveBtn) {
+            suppressBeforeUnload();
+            clickLikeHuman(saveBtn);
+            ctx.history.push(`click «${(saveBtn.innerText || saveBtn.value || 'Зберегти').trim()}»`);
+            await sleep(900);
+            await autoConfirmSaveModal();
+            await autoSkipPromoUpsell();
+          }
+        }
         showHud('AI-Агент (Зір)', `✓ ${lastSummary || 'Готово!'}`, 'ok');
         return { ok: true, summary: lastSummary || 'Виконано.', steps: ctx.history, url: window.location.href };
       }
       await executeVisionActions(look.actions, look.map, ctx);
-      await sleep(500);
+      await sleep(250);
     }
     return { ok: true, summary: lastSummary || 'Досягнуто ліміт кроків.', steps: ctx.history, url: window.location.href };
   };
