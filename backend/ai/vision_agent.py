@@ -199,26 +199,22 @@ def _shrink_screenshot(image_bytes: bytes, max_width: int = 1100) -> bytes:
 def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: bytes) -> str:
     from google import genai
 
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=12000))
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=18000))
     fast_image = _shrink_screenshot(image_bytes)
+    fallback_config = types.GenerateContentConfig(
+        temperature=0.15,
+        max_output_tokens=600,
+        response_mime_type="application/json",
+    )
     try:
         config = types.GenerateContentConfig(
             temperature=0.15,
-            max_output_tokens=512,
+            max_output_tokens=600,
             response_mime_type="application/json",
             thinking_config=types.ThinkingConfig(thinking_budget=0),
         )
     except Exception:
-        config = types.GenerateContentConfig(
-            temperature=0.15,
-            max_output_tokens=512,
-            response_mime_type="application/json",
-        )
-    fallback_config = types.GenerateContentConfig(
-        temperature=0.15,
-        max_output_tokens=512,
-        response_mime_type="application/json",
-    )
+        config = fallback_config
     primary_model = (model_name or "gemini-3.8-flash").strip()
     if primary_model == "gemini-2.5-flash":
         primary_model = "gemini-3.8-flash"
@@ -232,15 +228,18 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
     ]
     last_exc: Exception | None = None
     for target_model in fallback_chain:
+        model_cfg = config
         for attempt in range(2):
             try:
-                resp = client.models.generate_content(model=target_model, contents=contents, config=config)
+                resp = client.models.generate_content(model=target_model, contents=contents, config=model_cfg)
                 return (resp.text or "").strip()
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 err_l = str(exc).lower()
-                if "thinking" in err_l and config is not fallback_config:
-                    config = fallback_config
+                if model_cfg is not fallback_config and any(
+                    tok in err_l for tok in ("thinking", "budget", "invalid_argument", "400")
+                ):
+                    model_cfg = fallback_config
                     continue
                 if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
                     time.sleep(0.8)
@@ -281,7 +280,7 @@ async def run_vision_step(
     goal: str = "",
     history: list[str] | None = None,
     viewport: dict[str, Any] | None = None,
-    timeout_sec: float = 16.0,
+    timeout_sec: float = 28.0,
 ) -> dict[str, Any]:
     b64 = (screenshot_b64 or "").split(",", 1)[-1]
     try:

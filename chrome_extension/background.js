@@ -1315,7 +1315,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           history: Array.isArray(msg.history) ? msg.history.map(String) : [],
           viewport: msg.viewport || {},
         },
-        20000
+        30000
       );
       sendResponse(resp);
     })();

@@ -6492,7 +6492,7 @@
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const baseSel =
-      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]), select, textarea, button, ' +
+      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]), select, textarea, button, a[href], ' +
       '[role="combobox"], [role="option"], [role="button"], [role="checkbox"], [role="radio"], [role="menuitem"], ' +
       '[contenteditable="true"], [aria-haspopup]';
     const popupSel =
@@ -7906,6 +7906,41 @@
     return false;
   }
 
+  function normalizeProductTokens(str) {
+    const raw = String(str || '')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+    const stop = new Set(['під', 'под', 'для', 'на', 'та', 'по', 'із', 'від', 'до', 'це', 'той', 'цю', 'про', 'версія', 'версия', 'товар', 'товару', 'товарів']);
+    const out = [];
+    for (const w of raw) {
+      if (stop.has(w)) continue;
+      if (/^(інст|инст|inst)/i.test(w)) out.push('instagram');
+      else if (/^(фейсб|faceb)/i.test(w)) out.push('facebook');
+      else if (/^(гугл|googl)/i.test(w)) out.push('google');
+      else if (/^(тікт|тикт|tikt)/i.test(w)) out.push('tiktok');
+      else if (/^(телегр|telegr)/i.test(w)) out.push('telegram');
+      else if (/^(прямокут|прямоугол)/i.test(w)) out.push('rect');
+      else if (/^(квадрат)/i.test(w)) out.push('square');
+      else if (/^(кругл)/i.test(w)) out.push('round');
+      else if (/^(англ|english)/i.test(w)) out.push('english');
+      else if (/^(україн|украин|укр)/i.test(w)) out.push('ukrainian');
+      else if (/^(чорн|черн|black)/i.test(w)) out.push('black');
+      else if (/^(біл|бел|white)/i.test(w)) out.push('white');
+      else if (/^(син|blue)/i.test(w)) out.push('blue');
+      else if (/^(червон|красн|red)/i.test(w)) out.push('red');
+      else if (/^(меню|menu)/i.test(w)) out.push('menu');
+      else if (/^(відгук|отзыв|review)/i.test(w)) out.push('review');
+      else if (/^(картк|карточк|card)/i.test(w)) out.push('card');
+      else if (/^(візит|визит)/i.test(w)) out.push('visitka');
+      else if (/^(наклейк|стікер|стикер)/i.test(w)) out.push('sticker');
+      else if (/^(табличк|стенд|підставк|подставк)/i.test(w)) out.push('stand');
+      else out.push(w.length > 5 ? w.slice(0, 5) : w);
+    }
+    return Array.from(new Set(out));
+  }
+
   async function findProductLinkInDom(query) {
     const q = String(query || '').trim();
     if (!q) return null;
@@ -7944,19 +7979,18 @@
       await sleep(250);
     }
 
-    const qWords = q
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
-      .split(/\s+/)
-      .filter((w) => w.length >= 2);
+    const qTokens = normalizeProductTokens(q);
+    const ignoreLinkRx =
+      /^(создать\s+вариант|створити\s+варіант|скидка|знижка|в\s+наличии|в\s+наявності|под\s+заказ|під\s+замовлення|нет\s+метки|немає\s+мітки|новинка|очистка\s+удаленн|изменение\s+рубрик|фильтры|действия|добавить\s+товар|додати\s+товар)$/i;
 
-    const links = queryAllDeep(
-      'a[href*="/edit/" i], a[href*="/tovary-foto/" i], a[href*="/product/" i], a[href*="/goods/" i], a[href*="/obyavlenie/" i], a[href*="/uk/p/" i], a[href*="/p/" i], table tbody tr a'
-    ).filter((el) => {
+    // Scan ALL visible links in the main content area (not just narrow href patterns!)
+    const links = queryAllDeep('a[href]').filter((el) => {
       if (!isVisible(el)) return false;
       if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return false;
       const href = String(el.getAttribute('href') || '');
       if (!href || href === '#' || /^javascript:/i.test(href) || /\/(new|create|add)\/?$/i.test(href)) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (t.length < 4 || t.length > 220 || ignoreLinkRx.test(t)) return false;
       return true;
     });
 
@@ -7964,20 +7998,27 @@
     let bestScore = 0;
     let bestTitle = '';
     for (const a of links) {
-      const row = a.closest('tr, [data-product-id], [data-item-id], .product-row, .b-product-list__item, .goods-item');
-      const txt = String(a.innerText || a.textContent || a.getAttribute('title') || (row && row.innerText) || '')
+      const txt = String(a.innerText || a.textContent || a.getAttribute('title') || '')
         .split('\n')[0]
         .replace(/\s+/g, ' ')
         .trim();
       if (txt.length < 4) continue;
-      let sc = scoreTextMatch(txt, q);
-      const txtL = txt.toLowerCase();
-      let wordHits = 0;
-      for (const w of qWords) {
-        if (txtL.includes(w)) wordHits++;
+      const tTokens = normalizeProductTokens(txt);
+      const tSet = new Set(tTokens);
+      let hits = 0;
+      for (const qt of qTokens) {
+        if (tSet.has(qt) || tTokens.some((tt) => tt.startsWith(qt) || qt.startsWith(tt))) {
+          hits++;
+        }
       }
-      if (qWords.length > 0) sc += Math.round((wordHits / qWords.length) * 45);
-      if (/\/edit\//i.test(a.getAttribute('href') || '')) sc += 12;
+      let sc = scoreTextMatch(txt, q);
+      if (qTokens.length > 0) {
+        sc += Math.round((hits / qTokens.length) * 85);
+      }
+      const hrefL = String(a.getAttribute('href') || '').toLowerCase();
+      if (/\/(edit|tovary-foto|product|goods|obyavlenie)\b/.test(hrefL)) sc += 15;
+      // Penalize category/rubric breadcrumb links
+      if (/\/(rubriki|categories|category|folder)\b/.test(hrefL)) sc -= 40;
       if (sc > bestScore) {
         bestScore = sc;
         bestLink = a;
@@ -7985,7 +8026,7 @@
       }
     }
 
-    if (bestLink && bestScore >= 45) {
+    if (bestLink && bestScore >= 40) {
       try {
         const abs = new URL(bestLink.getAttribute('href'), window.location.href).href;
         return { need_navigate: abs, title: bestTitle };
@@ -8012,7 +8053,8 @@
     const ctx = { card: {}, marketplace, goal, history: [], compiledLessons: [], allowDangerous: true };
     let lastSummary = '';
 
-    // PHASE 1: Instant DOM Product Opener (0 tokens, < 0.5s, never touches sidebar menu!)
+    // PHASE 1: Instant DOM Product Opener (0 tokens, < 0.5s, UK/RU/EN synonym matching, never touches sidebar menu!)
+    let stillOnListPage = false;
     if (productQuery) {
       showHud('AI-Агент (Скрипт)', `Шукаю товар «${productQuery.slice(0, 48)}»...`, 'info');
       const found = await findProductLinkInDom(productQuery);
@@ -8020,11 +8062,14 @@
         showHud('AI-Агент (Скрипт)', `Відкриваю товар: ${(found.title || productQuery).slice(0, 50)}`, 'ok');
         return { ok: true, need_navigate: found.need_navigate, summary: `Переходжу до товару: ${found.title || productQuery}` };
       }
+      if (!found) {
+        stillOnListPage = /\/(tovary-foto|product|goods|myaccount|clothes)\/?(\?.*)?$/i.test(window.location.pathname);
+      }
     }
 
-    // PHASE 2: Compiled DOM Playbook Executor (executes known & label-matched fields in ~1s without Vision!)
+    // PHASE 2: Compiled DOM Playbook Executor (ONLY on edit/form page — NEVER on products list page!)
     const remainingFields = {};
-    const updateEntries = Object.entries(fieldUpdates);
+    const updateEntries = stillOnListPage ? [] : Object.entries(fieldUpdates);
     if (updateEntries.length > 0) {
       showHud('AI-Агент (Скрипт)', `Застосовую скрипт (${updateEntries.length} полів)...`, 'info');
       for (const [k, v] of updateEntries) {
