@@ -495,6 +495,9 @@ const MARKETPLACE_DOMAIN_RE = {
 async function handleVisionTask(msg) {
   const goal = String(msg.goal || '').trim();
   const marketplace = String(msg.marketplace || 'universal').toLowerCase();
+  const productQuery = String(msg.product_query || '').trim();
+  const fieldUpdates = msg.field_updates && typeof msg.field_updates === 'object' ? msg.field_updates : {};
+  const saveAfter = Boolean(msg.save_after);
   const domainRe = MARKETPLACE_DOMAIN_RE[marketplace] || null;
   let startUrl = String(msg.start_url || '').trim();
   const maxSteps = Math.max(1, Math.min(15, Number(msg.max_steps) || 10));
@@ -581,20 +584,73 @@ async function handleVisionTask(msg) {
   }
   workingTabId = tab.id;
   await chrome.tabs.update(tab.id, { active: true });
-  await sleep(300);
+  await sleep(250);
 
-  await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['autofill_engine.js'] });
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: (data) => {
-      if (typeof window.__cartoAppRunVisionGoal !== 'function') {
-        return { ok: false, error: 'autofill_engine не підтримує __cartoAppRunVisionGoal.' };
+  // If we need to open a specific product by name, and the reused tab is on an unrelated /new/ or /edit/ page,
+  // navigate THAT SAME tab back to the products list URL (never opening extra duplicate tabs!).
+  if (productQuery && startUrl && tab.url && /\/(new|create|add|edit)\b/i.test(tab.url)) {
+    const curBase = normalizeUrlNoHash(tab.url);
+    const listBase = normalizeUrlNoHash(startUrl);
+    if (curBase !== listBase) {
+      tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: startUrl, active: true }));
+      tab = await waitForTabComplete(tab.id, 20000, true);
+    }
+  }
+
+  let domain = '';
+  try {
+    domain = new URL(tab.url || startUrl || 'https://localhost').hostname.replace(/^www\./i, '');
+  } catch (_e) {}
+  let learnedScripts = [];
+  if (domain) {
+    try {
+      const mem = await getRunnerApi(
+        `/api/runner/agent-memory?domain=${encodeURIComponent(domain)}&marketplace=${encodeURIComponent(marketplace)}`,
+        6000
+      );
+      if (mem && Array.isArray(mem.lessons)) {
+        learnedScripts = mem.lessons;
       }
-      return window.__cartoAppRunVisionGoal(data);
-    },
-    args: [{ goal, marketplace, maxSteps }],
-  });
-  return (results && results[0] && results[0].result) || { ok: false, error: 'Порожня відповідь вкладки.' };
+    } catch (_e) {}
+  }
+
+  // Navigation-aware execution loop (up to 3 hops, e.g. list -> product edit page -> done)
+  let navigatedForProduct = false;
+  let finalResult = { ok: false, error: 'Порожня відповідь вкладки.' };
+  for (let hop = 0; hop < 3; hop++) {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['autofill_engine.js'] });
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (data) => {
+        if (typeof window.__cartoAppRunVisionGoal !== 'function') {
+          return { ok: false, error: 'autofill_engine не підтримує __cartoAppRunVisionGoal.' };
+        }
+        return window.__cartoAppRunVisionGoal(data);
+      },
+      args: [
+        {
+          goal,
+          marketplace,
+          maxSteps,
+          productQuery: navigatedForProduct ? '' : productQuery,
+          fieldUpdates,
+          saveAfter,
+          learnedScripts,
+        },
+      ],
+    });
+    finalResult = (results && results[0] && results[0].result) || { ok: false, error: 'Порожня відповідь вкладки.' };
+    if (finalResult && finalResult.need_navigate) {
+      const nextUrl = String(finalResult.need_navigate);
+      navigatedForProduct = true;
+      tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: nextUrl, active: true }));
+      tab = await waitForTabComplete(tab.id, 22000, true);
+      await sleep(300);
+      continue;
+    }
+    break;
+  }
+  return finalResult;
 }
 
 async function handleLaunchTab(startUrl) {
@@ -1259,9 +1315,30 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           history: Array.isArray(msg.history) ? msg.history.map(String) : [],
           viewport: msg.viewport || {},
         },
-        40000
+        20000
       );
       sendResponse(resp);
+    })();
+    return true;
+  }
+
+  // Self-compiling DOM Playbook: persist learned control structure (selector + role + type) to Neon DB
+  if (msg.type === 'SAVE_VISION_SCRIPT') {
+    (async () => {
+      try {
+        const resp = await postRunnerApi(
+          '/api/runner/agent-learn',
+          {
+            domain: String(msg.domain || ''),
+            marketplace: String(msg.marketplace || 'universal'),
+            lessons: Array.isArray(msg.lessons) ? msg.lessons : [],
+          },
+          8000
+        );
+        sendResponse(resp);
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+      }
     })();
     return true;
   }

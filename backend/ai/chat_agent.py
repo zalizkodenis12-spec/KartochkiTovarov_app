@@ -88,6 +88,18 @@ def _build_tools() -> list[types.Tool]:
                         type=types.Type.STRING,
                         description="Назва маркетплейсу: shafa, prom, rozetka, zakupka, olx, horoshop, bigl, opencart, universal.",
                     ),
+                    "product_query": types.Schema(
+                        type=types.Type.STRING,
+                        description="Назва (або частина назви) конкретного товару, який треба знайти й відкрити у списку товарів маркетплейсу (без зайвих слів).",
+                    ),
+                    "field_updates_json": types.Schema(
+                        type=types.Type.STRING,
+                        description='JSON-обʼєкт пар "Назва поля": "Значення" для миттєвого скрипта (напр. {"Гарантийный срок": "1 мес.", "Собственное производство": "true", "Состояние": "новый", "Страна производства": "Україна", "Наличие": "Под заказ", "Срок доставки": "3"}).',
+                    ),
+                    "save_after": types.Schema(
+                        type=types.Type.BOOLEAN,
+                        description="true, якщо після заповнення/змін потрібно зберегти картку товару.",
+                    ),
                 },
                 required=["goal"],
             ),
@@ -230,6 +242,21 @@ async def _exec_tool(
         goal = str(args.get("goal") or "").strip()
         start_url = str(args.get("start_url") or "").strip()
         mp = str(args.get("marketplace") or "universal").strip().lower()
+        product_query = str(args.get("product_query") or "").strip()
+        save_after = bool(args.get("save_after", False))
+        field_updates: dict[str, Any] = {}
+        raw_fu = args.get("field_updates_json") or args.get("field_updates")
+        if isinstance(raw_fu, dict):
+            field_updates = raw_fu
+        elif isinstance(raw_fu, str) and raw_fu.strip():
+            try:
+                parsed_fu = json.loads(raw_fu)
+                if isinstance(parsed_fu, dict):
+                    field_updates = parsed_fu
+            except Exception:
+                pass
+        if not save_after and re.search(r"(зберег|сохран|опублік|опублик|закри|выйт|вийти)", goal, re.I):
+            save_after = True
         has_explicit_url = start_url.lower().startswith(("http://", "https://"))
         is_web_search = bool(
             re.search(
@@ -265,6 +292,9 @@ async def _exec_tool(
                 start_url=start_url,
                 marketplace=mp,
                 max_steps=12,
+                product_query=product_query,
+                field_updates=field_updates,
+                save_after=save_after,
             )
             return label, res
         except Exception as exc:  # noqa: BLE001
@@ -352,8 +382,9 @@ async def stream_agent_chat(
         "1) НІКОЛИ не пиши «Запускаю виконання у браузері» чи «Зараз зроблю» просто текстом без реального виклику інструмента! "
         "Якщо користувач просить щось зробити на сайті/з карткою/товаром — ОБОВ'ЯЗКОВО одразу виклич інструмент у цьому ж ході. "
         "2) Якщо користувач посилається на партію, лог, маркетплейс або інший товар — спершу за потреби перевір `list_batches` / `get_batch_details`, щоб знати точний маркетплейс і назви товарів. "
-        "3) Викликаючи `run_browser_task`: для роботи з маркетплейсом ЗАВЖДИ вказуй `marketplace` (`zakupka`, `shafa`, `prom`, `olx`, `rozetka` тощо) "
-        "і `start_url` кабінету; якщо ж треба знайти інформацію на сторонньому сайті, у Google чи на сайті постачальника — вказуй `marketplace=\"universal\"` і точний `start_url` того сайту/пошуку! "
+        "3) Викликаючи `run_browser_task`: для роботи з маркетплейсом ЗАВЖДИ вказуй `marketplace` (`zakupka`, `shafa`, `prom`, `olx`, `rozetka` тощо), "
+        "`start_url` кабінету, `product_query` (назва товару, який треба відкрити), `field_updates_json` (точний JSON полів і значень, щоб виконав швидкий скомпільований скрипт за 2 сек без зайвого зору!) і `save_after=true`; "
+        "якщо ж треба знайти інформацію на сторонньому сайті, у Google чи на сайті постачальника — вказуй `marketplace=\"universal\"` і точний `start_url` того сайту/пошуку! "
         "4) Для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари в партії/кабінеті — "
         "опрацюй їх УСІ ПО ЧЕРЗІ, викликаючи `run_browser_task` окремо для кожного товару (відкрив товар → змінив → зберіг і вийшов → перейшов до наступного), "
         "не зупиняйся після першого товару! Якщо вказано один конкретний товар — міняй лише його."

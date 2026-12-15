@@ -238,6 +238,9 @@ class RunnerHub:
         start_url: str = "",
         marketplace: str = "universal",
         max_steps: int = 8,
+        product_query: str = "",
+        field_updates: dict[str, Any] | None = None,
+        save_after: bool = False,
         timeout_sec: float = 150.0,
     ) -> dict[str, Any]:
         runner = self._runners.get(license_id)
@@ -256,6 +259,9 @@ class RunnerHub:
                     "start_url": start_url,
                     "marketplace": marketplace,
                     "max_steps": max_steps,
+                    "product_query": product_query,
+                    "field_updates": field_updates or {},
+                    "save_after": bool(save_after),
                 }
             )
             return await asyncio.wait_for(fut, timeout=timeout_sec)

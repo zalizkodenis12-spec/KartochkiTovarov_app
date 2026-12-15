@@ -115,14 +115,16 @@
       Object.assign(hud.style, {
         position: 'fixed',
         right: '20px',
-        bottom: '20px',
+        bottom: '22px',
         zIndex: '2147483647',
-        minWidth: '310px',
-        maxWidth: '430px',
+        minWidth: '300px',
+        maxWidth: '420px',
+        maxHeight: '160px',
+        overflowY: 'auto',
         background: '#0f172a',
         color: '#ffffff',
         borderRadius: '16px',
-        padding: '14px 18px',
+        padding: '12px 16px',
         boxShadow: '0 16px 40px rgba(0,0,0,0.35)',
         border: '2px solid #0080ff',
         fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
@@ -6522,6 +6524,7 @@
       if (!el || seen.has(el)) continue;
       seen.add(el);
       if (el.closest && el.closest('#__cartoapp_live_hud, #__cartoapp_vision_overlay, #__cartoapp_manual_panel')) continue;
+      if (!scopeEl && el.closest && el.closest('aside, nav, [class*="sidebar" i], [class*="left-menu" i]')) continue;
       if (!isVisible(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.bottom < 0 || r.right < 0 || r.top > vh || r.left > vw) continue;
@@ -6726,6 +6729,9 @@
         el.dispatchEvent(new KeyboardEvent('keyup', evOpts));
       }
       history.push(`${a.action} [${a.id || `${a.x},${a.y}`}] «${elTxt}» ${a.text ? `= ${a.text}` : ''}`.trim());
+      try {
+        compileElementToVisionScript(el, a.action, ctx.marketplace || 'universal', ctx);
+      } catch (_e) {}
       done++;
       await sleep(150);
     }
@@ -7662,20 +7668,408 @@
       };
     }
   };
+  function buildStableSelector(el) {
+    if (!el || !el.tagName) return '';
+    const tag = el.tagName.toLowerCase();
+    const id = el.getAttribute('id') || '';
+    if (id && id.length <= 64 && !/^\d+$/.test(id) && !/[a-f0-9]{8,}/i.test(id)) {
+      try {
+        if (document.querySelectorAll(`#${CSS.escape(id)}`).length === 1) return `#${CSS.escape(id)}`;
+      } catch (_e) {}
+    }
+    const dt = el.getAttribute('data-testid') || el.getAttribute('data-test') || el.getAttribute('data-qa') || '';
+    if (dt) {
+      const s = `${tag}[data-testid="${dt.replace(/"/g, '\\"')}"]`;
+      try {
+        if (document.querySelectorAll(s).length === 1) return s;
+      } catch (_e) {}
+    }
+    const name = el.getAttribute('name') || '';
+    if (name && name.length <= 80) {
+      const s = `${tag}[name="${name.replace(/"/g, '\\"')}"]`;
+      try {
+        if (document.querySelectorAll(s).length === 1) return s;
+      } catch (_e) {}
+    }
+    const ph = el.getAttribute('placeholder') || '';
+    if (ph && ph.length >= 3 && ph.length <= 70) {
+      const s = `${tag}[placeholder="${ph.replace(/"/g, '\\"')}"]`;
+      try {
+        if (document.querySelectorAll(s).length === 1) return s;
+      } catch (_e) {}
+    }
+    const aria = el.getAttribute('aria-label') || '';
+    if (aria && aria.length >= 2 && aria.length <= 70) {
+      const s = `${tag}[aria-label="${aria.replace(/"/g, '\\"')}"]`;
+      try {
+        if (document.querySelectorAll(s).length === 1) return s;
+      } catch (_e) {}
+    }
+    return '';
+  }
+
+  function detectControlType(el) {
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'select') return 'select';
+    if (tag === 'input') {
+      const t = (el.type || 'text').toLowerCase();
+      if (t === 'checkbox') return 'checkbox';
+      if (t === 'radio') return 'radio';
+      const ph = String(el.getAttribute('placeholder') || '');
+      if (/(почніть|начните|пошук|поиск|search|введіть|введите)/i.test(ph) || el.getAttribute('role') === 'combobox') {
+        return 'autocomplete';
+      }
+      return 'input';
+    }
+    if (tag === 'textarea') return 'textarea';
+    if (tag === 'button' || tag === 'a' || el.getAttribute('role') === 'button') return 'button';
+    return 'custom_dropdown';
+  }
+
+  function compileElementToVisionScript(el, action, marketplace, ctx) {
+    if (!el || !el.tagName) return;
+    const role = String(getCleanFieldLabel(el) || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100);
+    const selector = buildStableSelector(el);
+    if (!role || (!selector && role.length < 3)) return;
+    const domain = (window.location.hostname || '').replace(/^www\./i, '');
+    if (!domain) return;
+    const controlType = detectControlType(el);
+    const lesson = {
+      rule_type: 'vision_script',
+      field_role: role.toLowerCase(),
+      selector_hint: selector,
+      fix_action: { control_type: controlType, action: String(action || 'click'), label: role },
+      note: `Compiled script for "${role}" (${controlType})`,
+      succeeded: true,
+    };
+    if (ctx && Array.isArray(ctx.compiledLessons)) {
+      ctx.compiledLessons.push(role);
+    }
+    askBackground({ type: 'SAVE_VISION_SCRIPT', domain, marketplace, lessons: [lesson] }).catch(() => {});
+  }
+
+  async function applyValueToControl(el, rawVal, controlTypeHint = '') {
+    if (!el || !el.isConnected) return false;
+    const valStr = String(rawVal == null ? '' : rawVal).trim();
+    const cType = controlTypeHint || detectControlType(el);
+    try {
+      el.scrollIntoView({ behavior: 'instant', block: 'center' });
+    } catch (_e) {}
+    highlightAiEl(el);
+
+    if (cType === 'checkbox') {
+      const wantChecked = !/^(false|0|ні|нет|off|unchecked|прибрати|зняти)$/i.test(valStr);
+      if (Boolean(el.checked) !== wantChecked) {
+        clickLikeHuman(el);
+        await sleep(160);
+      }
+      return true;
+    }
+    if (cType === 'radio') {
+      if (!el.checked) {
+        clickLikeHuman(el);
+        await sleep(160);
+      }
+      return true;
+    }
+    if (cType === 'select' || el.tagName === 'SELECT') {
+      const ok = selectBestOption(el, valStr, 8);
+      await sleep(140);
+      return Boolean(ok);
+    }
+    if (cType === 'autocomplete') {
+      await fillAutocompleteInput(el, valStr);
+      await sleep(220);
+      return true;
+    }
+    if (cType === 'input' || cType === 'textarea' || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      setNativeValue(el, valStr);
+      await sleep(140);
+      return true;
+    }
+    // Custom dropdown / combobox / button
+    const before = snapshotVisibleOverlayPopups();
+    clickLikeHuman(el);
+    await sleep(340);
+    const opts = collectVisibleDropdownOptions(el, before);
+    let best = null;
+    let bestScore = 0;
+    for (const o of opts) {
+      const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), valStr);
+      if (s > bestScore) {
+        bestScore = s;
+        best = o;
+      }
+    }
+    if (best && bestScore >= 12) {
+      clickLikeHuman(best);
+      await sleep(180);
+      return true;
+    }
+    const activeInp = document.activeElement;
+    if (activeInp && activeInp.tagName === 'INPUT' && isVisible(activeInp)) {
+      await fillAutocompleteInput(activeInp, valStr);
+      return true;
+    }
+    return false;
+  }
+
+  async function applyFieldUpdateByDom(fieldName, value, learnedScripts, marketplace, ctx) {
+    const fNorm = String(fieldName || '').toLowerCase().trim();
+    if (!fNorm) return false;
+
+    // 1. Try compiled vision_script rules first (0ms lookup!)
+    const scripts = (Array.isArray(learnedScripts) ? learnedScripts : []).filter(
+      (l) => l && (l.rule_type === 'vision_script' || l.rule_type === 'selector_map')
+    );
+    let bestScript = null;
+    let bestScriptScore = 0;
+    for (const sc of scripts) {
+      const s = scoreTextMatch(String(sc.field_role || ''), fNorm);
+      if (s > bestScriptScore) {
+        bestScriptScore = s;
+        bestScript = sc;
+      }
+    }
+    if (bestScript && bestScriptScore >= 45 && bestScript.selector_hint) {
+      try {
+        const el = document.querySelector(bestScript.selector_hint);
+        if (el && isVisible(el)) {
+          const hintType = (bestScript.fix_action && bestScript.fix_action.control_type) || '';
+          const ok = await applyValueToControl(el, value, hintType);
+          if (ok) {
+            ctx.history.push(`script[cached] «${fieldName}» = ${value}`);
+            return true;
+          }
+        }
+      } catch (_e) {}
+    }
+
+    // 2. Live DOM label scan (excluding sidebar/nav) -> apply AND auto-compile into vision_script!
+    const candidates = queryAllDeep(
+      'input:not([type="hidden"]):not([type="file"]):not([type="password"]), textarea, select, [role="combobox"], [role="listbox"], [role="checkbox"], [aria-haspopup="listbox"]'
+    ).filter((el) => {
+      if (!isVisible(el)) return false;
+      if (el.closest && el.closest('#__cartoapp_live_hud, #__cartoapp_vision_overlay, aside, nav, header, footer, [class*="sidebar" i]')) {
+        return false;
+      }
+      return true;
+    });
+
+    // Also include clickable label-text checkboxes/radios (e.g. "Собственное производство" or "Под заказ")
+    const valStr = String(value == null ? '' : value).trim();
+    const isBoolLike = /^(true|false|1|0|так|да|ні|нет|галочк|вкл|викл|checked)$/i.test(valStr);
+
+    let bestEl = null;
+    let bestScore = 0;
+    for (const el of candidates) {
+      const lbl = String(getCleanFieldLabel(el) || el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').trim();
+      if (!lbl) continue;
+      let sc = scoreTextMatch(lbl, fieldName);
+      if (isBoolLike && el.tagName === 'INPUT' && el.type === 'checkbox') sc += 8;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestEl = el;
+      }
+    }
+
+    // Special case: radio/button group where the option text itself matches `value` (e.g. "Наличие": "Под заказ")
+    if ((!bestEl || bestScore < 42) && valStr.length >= 3 && !isBoolLike) {
+      const directChoice = queryAllDeep('label, button, [role="radio"], [role="option"], span').find((el) => {
+        if (!isVisible(el)) return false;
+        if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return false;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return t.length >= 3 && t.length <= 45 && scoreTextMatch(t, valStr) >= 75;
+      });
+      if (directChoice) {
+        directChoice.scrollIntoView({ behavior: 'instant', block: 'center' });
+        highlightAiEl(directChoice);
+        clickLikeHuman(directChoice);
+        await sleep(220);
+        compileElementToVisionScript(directChoice, 'click', marketplace, ctx);
+        ctx.history.push(`script[dom-choice] «${fieldName}» -> «${valStr}»`);
+        return true;
+      }
+    }
+
+    if (bestEl && bestScore >= 42) {
+      const ok = await applyValueToControl(bestEl, value);
+      if (ok) {
+        compileElementToVisionScript(bestEl, 'set', marketplace, ctx);
+        ctx.history.push(`script[dom] «${fieldName}» = ${value}`);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function findProductLinkInDom(query) {
+    const q = String(query || '').trim();
+    if (!q) return null;
+
+    // On Zakupka, switch from folders to "Всі товари" / "Все товары" if visible
+    const allTab = queryAllDeep('a, button, [role="tab"]').find((el) => {
+      if (!isVisible(el) || (el.closest && el.closest('#__cartoapp_live_hud, aside, nav'))) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return /^(всі\s*товари|все\s*товары)(\s*\(?\d+\)?)?$/i.test(t);
+    });
+    if (allTab) {
+      const isAct = allTab.getAttribute('aria-selected') === 'true' || /\b(active|selected|current)\b/i.test(allTab.className || '');
+      if (!isAct) {
+        const href = allTab.tagName === 'A' ? String(allTab.getAttribute('href') || '').trim() : '';
+        if (href && !href.startsWith('#') && !/^javascript:/i.test(href)) {
+          try {
+            const abs = new URL(href, window.location.href).href;
+            if (abs !== window.location.href) return { need_navigate: abs, is_list_tab: true };
+          } catch (_e) {}
+        }
+        clickLikeHuman(allTab);
+        await sleep(900);
+      }
+    }
+
+    // Scroll down to product list heading if giant banners are pushing products offscreen
+    const listHeading = queryAllDeep('h1, h2, h3, table, [class*="product-list" i], [class*="goods-list" i]').find((el) => {
+      if (!isVisible(el) || (el.closest && el.closest('aside, nav, header, footer'))) return false;
+      const t = (el.innerText || '').trim();
+      return el.tagName === 'TABLE' || /(управление\s+товарами|керування\s+товарами|мої\s+товари|список\s+товар)/i.test(t);
+    });
+    if (listHeading) {
+      try {
+        listHeading.scrollIntoView({ behavior: 'instant', block: 'start' });
+      } catch (_e) {}
+      await sleep(250);
+    }
+
+    const qWords = q
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2);
+
+    const links = queryAllDeep(
+      'a[href*="/edit/" i], a[href*="/tovary-foto/" i], a[href*="/product/" i], a[href*="/goods/" i], a[href*="/obyavlenie/" i], a[href*="/uk/p/" i], a[href*="/p/" i], table tbody tr a'
+    ).filter((el) => {
+      if (!isVisible(el)) return false;
+      if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return false;
+      const href = String(el.getAttribute('href') || '');
+      if (!href || href === '#' || /^javascript:/i.test(href) || /\/(new|create|add)\/?$/i.test(href)) return false;
+      return true;
+    });
+
+    let bestLink = null;
+    let bestScore = 0;
+    let bestTitle = '';
+    for (const a of links) {
+      const row = a.closest('tr, [data-product-id], [data-item-id], .product-row, .b-product-list__item, .goods-item');
+      const txt = String(a.innerText || a.textContent || a.getAttribute('title') || (row && row.innerText) || '')
+        .split('\n')[0]
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (txt.length < 4) continue;
+      let sc = scoreTextMatch(txt, q);
+      const txtL = txt.toLowerCase();
+      let wordHits = 0;
+      for (const w of qWords) {
+        if (txtL.includes(w)) wordHits++;
+      }
+      if (qWords.length > 0) sc += Math.round((wordHits / qWords.length) * 45);
+      if (/\/edit\//i.test(a.getAttribute('href') || '')) sc += 12;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestLink = a;
+        bestTitle = txt;
+      }
+    }
+
+    if (bestLink && bestScore >= 45) {
+      try {
+        const abs = new URL(bestLink.getAttribute('href'), window.location.href).href;
+        return { need_navigate: abs, title: bestTitle };
+      } catch (_e) {
+        clickLikeHuman(bestLink);
+        await sleep(900);
+        return { clicked: true, title: bestTitle };
+      }
+    }
+    return null;
+  }
+
   window.__cartoAppRunVisionGoal = async function (opts) {
     window.__cartoAppCancelled = false;
     const goal = String((opts && opts.goal) || '').trim();
     const marketplace = String((opts && opts.marketplace) || 'universal').toLowerCase();
-    const maxSteps = Math.max(1, Math.min(12, Number(opts && opts.maxSteps) || 8));
+    const productQuery = String((opts && opts.productQuery) || '').trim();
+    const fieldUpdates = (opts && opts.fieldUpdates && typeof opts.fieldUpdates === 'object') ? opts.fieldUpdates : {};
+    const saveAfter = Boolean(opts && opts.saveAfter);
+    const learnedScripts = Array.isArray(opts && opts.learnedScripts) ? opts.learnedScripts : [];
+    const maxSteps = Math.max(1, Math.min(15, Number(opts && opts.maxSteps) || 10));
     VISION_BUDGET.calls = 0;
     VISION_BUDGET.max = maxSteps + 2;
-    const ctx = { card: {}, marketplace, goal, history: [], allowDangerous: true };
+    const ctx = { card: {}, marketplace, goal, history: [], compiledLessons: [], allowDangerous: true };
     let lastSummary = '';
+
+    // PHASE 1: Instant DOM Product Opener (0 tokens, < 0.5s, never touches sidebar menu!)
+    if (productQuery) {
+      showHud('AI-Агент (Скрипт)', `Шукаю товар «${productQuery.slice(0, 48)}»...`, 'info');
+      const found = await findProductLinkInDom(productQuery);
+      if (found && found.need_navigate) {
+        showHud('AI-Агент (Скрипт)', `Відкриваю товар: ${(found.title || productQuery).slice(0, 50)}`, 'ok');
+        return { ok: true, need_navigate: found.need_navigate, summary: `Переходжу до товару: ${found.title || productQuery}` };
+      }
+    }
+
+    // PHASE 2: Compiled DOM Playbook Executor (executes known & label-matched fields in ~1s without Vision!)
+    const remainingFields = {};
+    const updateEntries = Object.entries(fieldUpdates);
+    if (updateEntries.length > 0) {
+      showHud('AI-Агент (Скрипт)', `Застосовую скрипт (${updateEntries.length} полів)...`, 'info');
+      for (const [k, v] of updateEntries) {
+        if (window.__cartoAppCancelled) {
+          return { ok: false, error: 'Зупинено користувачем.', steps: ctx.history };
+        }
+        const ok = await applyFieldUpdateByDom(k, v, learnedScripts, marketplace, ctx);
+        if (!ok) {
+          remainingFields[k] = v;
+        }
+      }
+      // If ALL requested fields were handled by the compiled DOM script, skip Vision completely!
+      if (Object.keys(remainingFields).length === 0) {
+        if (saveAfter) {
+          const saveBtn = findSubmitButton('publish') || findSubmitButton('draft');
+          if (saveBtn) {
+            suppressBeforeUnload();
+            clickLikeHuman(saveBtn);
+            ctx.history.push(`script[save] «${(saveBtn.innerText || saveBtn.value || 'Зберегти').trim()}»`);
+            await sleep(900);
+            await autoConfirmSaveModal();
+            await autoSkipPromoUpsell();
+          }
+        }
+        const msg = `Скрипт виконав усі ${updateEntries.length} полів за секунду!`;
+        showHud('AI-Агент (Скрипт)', `✓ ${msg}`, 'ok');
+        return {
+          ok: true,
+          used_script: true,
+          compiled_new: ctx.compiledLessons,
+          summary: msg,
+          steps: ctx.history,
+          url: window.location.href,
+        };
+      }
+      // Narrow Vision's goal ONLY to the remaining fields that weren't matched by DOM script!
+      ctx.goal = `${goal}\nЗалишилось заповнити тільки ці поля: ${JSON.stringify(remainingFields)}`;
+    }
+
+    // PHASE 3: Fast Vision fallback (2–5s/step) — every successful action auto-compiles into vision_script!
     for (let step = 0; step < maxSteps; step++) {
       if (window.__cartoAppCancelled) {
         return { ok: false, error: 'Зупинено користувачем.', steps: ctx.history };
       }
-      showHud('AI-Агент (Зір)', `👁 Крок ${step + 1}/${maxSteps}: аналізую екран...`, 'info');
+      showHud('AI-Агент (Зір)', `Крок ${step + 1}/${maxSteps}: аналізую екран...`, 'info');
       const look = await visionLook('agent_goal', null, ctx);
       if (!look.ok) {
         return { ok: false, error: look.error, summary: lastSummary, steps: ctx.history, url: window.location.href };
@@ -7696,8 +8090,7 @@
             url: window.location.href,
           };
         }
-        // Safety net: if the user's goal asked to save/publish and Vision didn't click Save yet, click it now!
-        const wantsSave = /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
+        const wantsSave = saveAfter || /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
         const alreadyClickedSave = ctx.history.some((h) => /(зберег|сохран|опублік|опублик)/i.test(h));
         if (wantsSave && !alreadyClickedSave) {
           const saveBtn = findSubmitButton('publish') || findSubmitButton('draft');
@@ -7711,11 +8104,23 @@
           }
         }
         showHud('AI-Агент (Зір)', `✓ ${lastSummary || 'Готово!'}`, 'ok');
-        return { ok: true, summary: lastSummary || 'Виконано.', steps: ctx.history, url: window.location.href };
+        return {
+          ok: true,
+          compiled_new: ctx.compiledLessons,
+          summary: lastSummary || 'Виконано.',
+          steps: ctx.history,
+          url: window.location.href,
+        };
       }
       await executeVisionActions(look.actions, look.map, ctx);
       await sleep(250);
     }
-    return { ok: true, summary: lastSummary || 'Досягнуто ліміт кроків.', steps: ctx.history, url: window.location.href };
+    return {
+      ok: true,
+      compiled_new: ctx.compiledLessons,
+      summary: lastSummary || 'Досягнуто ліміт кроків.',
+      steps: ctx.history,
+      url: window.location.href,
+    };
   };
 })();

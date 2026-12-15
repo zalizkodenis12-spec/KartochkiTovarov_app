@@ -117,7 +117,8 @@ def build_vision_prompt(
         '"actions": [{"action": "click|type|select|scroll|press_enter|wait", "id": <номер або null>, '
         '"x": <0-1000 або null>, "y": <0-1000 або null>, "text": "<значення для type/select>", '
         '"reason": "<навіщо>"}]}\n'
-        "Правила: максимум 3 дії за раз; для type/select обов'язково text; "
+        "Правила: максимум 5 дій за раз (заповнюй одразу всі видимі потрібні поля за один крок); для type/select обов'язково text; "
+        "НІКОЛИ не вводь назву товару в пошук лівого меню налаштувань сайту! "
         "x/y (нормовані 0..1000) — тільки якщо потрібного елемента немає серед номерів; "
         "не повторюй дію, якщо вона вже є в «ВЖЕ ЗРОБЛЕНІ КРОКИ» і не дала результату."
     )
@@ -174,22 +175,59 @@ def _sanitize_result(raw: dict[str, Any], elements: list[dict[str, Any]]) -> dic
     }
 
 
+def _shrink_screenshot(image_bytes: bytes, max_width: int = 1100) -> bytes:
+    """Downscale wide screenshots to ~1100px JPEG q=55 so Vision responds in 2-5s instead of 20-60s."""
+    try:
+        import io
+        from PIL import Image
+
+        im = Image.open(io.BytesIO(image_bytes))
+        w, h = im.size
+        if w > max_width:
+            new_h = max(200, int(h * (max_width / float(w))))
+            im = im.resize((max_width, new_h), Image.Resampling.BILINEAR)
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, format="JPEG", quality=55, optimize=True)
+            shrunk = buf.getvalue()
+            if 500 < len(shrunk) < len(image_bytes):
+                return shrunk
+    except Exception:
+        pass
+    return image_bytes
+
+
 def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: bytes) -> str:
     from google import genai
 
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=25000))
-    config = types.GenerateContentConfig(temperature=0.2, response_mime_type="application/json")
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=12000))
+    fast_image = _shrink_screenshot(image_bytes)
+    try:
+        config = types.GenerateContentConfig(
+            temperature=0.15,
+            max_output_tokens=512,
+            response_mime_type="application/json",
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
+        )
+    except Exception:
+        config = types.GenerateContentConfig(
+            temperature=0.15,
+            max_output_tokens=512,
+            response_mime_type="application/json",
+        )
+    fallback_config = types.GenerateContentConfig(
+        temperature=0.15,
+        max_output_tokens=512,
+        response_mime_type="application/json",
+    )
     primary_model = (model_name or "gemini-3.8-flash").strip()
     if primary_model == "gemini-2.5-flash":
         primary_model = "gemini-3.8-flash"
     fallback_chain = []
-    # Prefer gemini-3.5-flash-lite first for Vision screenshots (faster + much higher Free Tier RPM/RPD quota!),
-    # then fall back to primary_model / gemini-3.8-flash on any error.
     for m in ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash-lite"):
         if m and m not in fallback_chain:
             fallback_chain.append(m)
     contents = [
-        types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
+        types.Part.from_bytes(data=fast_image, mime_type="image/jpeg"),
         prompt,
     ]
     last_exc: Exception | None = None
@@ -201,12 +239,15 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 err_l = str(exc).lower()
+                if "thinking" in err_l and config is not fallback_config:
+                    config = fallback_config
+                    continue
                 if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
-                    time.sleep(1.0)
+                    time.sleep(0.8)
                     continue
                 if any(
                     tok in err_l
-                    for tok in ("429", "resource_exhausted", "quota", "404", "not found", "no longer available", "504", "deadline")
+                    for tok in ("429", "resource_exhausted", "quota", "404", "not found", "no longer available", "504", "deadline", "503", "unavailable")
                 ):
                     break
                 raise
@@ -240,7 +281,7 @@ async def run_vision_step(
     goal: str = "",
     history: list[str] | None = None,
     viewport: dict[str, Any] | None = None,
-    timeout_sec: float = 30.0,
+    timeout_sec: float = 16.0,
 ) -> dict[str, Any]:
     b64 = (screenshot_b64 or "").split(",", 1)[-1]
     try:
