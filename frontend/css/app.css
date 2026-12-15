@@ -2598,7 +2598,7 @@ html[data-theme="black"] .status-dot.online {
   z-index: 6;
 }
 [data-theme="black"] .agent-topbar {
-  background: rgba(15, 23, 42, 0.72);
+  background: var(--bg-sub);
 }
 .agent-topbar-left {
   display: flex;
@@ -2807,8 +2807,9 @@ html[data-theme="black"] .status-dot.online {
   word-break: break-word;
 }
 [data-theme="black"] .agent-bubble-user {
-  background: #1e293b;
-  color: #f1f5f9;
+  background: var(--bg-sub);
+  color: var(--text);
+  border: 1px solid var(--border);
 }
 .agent-att-tags {
   display: flex;
