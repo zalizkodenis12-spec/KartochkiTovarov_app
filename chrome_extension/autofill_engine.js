@@ -7682,6 +7682,20 @@
       }
       lastSummary = look.summary || lastSummary;
       if (look.status === 'done' || !look.actions || look.actions.length === 0) {
+        const wrongPage =
+          ctx.history.length === 0 &&
+          /(не\s+інтерфейс|не\s+є\s+сторінкою|інший\s+сайт|не\s+знайдено\s+маркетплейс|потрібно\s+перейти)/i.test(
+            lastSummary || ''
+          );
+        if (wrongPage) {
+          showHud('AI-Агент (Зір)', `⚠ ${lastSummary}`, 'err');
+          return {
+            ok: false,
+            error: lastSummary || 'Відкрита не та сторінка маркетплейсу.',
+            steps: ctx.history,
+            url: window.location.href,
+          };
+        }
         // Safety net: if the user's goal asked to save/publish and Vision didn't click Save yet, click it now!
         const wantsSave = /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
         const alreadyClickedSave = ctx.history.some((h) => /(зберег|сохран|опублік|опублик)/i.test(h));

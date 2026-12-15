@@ -482,32 +482,75 @@ async function ensureSellerTab(targetUrl, options = {}) {
   return await waitForTabComplete(tab.id, 25000, false);
 }
 
+const MARKETPLACE_DOMAIN_RE = {
+  zakupka: /zakupka\.com/i,
+  prom: /prom\.ua/i,
+  bigl: /(?:bigl|prom)\.ua/i,
+  rozetka: /rozetka\.com\.ua/i,
+  olx: /olx\.ua/i,
+  shafa: /shafa\.ua/i,
+  horoshop: /horoshop\.(?:ua|com)/i,
+};
+
 async function handleVisionTask(msg) {
   const goal = String(msg.goal || '').trim();
-  const startUrl = String(msg.start_url || '').trim();
   const marketplace = String(msg.marketplace || 'universal').toLowerCase();
-  const maxSteps = Math.max(1, Math.min(12, Number(msg.max_steps) || 8));
+  const domainRe = MARKETPLACE_DOMAIN_RE[marketplace] || null;
+  let startUrl = String(msg.start_url || '').trim();
+  const maxSteps = Math.max(1, Math.min(15, Number(msg.max_steps) || 10));
 
   let tab = null;
-  if (startUrl) {
+  const winId = await findPreferredWindowId();
+  const allTabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
+
+  // 1. If marketplace is known, prefer an already-open tab on THAT marketplace domain
+  //    (NEVER hijack an unrelated tab like Щоденник!).
+  if (domainRe) {
+    if (workingTabId !== null) {
+      try {
+        const cand = await chrome.tabs.get(workingTabId);
+        if (cand && !cand.incognito && cand.url && domainRe.test(cand.url)) {
+          tab = cand;
+        }
+      } catch (_e) {}
+    }
+    if (!tab) {
+      tab = allTabs.find((t) => !t.incognito && t.url && domainRe.test(t.url)) || null;
+    }
+    if (!tab) {
+      const targetUrl =
+        startUrl || MARKETPLACE_LIST_URLS[marketplace] || MARKETPLACE_DEFAULT_URLS[marketplace] || '';
+      if (targetUrl) {
+        tab = await ensureSellerTab(targetUrl, { forceFresh: false });
+      }
+    }
+  } else if (startUrl) {
     tab = await ensureSellerTab(startUrl, { forceFresh: false });
   } else if (workingTabId !== null) {
     try {
-      tab = await chrome.tabs.get(workingTabId);
-    } catch (_e) {
-      tab = null;
-    }
+      const cand = await chrome.tabs.get(workingTabId);
+      if (cand && !cand.incognito && cand.url && !/cartoapp\.onrender\.com|127\.0\.0\.1|localhost/i.test(cand.url)) {
+        tab = cand;
+      }
+    } catch (_e) {}
   }
+
   if (!tab) {
-    const winId = await findPreferredWindowId();
-    const tabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
     tab =
-      tabs.find((t) => !t.incognito && t.url && !/cartoapp\.onrender\.com|127\.0\.0\.1|localhost/i.test(t.url)) ||
-      tabs.find((t) => !t.incognito && t.active) ||
-      tabs[0];
+      allTabs.find(
+        (t) =>
+          !t.incognito &&
+          t.url &&
+          /(?:zakupka\.com|shafa\.ua|prom\.ua|rozetka\.com\.ua|olx\.ua|bigl\.ua|horoshop)/i.test(t.url)
+      ) ||
+      allTabs.find((t) => !t.incognito && t.active && t.url && !/cartoapp\.onrender\.com|127\.0\.0\.1|localhost/i.test(t.url)) ||
+      null;
   }
   if (!tab || !tab.id) {
-    return { ok: false, error: 'Не знайдено відкритої вкладки у вашому Chrome.' };
+    return {
+      ok: false,
+      error: `Не знайдено відкритої вкладки маркетплейсу (${marketplace}). Передайте start_url або відкрийте кабінет продавця.`,
+    };
   }
   workingTabId = tab.id;
   await chrome.tabs.update(tab.id, { active: true });

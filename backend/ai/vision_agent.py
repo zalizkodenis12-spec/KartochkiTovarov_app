@@ -185,7 +185,7 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
     fallback_chain = []
     # Prefer gemini-3.5-flash-lite first for Vision screenshots (faster + much higher Free Tier RPM/RPD quota!),
     # then fall back to primary_model / gemini-3.8-flash on any error.
-    for m in ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash"):
+    for m in ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash-lite"):
         if m and m not in fallback_chain:
             fallback_chain.append(m)
     contents = [

@@ -96,6 +96,62 @@ def _build_tools() -> list[types.Tool]:
     return [types.Tool(function_declarations=decls)]
 
 
+_MARKETPLACE_CABINET_URLS: dict[str, str] = {
+    "zakupka": "https://zakupka.com/cabinet/tovary-foto/",
+    "prom": "https://my.prom.ua/cms/product",
+    "bigl": "https://my.prom.ua/cms/product",
+    "rozetka": "https://seller.rozetka.com.ua/main/goods",
+    "olx": "https://www.olx.ua/uk/myaccount/",
+    "shafa": "https://shafa.ua/uk/my/clothes",
+    "horoshop": "https://admin.horoshop.ua/",
+}
+
+
+def _infer_marketplace(text: str, fallback_mp: str = "universal") -> str:
+    low = (text or "").lower()
+    if any(k in low for k in ("zakupka", "закупк")):
+        return "zakupka"
+    if any(k in low for k in ("shafa", "шаф")):
+        return "shafa"
+    if any(k in low for k in ("rozetka", "розетк")):
+        return "rozetka"
+    if any(k in low for k in ("olx", "олх")):
+        return "olx"
+    if any(k in low for k in ("bigl", "бігл")):
+        return "bigl"
+    if any(k in low for k in ("prom.ua", "пром", "my.prom")):
+        return "prom"
+    if any(k in low for k in ("horoshop", "хорошоп")):
+        return "horoshop"
+    if "opencart" in low:
+        return "opencart"
+    return fallback_mp or "universal"
+
+
+async def _generate_with_retry(client: genai.Client, model: str, contents: Any, config: Any) -> Any:
+    last_exc: Exception | None = None
+    for attempt in range(3):
+        try:
+            return await asyncio.to_thread(
+                client.models.generate_content,
+                model=model,
+                contents=contents,
+                config=config,
+            )
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            err_l = str(exc).lower()
+            is_transient = any(
+                tok in err_l
+                for tok in ("503", "unavailable", "high demand", "504", "deadline", "overloaded")
+            )
+            if is_transient and attempt < 2:
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            raise
+    raise last_exc  # type: ignore[misc]
+
+
 async def _exec_tool(
     name: str,
     args: dict[str, Any],
@@ -173,15 +229,27 @@ async def _exec_tool(
     if name == "run_browser_task":
         goal = str(args.get("goal") or "").strip()
         start_url = str(args.get("start_url") or "").strip()
-        mp = str(args.get("marketplace") or "universal").strip()
-        label = f"Виконую в Chrome: {goal[:72]}"
+        mp = str(args.get("marketplace") or "universal").strip().lower()
+        if not mp or mp == "universal":
+            mp = _infer_marketplace(f"{goal} {start_url}", "universal")
+        recent_batches = db.list_batches(license_id=None if is_owner else user_id)[:10]
+        if (not mp or mp == "universal") and recent_batches:
+            mp = str(recent_batches[0].get("marketplace") or "universal").strip().lower()
+        if not start_url or not start_url.lower().startswith(("http://", "https://")):
+            start_url = _MARKETPLACE_CABINET_URLS.get(mp, "")
+            if not start_url and recent_batches:
+                for b in recent_batches:
+                    if str(b.get("marketplace") or "").lower() == mp and b.get("seller_url"):
+                        start_url = str(b["seller_url"]).strip()
+                        break
+        label = f"Виконую в Chrome ({mp}): {goal[:68]}"
         try:
             res = await runner_hub.dispatch_vision_task(
                 license_id=user_id,
                 goal=goal,
                 start_url=start_url,
                 marketplace=mp,
-                max_steps=8,
+                max_steps=12,
             )
             return label, res
         except Exception as exc:  # noqa: BLE001
@@ -264,10 +332,14 @@ async def stream_agent_chat(
     system_instruction = (
         "Ти — вбудований AI-асистент CartoApp. Спілкуйся українською у спокійному, діловому, експертному тоні "
         "(без зайвих смайликів). Використовуй структурований markdown (жирний шрифт, нумеровані та марковані списки). "
-        "Ти маєш доступ до партій, логів і товарів користувача, а також можеш керувати його відкритим Chrome через `run_browser_task`. "
-        "СУВОРЕ ПРАВИЛО: НІКОЛИ не пиши «Запускаю виконання у браузері» чи «Зараз зроблю» просто текстом без реального виклику інструмента! "
-        "Якщо користувач просить щось зробити на сайті/з карткою/товаром — ОБОВ'ЯЗКОВО одразу виклич `run_browser_task` у цьому ж ході. "
-        "ВАЖЛИВО для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари в партії/кабінеті — "
+        "Ти маєш доступ до партій, логів і товарів користувача (`list_batches`, `get_batch_details`), а також можеш керувати його відкритим Chrome через `run_browser_task`. "
+        "СУВОРІ ПРАВИЛА: "
+        "1) НІКОЛИ не пиши «Запускаю виконання у браузері» чи «Зараз зроблю» просто текстом без реального виклику інструмента! "
+        "Якщо користувач просить щось зробити на сайті/з карткою/товаром — ОБОВ'ЯЗКОВО одразу виклич інструмент у цьому ж ході. "
+        "2) Якщо користувач посилається на партію, лог, маркетплейс або інший товар — спершу за потреби перевір `list_batches` / `get_batch_details`, щоб знати точний маркетплейс і назви товарів. "
+        "3) Викликаючи `run_browser_task`, ЗАВЖДИ вказуй `marketplace` (напр. `zakupka`, `shafa`, `prom`, `olx`, `rozetka`) "
+        "і `start_url` (URL кабінету продавця, напр. `https://zakupka.com/cabinet/tovary-foto/` для Zakupka), щоб браузер відкрив саме потрібний маркетплейс, а не сторонню вкладку! "
+        "4) Для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари в партії/кабінеті — "
         "опрацюй їх УСІ ПО ЧЕРЗІ, викликаючи `run_browser_task` окремо для кожного товару (відкрив товар → змінив → зберіг і вийшов → перейшов до наступного), "
         "не зупиняйся після першого товару! Якщо вказано один конкретний товар — міняй лише його."
     )
@@ -293,7 +365,7 @@ async def stream_agent_chat(
         if primary_model == "gemini-2.5-flash":
             primary_model = "gemini-3.8-flash"
         models_to_try: list[str] = []
-        for m in (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+        for m in (primary_model, "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash-lite"):
             if m and m not in models_to_try:
                 models_to_try.append(m)
         cfg = types.GenerateContentConfig(
@@ -312,8 +384,8 @@ async def stream_agent_chat(
                         final_text = "Зупинено користувачем."
                         succeeded = True
                         break
-                    resp = await asyncio.to_thread(
-                        client.models.generate_content,
+                    resp = await _generate_with_retry(
+                        client,
                         model=model_name,
                         contents=round_contents,
                         config=cfg,
@@ -349,8 +421,8 @@ async def stream_agent_chat(
                                 ),
                                 temperature=0.3,
                             )
-                            resp = await asyncio.to_thread(
-                                client.models.generate_content,
+                            resp = await _generate_with_retry(
+                                client,
                                 model=model_name,
                                 contents=round_contents,
                                 config=force_cfg,
@@ -388,7 +460,8 @@ async def stream_agent_chat(
                     for tok in ("429", "resource_exhausted", "quota", "404", "not found", "no longer available", "504", "deadline", "503", "unavailable")
                 ):
                     continue
-                cd = 15.0 if len(candidates) == 1 else 65.0
+                is_transient_503 = any(tok in err_l for tok in ("503", "unavailable", "high demand", "504", "deadline"))
+                cd = 5.0 if is_transient_503 else (15.0 if len(candidates) == 1 else 65.0)
                 engine._record_failure(kid, cooldown_sec=cd, err_msg=f"ChatAgent: {exc}")
                 break
         if succeeded:
