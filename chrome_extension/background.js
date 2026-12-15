@@ -525,7 +525,34 @@ async function handleVisionTask(msg) {
       }
     }
   } else if (startUrl) {
-    tab = await ensureSellerTab(startUrl, { forceFresh: false });
+    // External/research URL (Google, supplier site, 1688, etc.):
+    // Reuse a tab with the same origin OR open a separate tab so we don't overwrite an open marketplace tab!
+    let extOrigin = '';
+    try {
+      extOrigin = new URL(startUrl).origin.toLowerCase();
+    } catch (_e) {}
+    if (extOrigin) {
+      tab = allTabs.find((t) => {
+        try {
+          return !t.incognito && t.url && new URL(t.url).origin.toLowerCase() === extOrigin;
+        } catch (_e) {
+          return false;
+        }
+      }) || null;
+    }
+    if (tab) {
+      const curBase = normalizeUrlNoHash(tab.url || '');
+      const tgtBase = normalizeUrlNoHash(startUrl);
+      const upd = { active: true };
+      if (curBase !== tgtBase) upd.url = startUrl;
+      tab = await safeTabCall(() => chrome.tabs.update(tab.id, upd));
+      tab = await waitForTabComplete(tab.id, 25000, Boolean(upd.url));
+    } else {
+      const createOpts = { url: startUrl, active: true };
+      if (winId) createOpts.windowId = winId;
+      tab = await safeTabCall(() => chrome.tabs.create(createOpts));
+      tab = await waitForTabComplete(tab.id, 25000, false);
+    }
   } else if (workingTabId !== null) {
     try {
       const cand = await chrome.tabs.get(workingTabId);

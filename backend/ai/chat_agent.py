@@ -230,18 +230,33 @@ async def _exec_tool(
         goal = str(args.get("goal") or "").strip()
         start_url = str(args.get("start_url") or "").strip()
         mp = str(args.get("marketplace") or "universal").strip().lower()
+        has_explicit_url = start_url.lower().startswith(("http://", "https://"))
+        is_web_search = bool(
+            re.search(
+                r"(?:в\s+(?:інтернет|гугл|google|мереж)|пошукай\s+в\s+гугл|google\.com|на\s+сторонн)",
+                goal,
+                re.I,
+            )
+        )
         if not mp or mp == "universal":
             mp = _infer_marketplace(f"{goal} {start_url}", "universal")
-        recent_batches = db.list_batches(license_id=None if is_owner else user_id)[:10]
-        if (not mp or mp == "universal") and recent_batches:
-            mp = str(recent_batches[0].get("marketplace") or "universal").strip().lower()
-        if not start_url or not start_url.lower().startswith(("http://", "https://")):
+
+        if has_explicit_url:
+            # Explicit URL provided (e.g. supplier site, Google, 1688, etc.): keep it and don't hijack with recent batch!
+            pass
+        elif is_web_search and mp == "universal":
+            start_url = "https://www.google.com/"
+        else:
+            recent_batches = db.list_batches(license_id=None if is_owner else user_id)[:10]
+            if (not mp or mp == "universal") and recent_batches:
+                mp = str(recent_batches[0].get("marketplace") or "universal").strip().lower()
             start_url = _MARKETPLACE_CABINET_URLS.get(mp, "")
             if not start_url and recent_batches:
                 for b in recent_batches:
                     if str(b.get("marketplace") or "").lower() == mp and b.get("seller_url"):
                         start_url = str(b["seller_url"]).strip()
                         break
+
         label = f"Виконую в Chrome ({mp}): {goal[:68]}"
         try:
             res = await runner_hub.dispatch_vision_task(
@@ -337,8 +352,8 @@ async def stream_agent_chat(
         "1) НІКОЛИ не пиши «Запускаю виконання у браузері» чи «Зараз зроблю» просто текстом без реального виклику інструмента! "
         "Якщо користувач просить щось зробити на сайті/з карткою/товаром — ОБОВ'ЯЗКОВО одразу виклич інструмент у цьому ж ході. "
         "2) Якщо користувач посилається на партію, лог, маркетплейс або інший товар — спершу за потреби перевір `list_batches` / `get_batch_details`, щоб знати точний маркетплейс і назви товарів. "
-        "3) Викликаючи `run_browser_task`, ЗАВЖДИ вказуй `marketplace` (напр. `zakupka`, `shafa`, `prom`, `olx`, `rozetka`) "
-        "і `start_url` (URL кабінету продавця, напр. `https://zakupka.com/cabinet/tovary-foto/` для Zakupka), щоб браузер відкрив саме потрібний маркетплейс, а не сторонню вкладку! "
+        "3) Викликаючи `run_browser_task`: для роботи з маркетплейсом ЗАВЖДИ вказуй `marketplace` (`zakupka`, `shafa`, `prom`, `olx`, `rozetka` тощо) "
+        "і `start_url` кабінету; якщо ж треба знайти інформацію на сторонньому сайті, у Google чи на сайті постачальника — вказуй `marketplace=\"universal\"` і точний `start_url` того сайту/пошуку! "
         "4) Для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари в партії/кабінеті — "
         "опрацюй їх УСІ ПО ЧЕРЗІ, викликаючи `run_browser_task` окремо для кожного товару (відкрив товар → змінив → зберіг і вийшов → перейшов до наступного), "
         "не зупиняйся після першого товару! Якщо вказано один конкретний товар — міняй лише його."
