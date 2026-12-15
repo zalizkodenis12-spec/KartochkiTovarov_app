@@ -7906,37 +7906,71 @@
     return false;
   }
 
+  function translitCyrToLat(s) {
+    const map = {
+      а: 'a', б: 'b', в: 'v', г: 'g', ґ: 'g', д: 'd', е: 'e', є: 'e', ж: 'zh', з: 'z',
+      и: 'i', і: 'i', ї: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p',
+      р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'h', ц: 'c', ч: 'ch', ш: 'sh', щ: 'shch',
+      ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu', я: 'ya',
+    };
+    return String(s || '').toLowerCase().replace(/[а-яіїєґё]/g, (ch) => map[ch] || ch);
+  }
+
   function normalizeProductTokens(str) {
     const raw = String(str || '')
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
       .split(/\s+/)
       .filter((w) => w.length >= 2);
-    const stop = new Set(['під', 'под', 'для', 'на', 'та', 'по', 'із', 'від', 'до', 'це', 'той', 'цю', 'про', 'версія', 'версия', 'товар', 'товару', 'товарів']);
+    const stop = new Set(['під', 'под', 'для', 'на', 'та', 'по', 'із', 'від', 'до', 'це', 'той', 'цю', 'про', 'версія', 'версия', 'товар', 'товару', 'товарів', 'for', 'the', 'with', 'and']);
     const out = [];
     for (const w of raw) {
       if (stop.has(w)) continue;
+      // UK/RU/EN canonical concepts
       if (/^(інст|инст|inst)/i.test(w)) out.push('instagram');
       else if (/^(фейсб|faceb)/i.test(w)) out.push('facebook');
       else if (/^(гугл|googl)/i.test(w)) out.push('google');
       else if (/^(тікт|тикт|tikt)/i.test(w)) out.push('tiktok');
       else if (/^(телегр|telegr)/i.test(w)) out.push('telegram');
-      else if (/^(прямокут|прямоугол)/i.test(w)) out.push('rect');
-      else if (/^(квадрат)/i.test(w)) out.push('square');
-      else if (/^(кругл)/i.test(w)) out.push('round');
+      else if (/^(ютуб|yout)/i.test(w)) out.push('youtube');
+      else if (/^(нфс|нфц|nfc)/i.test(w)) out.push('nfc');
+      else if (/^(кюар|кьюар|qr)/i.test(w)) out.push('qr');
+      else if (/^(прямокут|прямоугол|rectang)/i.test(w)) out.push('rect');
+      else if (/^(квадрат|square)/i.test(w)) out.push('square');
+      else if (/^(кругл|round|circl)/i.test(w)) out.push('round');
       else if (/^(англ|english)/i.test(w)) out.push('english');
-      else if (/^(україн|украин|укр)/i.test(w)) out.push('ukrainian');
+      else if (/^(україн|украин|укр|ukrain)/i.test(w)) out.push('ukrainian');
       else if (/^(чорн|черн|black)/i.test(w)) out.push('black');
       else if (/^(біл|бел|white)/i.test(w)) out.push('white');
       else if (/^(син|blue)/i.test(w)) out.push('blue');
       else if (/^(червон|красн|red)/i.test(w)) out.push('red');
+      else if (/^(зелен|green)/i.test(w)) out.push('green');
+      else if (/^(жовт|желт|yellow)/i.test(w)) out.push('yellow');
+      else if (/^(рожев|розов|pink)/i.test(w)) out.push('pink');
+      else if (/^(золот|gold)/i.test(w)) out.push('gold');
+      else if (/^(срібн|серебр|silver)/i.test(w)) out.push('silver');
+      else if (/^(прозор|прозрач|transpar|clear)/i.test(w)) out.push('clear');
       else if (/^(меню|menu)/i.test(w)) out.push('menu');
       else if (/^(відгук|отзыв|review)/i.test(w)) out.push('review');
       else if (/^(картк|карточк|card)/i.test(w)) out.push('card');
-      else if (/^(візит|визит)/i.test(w)) out.push('visitka');
-      else if (/^(наклейк|стікер|стикер)/i.test(w)) out.push('sticker');
-      else if (/^(табличк|стенд|підставк|подставк)/i.test(w)) out.push('stand');
-      else out.push(w.length > 5 ? w.slice(0, 5) : w);
+      else if (/^(візит|визит|business)/i.test(w)) out.push('visitka');
+      else if (/^(наклейк|стікер|стикер|sticker)/i.test(w)) out.push('sticker');
+      else if (/^(табличк|стенд|підставк|подставк|stand)/i.test(w)) out.push('stand');
+      else if (/^(чохол|чехол|case|cover)/i.test(w)) out.push('case');
+      else if (/^(навушн|наушн|headph|earbud)/i.test(w)) out.push('headphones');
+      else if (/^(заряд|charg)/i.test(w)) out.push('charger');
+      else if (/^(скло|стекл|glass)/i.test(w)) out.push('glass');
+      else {
+        // Phonetic UK↔RU folding + Latin translit stem so ANY unseen word matches across languages
+        const folded = w
+          .replace(/[їіы]/g, 'и')
+          .replace(/[єэё]/g, 'е')
+          .replace(/ґ/g, 'г');
+        const stem = folded.length > 5 ? folded.slice(0, 5) : folded;
+        out.push(stem);
+        const lat = translitCyrToLat(stem);
+        if (lat && lat !== stem && lat.length >= 3) out.push(lat);
+      }
     }
     return Array.from(new Set(out));
   }
