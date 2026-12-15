@@ -28,7 +28,7 @@
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=2.1.3" />
+  <link rel="stylesheet" href="/css/app.css?v=2.2.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -1262,7 +1262,26 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=2.1.3"></script>
-  <script src="/js/app.js?v=2.1.3"></script>
+  <!-- Fullscreen Image Lightbox (AI-Agent chat photos with zoom) -->
+  <div id="agentImageLightbox" class="agent-lightbox" style="display:none;" role="dialog" aria-modal="true">
+    <button type="button" id="agentLightboxClose" class="agent-lightbox-close" title="Закрити">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="#000" stroke-width="2.6" stroke-linecap="round">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </button>
+    <div class="agent-lightbox-controls">
+      <button type="button" id="agentLightboxZoomOut" title="Зменшити">−</button>
+      <span id="agentLightboxZoomLabel">100%</span>
+      <button type="button" id="agentLightboxZoomIn" title="Збільшити">+</button>
+      <button type="button" id="agentLightboxReset" title="Скинути">1:1</button>
+    </div>
+    <div id="agentLightboxCanvas" class="agent-lightbox-canvas">
+      <img id="agentLightboxImg" src="" alt="Зображення" />
+    </div>
+  </div>
+
+  <script src="/js/api.js?v=2.2.0"></script>
+  <script src="/js/app.js?v=2.2.0"></script>
 </body>
 </html>

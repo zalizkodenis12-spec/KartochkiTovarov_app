@@ -2565,6 +2565,42 @@
     return wrap;
   }
 
+  let lbScale = 1;
+  let lbX = 0;
+  let lbY = 0;
+
+  function applyAgentLightboxTransform() {
+    const img = $('#agentLightboxImg');
+    const lbl = $('#agentLightboxZoomLabel');
+    if (img) img.style.transform = `translate(${lbX}px, ${lbY}px) scale(${lbScale})`;
+    if (lbl) lbl.textContent = `${Math.round(lbScale * 100)}%`;
+  }
+
+  function openAgentImageLightbox(src) {
+    const lb = $('#agentImageLightbox');
+    const img = $('#agentLightboxImg');
+    if (!lb || !img || !src) return;
+    lbScale = 1;
+    lbX = 0;
+    lbY = 0;
+    img.src = src;
+    applyAgentLightboxTransform();
+    lb.style.display = 'flex';
+  }
+
+  function closeAgentImageLightbox() {
+    const lb = $('#agentImageLightbox');
+    if (lb) lb.style.display = 'none';
+  }
+
+  function getImageDataUrl(att) {
+    if (!att || !att.b64) return '';
+    const s = String(att.b64);
+    if (s.startsWith('data:image/')) return s;
+    if (att.mime && String(att.mime).startsWith('image/')) return `data:${att.mime};base64,${s}`;
+    return '';
+  }
+
   function appendUserMessageNode(msg) {
     const box = $('#agentChatMessages');
     if (!box) return;
@@ -2576,17 +2612,29 @@
       const tags = document.createElement('div');
       tags.className = 'agent-att-tags';
       msg.attachments.forEach((a) => {
-        const t = document.createElement('span');
-        t.className = 'agent-att-tag';
-        t.textContent = `📎 ${a.name || 'файл'}`;
-        tags.appendChild(t);
+        const imgUrl = getImageDataUrl(a);
+        if (imgUrl) {
+          const tw = document.createElement('div');
+          tw.className = 'agent-thumb-wrap';
+          tw.title = a.name || 'Зображення';
+          tw.innerHTML = `<img src="${imgUrl}" alt="" />`;
+          tw.onclick = () => openAgentImageLightbox(imgUrl);
+          tags.appendChild(tw);
+        } else {
+          const t = document.createElement('span');
+          t.className = 'agent-att-tag';
+          t.textContent = a.name || 'файл';
+          tags.appendChild(t);
+        }
       });
       wrap.appendChild(tags);
     }
-    const b = document.createElement('div');
-    b.className = 'agent-bubble-user';
-    b.textContent = msg.content || '';
-    wrap.appendChild(b);
+    if (msg.content) {
+      const b = document.createElement('div');
+      b.className = 'agent-bubble-user';
+      b.textContent = msg.content;
+      wrap.appendChild(b);
+    }
     box.appendChild(wrap);
     box.scrollTop = box.scrollHeight;
   }
@@ -2600,17 +2648,30 @@
       return;
     }
     bar.style.display = 'flex';
-    bar.innerHTML = agentPendingAttachments
-      .map(
-        (a, i) =>
-          `<span class="agent-att-chip">📎 ${esc(a.name)} <button type="button" data-idx="${i}">×</button></span>`
-      )
-      .join('');
-    bar.querySelectorAll('button').forEach((btn) => {
-      btn.onclick = () => {
-        agentPendingAttachments.splice(Number(btn.dataset.idx), 1);
-        renderAgentAttachmentsBar();
-      };
+    bar.innerHTML = '';
+    agentPendingAttachments.forEach((a, i) => {
+      const imgUrl = getImageDataUrl(a);
+      if (imgUrl) {
+        const tw = document.createElement('div');
+        tw.className = 'agent-thumb-wrap';
+        tw.innerHTML = `<img src="${imgUrl}" alt="" /><button type="button" class="agent-thumb-del" title="Прибрати">×</button>`;
+        tw.querySelector('img').onclick = () => openAgentImageLightbox(imgUrl);
+        tw.querySelector('.agent-thumb-del').onclick = (e) => {
+          e.stopPropagation();
+          agentPendingAttachments.splice(i, 1);
+          renderAgentAttachmentsBar();
+        };
+        bar.appendChild(tw);
+      } else {
+        const chip = document.createElement('span');
+        chip.className = 'agent-att-chip';
+        chip.innerHTML = `${esc(a.name)} <button type="button">×</button>`;
+        chip.querySelector('button').onclick = () => {
+          agentPendingAttachments.splice(i, 1);
+          renderAgentAttachmentsBar();
+        };
+        bar.appendChild(chip);
+      }
     });
   }
 
@@ -2776,6 +2837,76 @@
       inp.addEventListener('input', () => {
         inp.style.height = 'auto';
         inp.style.height = Math.min(150, inp.scrollHeight) + 'px';
+      });
+      // Ctrl+V paste image directly from clipboard (screenshots / copied photos)
+      inp.addEventListener('paste', async (e) => {
+        const items = Array.from((e.clipboardData && e.clipboardData.items) || []);
+        const imgItems = items.filter((it) => it.type && it.type.startsWith('image/'));
+        if (imgItems.length === 0) return;
+        e.preventDefault();
+        for (const it of imgItems.slice(0, 6)) {
+          const f = it.getAsFile();
+          if (!f) continue;
+          const b64 = await new Promise((res) => {
+            const r = new FileReader();
+            r.onload = () => res(String(r.result || ''));
+            r.readAsDataURL(f);
+          });
+          agentPendingAttachments.push({ name: f.name || 'screenshot.png', mime: f.type || 'image/png', b64 });
+        }
+        renderAgentAttachmentsBar();
+      });
+    }
+    // Lightbox zoom, drag-pan & close bindings
+    const lb = $('#agentImageLightbox');
+    const lbImg = $('#agentLightboxImg');
+    if (lb && lbImg) {
+      $('#agentLightboxClose')?.addEventListener('click', closeAgentImageLightbox);
+      lb.addEventListener('click', (e) => {
+        if (e.target === lb || e.target === $('#agentLightboxCanvas')) closeAgentImageLightbox();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && lb.style.display === 'flex') closeAgentImageLightbox();
+      });
+      $('#agentLightboxZoomIn')?.addEventListener('click', () => {
+        lbScale = Math.min(5, +(lbScale + 0.35).toFixed(2));
+        applyAgentLightboxTransform();
+      });
+      $('#agentLightboxZoomOut')?.addEventListener('click', () => {
+        lbScale = Math.max(0.3, +(lbScale - 0.35).toFixed(2));
+        applyAgentLightboxTransform();
+      });
+      $('#agentLightboxReset')?.addEventListener('click', () => {
+        lbScale = 1;
+        lbX = 0;
+        lbY = 0;
+        applyAgentLightboxTransform();
+      });
+      lb.addEventListener(
+        'wheel',
+        (e) => {
+          e.preventDefault();
+          lbScale = Math.max(0.3, Math.min(5, +(lbScale + (e.deltaY < 0 ? 0.18 : -0.18)).toFixed(2)));
+          applyAgentLightboxTransform();
+        },
+        { passive: false }
+      );
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      lbImg.addEventListener('mousedown', (e) => {
+        dragging = true;
+        startX = e.clientX - lbX;
+        startY = e.clientY - lbY;
+      });
+      window.addEventListener('mousemove', (e) => {
+        if (!dragging) return;
+        lbX = e.clientX - startX;
+        lbY = e.clientY - startY;
+        applyAgentLightboxTransform();
+      });
+      window.addEventListener('mouseup', () => {
+        dragging = false;
       });
     }
     if (attachBtn && fileInp) {

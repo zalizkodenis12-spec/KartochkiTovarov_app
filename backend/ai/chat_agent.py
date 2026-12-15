@@ -229,8 +229,14 @@ async def stream_agent_chat(
         session_obj = db.create_chat_session(user_id, title=title_seed[:60])
         sid = int(session_obj["id"])
 
-    # Save user message immediately
-    saved_att_meta = [{"name": str(a.get("name") or ""), "mime": str(a.get("mime") or "")} for a in attachments[:6]]
+    # Save user message immediately (keep image preview dataUrl so sent thumbnails stay viewable & zoomable!)
+    saved_att_meta = []
+    for a in attachments[:6]:
+        meta: dict[str, Any] = {"name": str(a.get("name") or ""), "mime": str(a.get("mime") or "")}
+        raw_b64 = str(a.get("b64") or "")
+        if meta["mime"].startswith("image/") and raw_b64 and len(raw_b64) <= 600_000:
+            meta["b64"] = raw_b64 if raw_b64.startswith("data:") else f"data:{meta['mime']};base64,{raw_b64}"
+        saved_att_meta.append(meta)
     db.add_chat_message(user_id, "user", message, attachments=saved_att_meta, session_id=sid)
 
     def _sse(obj: dict[str, Any]) -> str:
@@ -251,7 +257,9 @@ async def stream_agent_chat(
         "Ти — вбудований AI-асистент CartoApp. Спілкуйся українською у спокійному, діловому, експертному тоні "
         "(без зайвих смайликів). Використовуй структурований markdown (жирний шрифт, нумеровані та марковані списки). "
         "Ти маєш доступ до партій, логів і товарів користувача, а також можеш керувати його відкритим Chrome через `run_browser_task`. "
-        "Перед масовими змінами (наприклад, змінити десятки товарів) спершу коротко уточни/підтвердь план у користувача."
+        "ВАЖЛИВО для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари в партії/кабінеті — "
+        "опрацюй їх УСІ ПО ЧЕРЗІ, викликаючи `run_browser_task` окремо для кожного товару (відкрив товар → змінив → зберіг і вийшов → перейшов до наступного), "
+        "не зупиняйся після першого товару! Якщо вказано один конкретний товар — міняй лише його."
     )
 
     tools = _build_tools()
@@ -287,8 +295,8 @@ async def stream_agent_chat(
             round_contents = list(contents)
             round_actions: list[str] = []
             try:
-                # Tool-calling loop (up to 6 rounds)
-                for _round in range(6):
+                # Tool-calling loop (up to 15 rounds so multi-product edits finish completely)
+                for _round in range(15):
                     resp = await asyncio.to_thread(
                         client.models.generate_content,
                         model=model_name,
