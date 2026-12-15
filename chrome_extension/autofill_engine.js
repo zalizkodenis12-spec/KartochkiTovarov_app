@@ -6491,8 +6491,10 @@
   function collectVisionTargets(scopeEl) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
+    const isListPage = !scopeEl && /\/(tovary-foto|product|goods|myaccount|clothes)\/?(\?.*)?$/i.test(window.location.pathname);
     const baseSel =
-      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]), select, textarea, button, a[href], ' +
+      'input:not([type="hidden"]):not([type="file"]):not([type="submit"]), select, textarea, button, ' +
+      (isListPage ? 'a[href], ' : '') +
       '[role="combobox"], [role="option"], [role="button"], [role="checkbox"], [role="radio"], [role="menuitem"], ' +
       '[contenteditable="true"], [aria-haspopup]';
     const popupSel =
@@ -8180,46 +8182,56 @@
       }
     }
 
-    // PHASE 2: Compiled DOM Playbook Executor (ONLY on edit/form page — NEVER on products list page!)
-    const remainingFields = {};
+    // PHASE 2: Fast Cached Script Executor (ONLY runs verified cached selectors from learnedScripts — never breaks Vision's goal!)
     const updateEntries = stillOnListPage ? [] : Object.entries(fieldUpdates);
-    if (updateEntries.length > 0) {
-      showHud('AI-Агент (Скрипт)', `Застосовую скрипт (${updateEntries.length} полів)...`, 'info');
-      for (const [k, v] of updateEntries) {
-        if (window.__cartoAppCancelled) {
-          return { ok: false, error: 'Зупинено користувачем.', steps: ctx.history };
-        }
-        const ok = await applyFieldUpdateByDom(k, v, learnedScripts, marketplace, ctx);
-        if (!ok) {
-          remainingFields[k] = v;
-        }
-      }
-      // If ALL requested fields were handled by the compiled DOM script, skip Vision completely!
-      if (Object.keys(remainingFields).length === 0) {
-        if (saveAfter) {
-          const saveBtn = findSubmitButton('publish') || findSubmitButton('draft');
-          if (saveBtn) {
-            suppressBeforeUnload();
-            clickLikeHuman(saveBtn);
-            ctx.history.push(`script[save] «${(saveBtn.innerText || saveBtn.value || 'Зберегти').trim()}»`);
-            await sleep(900);
-            await autoConfirmSaveModal();
-            await autoSkipPromoUpsell();
+    let cachedApplied = 0;
+    if (updateEntries.length > 0 && learnedScripts.length > 0) {
+      const scripts = learnedScripts.filter((l) => l && (l.rule_type === 'vision_script' || l.rule_type === 'selector_map') && l.selector_hint);
+      if (scripts.length > 0) {
+        showHud('AI-Агент (Скрипт)', `Перевіряю збережений скрипт (${updateEntries.length} полів)...`, 'info');
+        for (const [k, v] of updateEntries) {
+          if (window.__cartoAppCancelled) {
+            return { ok: false, error: 'Зупинено користувачем.', steps: ctx.history };
+          }
+          let bestSc = null;
+          let bestScScore = 0;
+          for (const sc of scripts) {
+            const s = matchFieldLabelScore(String(sc.field_role || ''), String(k || '').toLowerCase());
+            if (s > bestScScore) {
+              bestScScore = s;
+              bestSc = sc;
+            }
+          }
+          if (bestSc && bestScScore >= 60) {
+            try {
+              const el = document.querySelector(bestSc.selector_hint);
+              if (el && isVisible(el)) {
+                const ok = await applyValueToControl(el, v, (bestSc.fix_action && bestSc.fix_action.control_type) || '');
+                if (ok) {
+                  ctx.history.push(`script[cached] «${k}» = ${v}`);
+                  cachedApplied++;
+                }
+              }
+            } catch (_e) {}
           }
         }
-        const msg = `Скрипт виконав усі ${updateEntries.length} полів за секунду!`;
-        showHud('AI-Агент (Скрипт)', `✓ ${msg}`, 'ok');
-        return {
-          ok: true,
-          used_script: true,
-          compiled_new: ctx.compiledLessons,
-          summary: msg,
-          steps: ctx.history,
-          url: window.location.href,
-        };
+        if (cachedApplied === updateEntries.length) {
+          if (saveAfter) {
+            const saveBtn = findSubmitButton('publish') || findSubmitButton('draft');
+            if (saveBtn) {
+              suppressBeforeUnload();
+              clickLikeHuman(saveBtn);
+              ctx.history.push(`script[save] «${(saveBtn.innerText || saveBtn.value || 'Зберегти').trim()}»`);
+              await sleep(900);
+              await autoConfirmSaveModal();
+              await autoSkipPromoUpsell();
+            }
+          }
+          const msg = `Скрипт виконав усі ${cachedApplied} полів!`;
+          showHud('AI-Агент (Скрипт)', `✓ ${msg}`, 'ok');
+          return { ok: true, used_script: true, summary: msg, steps: ctx.history, url: window.location.href };
+        }
       }
-      // Narrow Vision's goal ONLY to the remaining fields that weren't matched by DOM script!
-      ctx.goal = `${goal}\nЗалишилось заповнити тільки ці поля: ${JSON.stringify(remainingFields)}`;
     }
 
     // PHASE 3: Fast Vision fallback — every successful action auto-compiles into vision_script!

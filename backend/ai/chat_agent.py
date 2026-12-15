@@ -181,6 +181,7 @@ async def _exec_tool(
                 "title": b["title"],
                 "marketplace": b["marketplace"],
                 "status": b["status"],
+                "target_admin_url": str((b.get("settings") or {}).get("target_admin_url") or ""),
                 "total": b["total_items"],
                 "done": b["done_items"],
                 "failed": b["failed_items"],
@@ -206,7 +207,13 @@ async def _exec_tool(
             for p in prods
         ]
         return f"Читаю логи та товари партії #{bid}", {
-            "batch": {"id": b["id"], "title": b["title"], "marketplace": b["marketplace"], "status": b["status"]},
+            "batch": {
+                "id": b["id"],
+                "title": b["title"],
+                "marketplace": b["marketplace"],
+                "status": b["status"],
+                "target_admin_url": str((b.get("settings") or {}).get("target_admin_url") or ""),
+            },
             "logs": [{"level": l["level"], "msg": l["message"]} for l in logs[-25:]],
             "products": slim_prods,
         }
@@ -277,12 +284,15 @@ async def _exec_tool(
             recent_batches = db.list_batches(license_id=None if is_owner else user_id)[:10]
             if (not mp or mp == "universal") and recent_batches:
                 mp = str(recent_batches[0].get("marketplace") or "universal").strip().lower()
-            start_url = _MARKETPLACE_CABINET_URLS.get(mp, "")
-            if not start_url and recent_batches:
-                for b in recent_batches:
-                    if str(b.get("marketplace") or "").lower() == mp and b.get("seller_url"):
-                        start_url = str(b["seller_url"]).strip()
+            # Prefer the exact target_admin_url saved in the batch/log (converting /new/ -> list URL for editing)
+            batch_url = ""
+            for b in recent_batches:
+                if str(b.get("marketplace") or "").lower() == mp:
+                    u = str((b.get("settings") or {}).get("target_admin_url") or "").strip()
+                    if u.lower().startswith(("http://", "https://")):
+                        batch_url = re.sub(r"/(?:new|create|add)/?$", "/", u, flags=re.I)
                         break
+            start_url = batch_url or _MARKETPLACE_CABINET_URLS.get(mp, "")
 
         label = f"Виконую в Chrome ({mp}): {goal[:68]}"
         try:
