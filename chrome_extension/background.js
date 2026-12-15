@@ -586,9 +586,10 @@ async function handleVisionTask(msg) {
   await chrome.tabs.update(tab.id, { active: true });
   await sleep(250);
 
-  // If we need to open a specific product by name, and the reused tab is on an unrelated /new/ or /edit/ page,
-  // navigate THAT SAME tab back to the products list URL (never opening extra duplicate tabs!).
-  if (productQuery && startUrl && tab.url && /\/(new|create|add|edit)\b/i.test(tab.url)) {
+  // If we need to open a specific product by name, and the reused tab is NOT on the products list URL
+  // (e.g. it's on the /cabinet/ dashboard after login, or on /new/ or another /edit/ page),
+  // navigate THAT SAME tab straight to startUrl (never wasting Vision steps on the dashboard!).
+  if (productQuery && startUrl && tab.url) {
     const curBase = normalizeUrlNoHash(tab.url);
     const listBase = normalizeUrlNoHash(startUrl);
     if (curBase !== listBase) {
