@@ -24,6 +24,12 @@ if TYPE_CHECKING:
     from ..runner_hub import RunnerHub
     from .gemini_engine import GeminiCardEngine
 
+_ACTIVE_CANCELS: set[int] = set()
+
+
+def request_agent_cancel(user_id: int) -> None:
+    _ACTIVE_CANCELS.add(int(user_id))
+
 
 def _build_tools() -> list[types.Tool]:
     decls = [
@@ -219,6 +225,7 @@ async def stream_agent_chat(
     runner_hub: "RunnerHub",
 ) -> AsyncIterator[str]:
     user_id = int(user["id"])
+    _ACTIVE_CANCELS.discard(user_id)
     is_owner = str(user.get("role") or "") == "owner"
 
     # Auto-create session if none provided
@@ -295,14 +302,22 @@ async def stream_agent_chat(
             round_contents = list(contents)
             round_actions: list[str] = []
             try:
-                # Tool-calling loop (up to 15 rounds so multi-product edits finish completely)
-                for _round in range(15):
+                # Tool-calling loop (up to 60 rounds so bulk edits of 10–100+ items run uninterrupted)
+                for _round in range(60):
+                    if user_id in _ACTIVE_CANCELS:
+                        final_text = "Зупинено користувачем."
+                        succeeded = True
+                        break
                     resp = await asyncio.to_thread(
                         client.models.generate_content,
                         model=model_name,
                         contents=round_contents,
                         config=cfg,
                     )
+                    if user_id in _ACTIVE_CANCELS:
+                        final_text = "Зупинено користувачем."
+                        succeeded = True
+                        break
                     fcalls = list(getattr(resp, "function_calls", None) or [])
                     if not fcalls:
                         final_text = (resp.text or "").strip()

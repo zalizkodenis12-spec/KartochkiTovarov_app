@@ -2758,19 +2758,89 @@
     } catch (_e) {}
   }
 
-  async function sendAgentChatMessage() {
-    if (agentChatBusy) return;
+  const AGENT_ARROW_SVG =
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>';
+  const AGENT_STOP_SVG =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2.5"></rect></svg>';
+  const AGENT_UNDO_SVG =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>';
+
+  let agentAbortController = null;
+  const agentQueuedPrompts = [];
+
+  function updateAgentActionButton() {
+    const btn = $('#agentSendBtn');
     const inp = $('#agentChatInput');
-    const text = String((inp && inp.value) || '').trim();
-    if (!text && agentPendingAttachments.length === 0) return;
+    if (!btn) return;
+    const hasDraft = Boolean(String((inp && inp.value) || '').trim()) || agentPendingAttachments.length > 0;
+    const showStop = agentChatBusy && !hasDraft;
+    btn.classList.toggle('is-stop', showStop);
+    btn.innerHTML = showStop ? AGENT_STOP_SVG : AGENT_ARROW_SVG;
+    btn.title = showStop ? 'Зупинити агента' : 'Надіслати';
+  }
 
-    const atts = agentPendingAttachments.splice(0, agentPendingAttachments.length);
-    renderAgentAttachmentsBar();
-    if (inp) {
-      inp.value = '';
-      inp.style.height = 'auto';
+  async function stopAgentCurrentRun() {
+    if (agentAbortController) {
+      try {
+        agentAbortController.abort();
+      } catch (_e) {}
+      agentAbortController = null;
     }
+    await api.stopAgentChat().catch(() => {});
+  }
 
+  function renderAgentQueueBar() {
+    const bar = $('#agentQueueBar');
+    if (!bar) return;
+    if (agentQueuedPrompts.length === 0) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+    bar.style.display = 'flex';
+    bar.innerHTML = '';
+    agentQueuedPrompts.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'agent-queue-item';
+      const label = item.text || (item.atts && item.atts.length ? `[${item.atts.length} файл(ів)]` : '');
+      row.innerHTML = `
+        <span class="agent-queue-text">${esc(label)}</span>
+        <div class="agent-queue-actions">
+          <button type="button" class="agent-queue-undo" title="Повернути в поле вводу">${AGENT_UNDO_SVG}</button>
+          <button type="button" class="agent-queue-send" title="Надіслати зараз">${AGENT_ARROW_SVG}</button>
+        </div>
+      `;
+      row.querySelector('.agent-queue-undo').onclick = () => {
+        const [pulled] = agentQueuedPrompts.splice(idx, 1);
+        renderAgentQueueBar();
+        const inp = $('#agentChatInput');
+        if (inp && pulled.text) {
+          inp.value = inp.value ? `${inp.value}\n${pulled.text}` : pulled.text;
+          inp.style.height = 'auto';
+          inp.style.height = Math.min(150, inp.scrollHeight) + 'px';
+          inp.focus();
+        }
+        if (pulled.atts && pulled.atts.length) {
+          agentPendingAttachments.push(...pulled.atts);
+          renderAgentAttachmentsBar();
+        }
+        updateAgentActionButton();
+      };
+      row.querySelector('.agent-queue-send').onclick = async () => {
+        const [picked] = agentQueuedPrompts.splice(idx, 1);
+        renderAgentQueueBar();
+        if (agentChatBusy) {
+          await stopAgentCurrentRun();
+          setTimeout(() => runAgentPrompt(picked.text, picked.atts || []), 120);
+        } else {
+          runAgentPrompt(picked.text, picked.atts || []);
+        }
+      };
+      bar.appendChild(row);
+    });
+  }
+
+  async function runAgentPrompt(text, atts) {
     setAgentEmptyMode(false);
     appendUserMessageNode({ content: text, attachments: atts });
     const box = $('#agentChatMessages');
@@ -2779,8 +2849,10 @@
     box.scrollTop = box.scrollHeight;
 
     agentChatBusy = true;
-    if ($('#agentSendBtn')) $('#agentSendBtn').disabled = true;
+    agentAbortController = new AbortController();
+    updateAgentActionButton();
     let acc = '';
+    let wasAborted = false;
     try {
       await api.streamAgentChat(
         text,
@@ -2801,14 +2873,56 @@
           }
           box.scrollTop = box.scrollHeight;
         },
-        currentAgentSessionId
+        currentAgentSessionId,
+        agentAbortController.signal
       );
     } catch (err) {
-      aiNode._setRawText(`⚠️ ${err.message || 'Не вдалося отримати відповідь'}`);
+      if (err && err.name === 'AbortError') {
+        wasAborted = true;
+        if (!acc) aiNode._setRawText('Зупинено користувачем.');
+      } else {
+        aiNode._setRawText(`Помилка: ${err.message || 'Не вдалося отримати відповідь'}`);
+      }
     } finally {
       agentChatBusy = false;
-      if ($('#agentSendBtn')) $('#agentSendBtn').disabled = false;
+      agentAbortController = null;
+      updateAgentActionButton();
+      if (!wasAborted && agentQueuedPrompts.length > 0) {
+        const nextItem = agentQueuedPrompts.shift();
+        renderAgentQueueBar();
+        if (nextItem) runAgentPrompt(nextItem.text, nextItem.atts || []);
+      }
     }
+  }
+
+  async function sendAgentChatMessage() {
+    const inp = $('#agentChatInput');
+    const text = String((inp && inp.value) || '').trim();
+    const hasDraft = Boolean(text) || agentPendingAttachments.length > 0;
+
+    // Clicking the Stop square while busy & input is empty stops the agent immediately
+    if (agentChatBusy && !hasDraft) {
+      await stopAgentCurrentRun();
+      return;
+    }
+    if (!hasDraft) return;
+
+    const atts = agentPendingAttachments.splice(0, agentPendingAttachments.length);
+    renderAgentAttachmentsBar();
+    if (inp) {
+      inp.value = '';
+      inp.style.height = 'auto';
+    }
+
+    // If agent is currently busy, place this new prompt in the slim Queue Bar above the composer!
+    if (agentChatBusy) {
+      agentQueuedPrompts.push({ text, atts });
+      renderAgentQueueBar();
+      updateAgentActionButton();
+      return;
+    }
+
+    await runAgentPrompt(text, atts);
   }
 
   function bindAgentChatEvents() {
@@ -2837,6 +2951,7 @@
       inp.addEventListener('input', () => {
         inp.style.height = 'auto';
         inp.style.height = Math.min(150, inp.scrollHeight) + 'px';
+        updateAgentActionButton();
       });
       // Ctrl+V paste image directly from clipboard (screenshots / copied photos)
       inp.addEventListener('paste', async (e) => {

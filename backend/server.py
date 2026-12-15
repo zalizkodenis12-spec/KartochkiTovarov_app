@@ -1049,6 +1049,17 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             text_out = raw.decode("utf-8", errors="ignore")[:15000]
         return {"ok": True, "name": fname, "text": text_out}
 
+    @app.post("/api/agent/chat/stop")
+    async def api_agent_chat_stop(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        from .ai.chat_agent import request_agent_cancel
+
+        uid = int(user["id"])
+        request_agent_cancel(uid)
+        await runner_hub.cancel_active_jobs(uid)
+        return {"ok": True}
+
     @app.post("/api/agent/chat/stream")
     async def api_agent_chat_stream(
         body: AgentChatRequest,

@@ -322,6 +322,7 @@ class BatchOrchestrator:
                     self.db.update_batch_status(batch_id, "paused")
                     return
 
+            consecutive_failures = 0
             while True:
                 flag = self._stop_flags.get(batch_id)
                 if flag == "pause":
@@ -467,13 +468,21 @@ class BatchOrchestrator:
                                         f"[#{seq}] Помилка ({raw_label}): {err_txt}",
                                         "error",
                                     )
-                                    self.db.update_batch_status(batch_id, "paused")
+                                    consecutive_failures += 1
+                                    if consecutive_failures >= 3:
+                                        self.db.update_batch_status(batch_id, "paused")
+                                        self.db.add_batch_log(
+                                            batch_id,
+                                            f"Автопауза: 3 картки поспіль завершились помилкою (остання #{seq}) — перевірте браузер/логін і натисніть СТАРТ.",
+                                            "warning",
+                                        )
+                                        return
                                     self.db.add_batch_log(
                                         batch_id,
-                                        f"Автопауза: картку #{seq} не вдалося зберегти після 5 спроб — партію зупинено на незавершеному товарі, щоб не затирати форму.",
+                                        f"[#{seq}] Пропускаю помилкову картку і переходжу до наступної...",
                                         "warning",
                                     )
-                                    return
+                                    continue
                             elif page is not None:
                                 from .automation.adapters import autofill_product_on_page
 
@@ -503,13 +512,21 @@ class BatchOrchestrator:
                                         f"[#{seq}] Помилка ({raw_label}): {err_txt}",
                                         "error",
                                     )
-                                    self.db.update_batch_status(batch_id, "paused")
+                                    consecutive_failures += 1
+                                    if consecutive_failures >= 3:
+                                        self.db.update_batch_status(batch_id, "paused")
+                                        self.db.add_batch_log(
+                                            batch_id,
+                                            f"Автопауза: 3 картки поспіль завершились помилкою (остання #{seq}) — перевірте браузер/логін і натисніть СТАРТ.",
+                                            "warning",
+                                        )
+                                        return
                                     self.db.add_batch_log(
                                         batch_id,
-                                        f"Автопауза: картку #{seq} не вдалося зберегти після 5 спроб — партію зупинено на незавершеному товарі, щоб не затирати форму.",
+                                        f"[#{seq}] Пропускаю помилкову картку і переходжу до наступної...",
                                         "warning",
                                     )
-                                    return
+                                    continue
                             else:
                                 raise RuntimeError(
                                     "Chrome-розширення CartoApp відключилось! Відкрийте/оновіть вкладку сайту CartoApp у своєму Chrome і натисніть СТАРТ."
@@ -545,6 +562,7 @@ class BatchOrchestrator:
                             )
                             return
 
+                    consecutive_failures = 0
                     is_dup_skip = bool(autofill_dict.get("skipped_duplicate"))
                     self.db.update_product_progress(
                         product_id=pid,

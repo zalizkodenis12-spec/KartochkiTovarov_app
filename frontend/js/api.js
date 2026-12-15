@@ -435,10 +435,14 @@
       fd.append('file', file);
       return request('/api/agent/chat/parse-file', { method: 'POST', body: fd });
     },
-    async streamAgentChat(message, attachments, onEvent, sessionId = 0) {
+    stopAgentChat() {
+      return request('/api/agent/chat/stop', { method: 'POST', body: {} });
+    },
+    async streamAgentChat(message, attachments, onEvent, sessionId = 0, signal = undefined) {
       const tok = getToken();
       const resp = await fetch('/api/agent/chat/stream', {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json',
           ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
