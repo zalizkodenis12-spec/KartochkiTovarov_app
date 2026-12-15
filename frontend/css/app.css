@@ -1061,10 +1061,46 @@ html[data-theme="black"] .status-dot.online {
 }
 
 #cdpStatusPill.state-pill--done,
-#connectedRunnersList .state-pill--done {
+#connectedRunnersList .state-pill--done,
+#apiKeysListContainer .state-pill--done {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+#apiKeysListContainer .btn--danger {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  color: var(--accent);
+}
+#apiKeysListContainer .btn--danger:hover {
+  background: var(--accent);
+  color: #fff;
+}
+
+.api-keys-toggle {
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-sub);
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 0.18s, color 0.18s, background 0.18s;
+}
+.api-keys-toggle:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.api-keys-toggle svg {
+  transition: transform 0.24s ease;
+}
+.api-keys-toggle.open svg {
+  transform: rotate(180deg);
 }
 
 #tab-browser .grid-2col {

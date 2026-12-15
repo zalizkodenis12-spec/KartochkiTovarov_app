@@ -1463,16 +1463,32 @@
       .join('');
   }
 
+  let apiKeysExpanded = false;
+
   function renderApiKeysList() {
     const box = $('#apiKeysListContainer');
+    const toggleBtn = $('#toggleApiKeysBtn');
     if (!box) return;
 
     if (state.apiKeys.length === 0) {
       box.innerHTML = '';
       box.style.display = 'none';
+      if (toggleBtn) toggleBtn.style.display = 'none';
       return;
     }
-    box.style.display = '';
+    if (toggleBtn) {
+      toggleBtn.style.display = 'flex';
+      toggleBtn.classList.toggle('open', apiKeysExpanded);
+      if (!toggleBtn.dataset.bound) {
+        toggleBtn.dataset.bound = '1';
+        toggleBtn.onclick = () => {
+          apiKeysExpanded = !apiKeysExpanded;
+          toggleBtn.classList.toggle('open', apiKeysExpanded);
+          box.style.display = apiKeysExpanded ? '' : 'none';
+        };
+      }
+    }
+    box.style.display = apiKeysExpanded ? '' : 'none';
 
     const nowSec = Date.now() / 1000;
     box.innerHTML = state.apiKeys
