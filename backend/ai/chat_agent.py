@@ -112,13 +112,13 @@ async def _exec_tool(
             }
             for b in rows
         ]
-        return "📋 Переглядаю список партій...", {"batches": slim}
+        return "Переглядаю список партій", {"batches": slim}
 
     if name == "get_batch_details":
         bid = int(args.get("batch_id") or 0)
         b = db.get_batch(bid)
         if not b or (not is_owner and int(b["license_id"]) != user_id):
-            return f"🔍 Партію #{bid} не знайдено", {"error": "Партію не знайдено або немає доступу."}
+            return f"Партію #{bid} не знайдено", {"error": "Партію не знайдено або немає доступу."}
         logs = db.get_batch_logs(bid, limit=40)
         prods = db.list_batch_products(bid, limit=40)
         slim_prods = [
@@ -130,7 +130,7 @@ async def _exec_tool(
             }
             for p in prods
         ]
-        return f"🔍 Читаю логи та товари партії #{bid}...", {
+        return f"Читаю логи та товари партії #{bid}", {
             "batch": {"id": b["id"], "title": b["title"], "marketplace": b["marketplace"], "status": b["status"]},
             "logs": [{"level": l["level"], "msg": l["message"]} for l in logs[-25:]],
             "products": slim_prods,
@@ -141,33 +141,33 @@ async def _exec_tool(
         act = str(args.get("action") or "")
         b = db.get_batch(bid)
         if not b or (not is_owner and int(b["license_id"]) != user_id):
-            return f"⚙️ Партію #{bid} не знайдено", {"error": "Партію не знайдено."}
+            return f"Партію #{bid} не знайдено", {"error": "Партію не знайдено."}
         if act == "start":
             await orchestrator.start_batch(bid)
-            return f"▶️ Запускаю партію #{bid}...", {"ok": True, "status": "running"}
+            return f"Запускаю партію #{bid}", {"ok": True, "status": "running"}
         if act == "pause":
             await orchestrator.pause_batch(bid)
-            return f"⏸ Ставлю партію #{bid} на паузу...", {"ok": True, "status": "paused"}
+            return f"Ставлю партію #{bid} на паузу", {"ok": True, "status": "paused"}
         if act == "retry_failed":
             cnt = db.reset_failed_products(bid)
-            return f"🔄 Повертаю помилкові товари партії #{bid} ({cnt})...", {"ok": True, "reset_count": cnt}
-        return "⚙️ Невідома дія", {"error": "Невідома дія"}
+            return f"Повертаю помилкові товари партії #{bid} ({cnt})", {"ok": True, "reset_count": cnt}
+        return "Невідома дія", {"error": "Невідома дія"}
 
     if name == "get_browser_status":
         runner = runner_hub.get_runner(user_id)
         if runner and runner.kind == "extension":
-            return "🌐 Перевіряю статус Chrome...", {
+            return "Перевіряю підключення Chrome", {
                 "connected": True,
                 "browser": runner.browser_info,
                 "display_name": runner.display_name,
             }
-        return "🌐 Перевіряю статус Chrome...", {"connected": False, "error": "Chrome-розширення не підключене."}
+        return "Перевіряю підключення Chrome", {"connected": False, "error": "Chrome-розширення не підключене."}
 
     if name == "run_browser_task":
         goal = str(args.get("goal") or "").strip()
         start_url = str(args.get("start_url") or "").strip()
         mp = str(args.get("marketplace") or "universal").strip()
-        label = f"👁 Працюю в Chrome: {goal[:70]}..."
+        label = f"Виконую в Chrome: {goal[:72]}"
         try:
             res = await runner_hub.dispatch_vision_task(
                 license_id=user_id,
@@ -180,7 +180,7 @@ async def _exec_tool(
         except Exception as exc:  # noqa: BLE001
             return label, {"ok": False, "error": str(exc)}
 
-    return f"🔧 {name}", {"error": "Unknown tool"}
+    return name, {"error": "Unknown tool"}
 
 
 def _build_user_parts(message: str, attachments: list[dict[str, Any]]) -> list[types.Part]:
@@ -324,10 +324,12 @@ async def stream_agent_chat(
                 last_exc = exc
                 err_l = str(exc).lower()
                 if model_name != models_to_try[-1] and any(
-                    tok in err_l for tok in ("404", "not found", "no longer available", "504", "deadline", "503", "unavailable")
+                    tok in err_l
+                    for tok in ("429", "resource_exhausted", "quota", "404", "not found", "no longer available", "504", "deadline", "503", "unavailable")
                 ):
                     continue
-                engine._record_failure(kid, cooldown_sec=65.0, err_msg=f"ChatAgent: {exc}")
+                cd = 15.0 if len(candidates) == 1 else 65.0
+                engine._record_failure(kid, cooldown_sec=cd, err_msg=f"ChatAgent: {exc}")
                 break
         if succeeded:
             break

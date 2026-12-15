@@ -181,7 +181,9 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
     if primary_model == "gemini-2.5-flash":
         primary_model = "gemini-3.8-flash"
     fallback_chain = []
-    for m in (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite"):
+    # Prefer gemini-3.5-flash-lite first for Vision screenshots (faster + much higher Free Tier RPM/RPD quota!),
+    # then fall back to primary_model / gemini-3.8-flash on any error.
+    for m in ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash"):
         if m and m not in fallback_chain:
             fallback_chain.append(m)
     contents = [
@@ -200,7 +202,10 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
                 if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
                     time.sleep(1.0)
                     continue
-                if any(tok in err_l for tok in ("404", "not found", "no longer available", "504", "deadline")):
+                if any(
+                    tok in err_l
+                    for tok in ("429", "resource_exhausted", "quota", "404", "not found", "no longer available", "504", "deadline")
+                ):
                     break
                 raise
     raise last_exc or RuntimeError("Gemini vision request failed")
@@ -276,6 +281,7 @@ async def run_vision_step(
             _save_debug(image_bytes, task, result)
             return result
         except Exception as exc:  # noqa: BLE001
-            engine._record_failure(kid, cooldown_sec=65.0, err_msg=f"Vision: {exc}")
+            cd = 15.0 if len(candidates) == 1 else 65.0
+            engine._record_failure(kid, cooldown_sec=cd, err_msg=f"Vision: {exc}")
             last_err = f"Помилка Gemini Vision: {str(exc)[:160]}"
             continue

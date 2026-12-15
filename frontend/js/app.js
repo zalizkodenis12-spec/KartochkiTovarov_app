@@ -2463,14 +2463,25 @@
     wrap.className = 'agent-msg agent-msg--assistant';
     if (msg.id) wrap.dataset.msgId = String(msg.id);
 
-    const trace = document.createElement('div');
-    trace.className = 'agent-actions-trace';
-    if (!Array.isArray(msg.actions) || msg.actions.length === 0) trace.style.display = 'none';
-    for (const act of msg.actions || []) {
-      const p = document.createElement('span');
-      p.className = 'agent-action-pill';
-      p.textContent = act;
-      trace.appendChild(p);
+    const startedAt = Date.now();
+    const stepsDetails = document.createElement('details');
+    stepsDetails.className = 'agent-steps';
+    const stepsSummary = document.createElement('summary');
+    const stepsList = document.createElement('div');
+    stepsList.className = 'agent-steps-list';
+    stepsDetails.append(stepsSummary, stepsList);
+
+    const initActions = Array.isArray(msg.actions) ? msg.actions : [];
+    if (initActions.length === 0) {
+      stepsDetails.style.display = 'none';
+    } else {
+      stepsSummary.textContent = `Виконано дій: ${initActions.length}`;
+      for (const act of initActions) {
+        const row = document.createElement('div');
+        row.className = 'agent-step-row';
+        row.textContent = String(act).replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '');
+        stepsList.appendChild(row);
+      }
     }
 
     const body = document.createElement('div');
@@ -2515,18 +2526,25 @@
       };
     });
 
-    wrap.append(trace, body, toolbar);
+    wrap.append(stepsDetails, body, toolbar);
     wrap._setRawText = (txt) => {
       rawText = txt;
       body.innerHTML = renderAgentMarkdown(txt);
       toolbar.style.display = 'flex';
+      if (stepsList.children.length > 0 && stepsSummary.textContent.startsWith('Виконується')) {
+        const sec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+        stepsSummary.textContent = `Виконано за ${sec}с`;
+        stepsDetails.open = false;
+      }
     };
     wrap._addAction = (label) => {
-      trace.style.display = 'flex';
-      const p = document.createElement('span');
-      p.className = 'agent-action-pill';
-      p.textContent = label;
-      trace.appendChild(p);
+      stepsDetails.style.display = 'block';
+      stepsDetails.open = true;
+      stepsSummary.textContent = 'Виконується...';
+      const row = document.createElement('div');
+      row.className = 'agent-step-row';
+      row.textContent = String(label || '').replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, '');
+      stepsList.appendChild(row);
     };
     return wrap;
   }
