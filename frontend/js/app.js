@@ -518,7 +518,9 @@
       price_markup_fixed_uah: parseFloat($('#setMarkupFixed')?.value) || 0,
       round_price_to_int: true,
       default_currency: 'UAH',
-      default_in_stock: true,
+      default_in_stock: ($('#setAvailabilityMode')?.value || 'in_stock') !== 'out_of_stock',
+      availability_mode: $('#setAvailabilityMode')?.value || 'in_stock',
+      preorder_days: clampInt($('#setPreorderDays')?.value, 1, 90, 3),
       max_photos: clampInt($('#setMaxPhotos')?.value, 1, 10, 4),
       white_background_normalize: true,
       auto_search_photos_if_missing: fillPhotos,
@@ -2866,6 +2868,10 @@
           } else if (ev.type === 'delta' && ev.text) {
             acc += ev.text;
             aiNode._setRawText(acc);
+          } else if (ev.type === 'error') {
+            const errMsg = ev.error || 'Невідома помилка агента';
+            acc += (acc ? '\n\n' : '') + `Помилка: ${errMsg}`;
+            aiNode._setRawText(acc);
           } else if (ev.type === 'done' && ev.message) {
             aiNode.dataset.msgId = String(ev.message.id || '');
             if (!acc && ev.message.content) aiNode._setRawText(ev.message.content);
@@ -3075,6 +3081,15 @@
 
     bindEvents();
     bindAgentChatEvents();
+    const availSel = $('#setAvailabilityMode');
+    const preorderWrap = $('#setPreorderDaysWrap');
+    if (availSel && preorderWrap) {
+      const syncPreorderVis = () => {
+        preorderWrap.style.display = availSel.value === 'on_order' ? 'flex' : 'none';
+      };
+      availSel.addEventListener('change', syncPreorderVis);
+      syncPreorderVis();
+    }
     refreshIngestCounterAndSummary();
 
     const existingToken = api.getToken();

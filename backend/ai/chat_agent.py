@@ -284,13 +284,19 @@ async def _exec_tool(
             recent_batches = db.list_batches(license_id=None if is_owner else user_id)[:10]
             if (not mp or mp == "universal") and recent_batches:
                 mp = str(recent_batches[0].get("marketplace") or "universal").strip().lower()
-            # Prefer the exact target_admin_url saved in the batch/log (converting /new/ -> list URL for editing)
+            # Prefer the exact target_admin_url saved in the batch/log (converting /new/, /create, /add, /edit/123 -> list URL for editing)
             batch_url = ""
             for b in recent_batches:
                 if str(b.get("marketplace") or "").lower() == mp:
                     u = str((b.get("settings") or {}).get("target_admin_url") or "").strip()
                     if u.lower().startswith(("http://", "https://")):
-                        batch_url = re.sub(r"/(?:new|create|add)/?$", "/", u, flags=re.I)
+                        u_clean = u.split("?", 1)[0].split("#", 1)[0]
+                        batch_url = re.sub(
+                            r"/(?:new|create|add|add-product|edit(?:/[^/]+)?)/?$",
+                            "/",
+                            u_clean,
+                            flags=re.I,
+                        )
                         break
             start_url = batch_url or _MARKETPLACE_CABINET_URLS.get(mp, "")
 
@@ -301,7 +307,7 @@ async def _exec_tool(
                 goal=goal,
                 start_url=start_url,
                 marketplace=mp,
-                max_steps=12,
+                max_steps=6,
                 product_query=product_query,
                 field_updates=field_updates,
                 save_after=save_after,

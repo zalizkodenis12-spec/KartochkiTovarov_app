@@ -78,6 +78,8 @@ class FieldFillSettings(BaseModel):
     round_price_to_int: bool = True
     default_currency: str = "UAH"
     default_in_stock: bool = True
+    availability_mode: Literal["in_stock", "out_of_stock", "on_order"] = "in_stock"
+    preorder_days: int = Field(default=3, ge=1, le=90)
 
     # Photo pipeline controls
     max_photos: int = Field(default=4, ge=1, le=10)

@@ -531,13 +531,27 @@
                 <option value="fill_only_no_submit">Тільки заповнити без збереження</option>
               </select>
             </div>
-            <div class="form-field form-field--full">
+            <div class="form-field">
               <label class="field-label" for="setSpecsMode">Режим характеристик</label>
               <select id="setSpecsMode" class="form-select">
                 <option value="auto_vision" selected>Авто + Зір (рекомендовано)</option>
                 <option value="auto">Тільки авто-скрипт (без зору)</option>
                 <option value="manual">Пауза (заповню руками)</option>
               </select>
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="setAvailabilityMode">Наявність товару</label>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <select id="setAvailabilityMode" class="form-select" style="flex:1;min-width:0;">
+                  <option value="in_stock" selected>В наявності</option>
+                  <option value="out_of_stock">Нема в наявності</option>
+                  <option value="on_order">Під замовлення</option>
+                </select>
+                <div id="setPreorderDaysWrap" style="display:none;align-items:center;gap:4px;white-space:nowrap;">
+                  <input id="setPreorderDays" type="number" min="1" max="90" value="3" class="form-input" style="width:62px;padding:6px 8px;text-align:center;" title="Термін виготовлення / доставки (днів)" />
+                  <span style="font-size:12px;color:var(--text-muted,#94a3b8);">дн.</span>
+                </div>
+              </div>
             </div>
           </div>
 

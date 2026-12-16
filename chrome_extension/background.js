@@ -587,14 +587,18 @@ async function handleVisionTask(msg) {
   await sleep(250);
 
   // If we need to open a specific product by name, and the reused tab is NOT on the products list URL
-  // (e.g. it's on the /cabinet/ dashboard after login, or on /new/ or another /edit/ page),
-  // navigate THAT SAME tab straight to startUrl (never wasting Vision steps on the dashboard!).
-  if (productQuery && startUrl && tab.url) {
-    const curBase = normalizeUrlNoHash(tab.url);
-    const listBase = normalizeUrlNoHash(startUrl);
-    if (curBase !== listBase) {
-      tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: startUrl, active: true }));
-      tab = await waitForTabComplete(tab.id, 20000, true);
+  // (e.g. it's on /new/, /create, /add, the /cabinet/ dashboard, or another /edit/ page),
+  // navigate THAT SAME tab straight to the products list URL (never wasting Vision steps on a blank card or dashboard!).
+  if (productQuery && tab.url) {
+    const listFallback = startUrl || MARKETPLACE_LIST_URLS[marketplace] || '';
+    const isBlankCreate = /\/(?:new|create|add|add-product)\/?(?:\?.*)?$/i.test(tab.url);
+    if (listFallback) {
+      const curBase = normalizeUrlNoHash(tab.url);
+      const listBase = normalizeUrlNoHash(listFallback);
+      if (isBlankCreate || curBase !== listBase) {
+        tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: listFallback, active: true }));
+        tab = await waitForTabComplete(tab.id, 20000, true);
+      }
     }
   }
 
