@@ -32,6 +32,7 @@ class ConnectedRunner:
     last_heartbeat: int = field(default_factory=lambda: int(time.time()))
     cdp_connected: bool = False
     browser_info: str = ""
+    open_tabs: list[dict[str, Any]] = field(default_factory=list)
     pending_jobs: dict[str, asyncio.Future] = field(default_factory=dict)
 
     @property
@@ -144,6 +145,8 @@ class RunnerHub:
         if msg_type == "heartbeat":
             runner.cdp_connected = bool(data.get("cdp_connected", False))
             runner.browser_info = str(data.get("browser_info", ""))
+            if isinstance(data.get("open_tabs"), list):
+                runner.open_tabs = [t for t in data["open_tabs"] if isinstance(t, dict)][:15]
         elif msg_type == "job_result":
             job_id = str(data.get("job_id", ""))
             fut = runner.pending_jobs.pop(job_id, None)
@@ -241,6 +244,7 @@ class RunnerHub:
         product_query: str = "",
         field_updates: dict[str, Any] | None = None,
         save_after: bool = False,
+        prefer_open_tab: bool = False,
         timeout_sec: float = 150.0,
     ) -> dict[str, Any]:
         runner = self._runners.get(license_id)
@@ -262,6 +266,7 @@ class RunnerHub:
                     "product_query": product_query,
                     "field_updates": field_updates or {},
                     "save_after": bool(save_after),
+                    "prefer_open_tab": bool(prefer_open_tab),
                 }
             )
             return await asyncio.wait_for(fut, timeout=timeout_sec)

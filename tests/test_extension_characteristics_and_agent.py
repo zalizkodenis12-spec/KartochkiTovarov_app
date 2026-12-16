@@ -453,6 +453,149 @@ class TestExtensionCharacteristicsAndAgent(unittest.IsolatedAsyncioTestCase):
         self.assertIn("7 дн.", r2["desc"])
         await page2.close()
 
+    async def test_exact_zakupka_facebook_nfc_agent_workflow(self):
+        """Reproduces exact user Zakupka scenario: pick Facebook (not Instagram!), set Own Production, Страна=Украина (from 'Україна'), Гарантия=1 мес. (no SVG chevron!), Под заказ + 3 дня, and Save."""
+        list_html = """
+        <!doctype html><html><body>
+        <main>
+          <h1>Управление товарами</h1>
+          <table>
+            <tr><td><a href="/cabinet/tovary-foto/edit/111/">NFC карточка для Instagram прямоугольная (английская версия)</a></td></tr>
+            <tr><td><a href="/cabinet/tovary-foto/edit/222/">NFC карточка для отзывов Google квадратная с QR-кодом</a></td></tr>
+            <tr><td><a href="/cabinet/tovary-foto/edit/333/">NFC карточка для Facebook квадратная с QR-кодом</a></td></tr>
+          </table>
+        </main>
+        </body></html>
+        """
+        edit_html = """
+        <!doctype html><html><body>
+        <form id="zk-edit">
+          <div id="specs-block">
+            <h2>Характеристики</h2>
+            <div class="field-row">
+              <label for="own-prod">Собственное производство</label>
+              <input id="own-prod" type="checkbox" />
+            </div>
+            <div class="field-row">
+              <label>Гарантийный срок</label>
+              <div id="warranty-box" tabindex="0" style="width:280px;height:38px;border:1px solid #ccc;line-height:38px;padding:0 10px;">Не выбрано</div>
+            </div>
+            <div class="field-row">
+              <label for="country-inp">Страна производства</label>
+              <input id="country-inp" type="text" placeholder="Начните вводить страну и выберите из списка" />
+            </div>
+          </div>
+          <div id="avail-block" class="availability-group">
+            <label><input type="radio" name="avail" value="in_stock" checked> В наличии</label>
+            <label><input type="radio" name="avail" value="out_of_stock"> Нет в наличии</label>
+            <label><input type="radio" name="avail" value="on_order"> Под заказ</label>
+            <div id="days-wrap" style="display:none;">
+              <label for="ship-days">Срок доставки</label>
+              <input id="ship-days" type="number" />
+            </div>
+          </div>
+          <button type="button" id="save-btn">Сохранить</button>
+          <div id="portal-menu" style="position:fixed;top:150px;left:20px;"></div>
+        </form>
+        <script>
+          window.__saved = false;
+          document.getElementById('save-btn').addEventListener('click', () => { window.__saved = true; });
+          document.querySelectorAll('input[name="avail"]').forEach(r => {
+            r.addEventListener('change', () => {
+              document.getElementById('days-wrap').style.display = r.value === 'on_order' && r.checked ? 'block' : 'none';
+            });
+          });
+          const portal = document.getElementById('portal-menu');
+          document.getElementById('warranty-box').addEventListener('click', () => {
+            portal.innerHTML = '<div role="listbox"><div role="option" style="height:28px;">1 мес.</div><div role="option" style="height:28px;">6 мес.</div></div>';
+            portal.querySelectorAll('[role="option"]').forEach(o => {
+              o.addEventListener('click', () => {
+                document.getElementById('warranty-box').textContent = o.textContent;
+                portal.innerHTML = '';
+              });
+            });
+          });
+          const cInp = document.getElementById('country-inp');
+          cInp.addEventListener('input', () => {
+            portal.innerHTML = '';
+            // Only returns results for Russian 'Украина' (NOT Ukrainian 'Україна')!
+            if (cInp.value.toLowerCase().includes('украин')) {
+              portal.innerHTML = '<div role="listbox"><div role="option" style="height:28px;">Украина</div></div>';
+              portal.querySelector('[role="option"]').addEventListener('click', () => {
+                cInp.value = 'Украина';
+                cInp.dataset.picked = '1';
+                portal.innerHTML = '';
+              });
+            }
+          });
+        </script>
+        </body></html>
+        """
+        page = await self._browser.new_page(viewport={"width": 1280, "height": 800})
+        await page.route("https://zakupka.com/**", lambda route: route.fulfill(status=200, content_type="text/html", body=list_html))
+        vision_calls = await _attach_mock_chrome_runtime(page, self.engine)
+        await page.goto("https://zakupka.com/cabinet/tovary-foto/", wait_until="domcontentloaded")
+        await _install_chrome_mock(page)
+        await page.add_script_tag(content=self._engine_js)
+
+        nav = await page.evaluate(
+            """async () => await window.__cartoAppRunVisionGoal({
+              goal: 'Зайди в NFC карточка під Facebook квадратна з QR-кодом і онови',
+              marketplace: 'zakupka',
+              productQuery: 'NFC карточка під Facebook квадратна з QR-кодом',
+              fieldUpdates: {},
+              saveAfter: true,
+              learnedScripts: [],
+              maxSteps: 6
+            })"""
+        )
+        self.assertTrue(nav["ok"])
+        self.assertIn("/edit/333/", nav.get("need_navigate", ""), f"Picked wrong product! Got: {nav}")
+
+        await page.set_content(edit_html, wait_until="domcontentloaded")
+        await _install_chrome_mock(page)
+        await page.add_script_tag(content=self._engine_js)
+
+        edit_res = await page.evaluate(
+            """async () => {
+                const r = await window.__cartoAppRunVisionGoal({
+                  goal: 'Постав галочку власне виробництво, країна Україна, гарантія 1 місяць, статус під замовлення 3 дні і збережи',
+                  marketplace: 'zakupka',
+                  productQuery: '',
+                  fieldUpdates: {
+                    'Власне виробництво': 'true',
+                    'Країна виробництва': 'Україна',
+                    'Гарантія': '1 місяць',
+                    'Наявність': 'Под заказ',
+                    'Термін доставки': '3'
+                  },
+                  saveAfter: true,
+                  learnedScripts: [],
+                  maxSteps: 6
+                });
+                return {
+                  r,
+                  ownProd: document.getElementById('own-prod').checked,
+                  warranty: document.getElementById('warranty-box').textContent.trim(),
+                  country: document.getElementById('country-inp').value,
+                  countryPicked: document.getElementById('country-inp').dataset.picked,
+                  onOrder: document.querySelector('input[value="on_order"]').checked,
+                  days: document.getElementById('ship-days').value,
+                  saved: window.__saved
+                };
+            }"""
+        )
+        self.assertTrue(edit_res["r"]["ok"], f"Edit failed: {edit_res}")
+        self.assertEqual(len(vision_calls), 0, f"Expected 0 Vision calls, got {len(vision_calls)}. Result: {edit_res}")
+        self.assertTrue(edit_res["ownProd"])
+        self.assertEqual(edit_res["warranty"], "1 мес.")
+        self.assertEqual(edit_res["country"], "Украина")
+        self.assertEqual(edit_res["countryPicked"], "1")
+        self.assertTrue(edit_res["onOrder"])
+        self.assertEqual(edit_res["days"], "3")
+        self.assertTrue(edit_res["saved"])
+        await page.close()
+
 
 if __name__ == "__main__":
     unittest.main()

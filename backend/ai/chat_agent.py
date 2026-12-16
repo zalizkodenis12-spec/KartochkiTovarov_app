@@ -172,6 +172,7 @@ async def _exec_tool(
     db: "Database",
     orchestrator: "BatchOrchestrator",
     runner_hub: "RunnerHub",
+    user_message: str = "",
 ) -> tuple[str, dict[str, Any]]:
     if name == "list_batches":
         rows = db.list_batches(license_id=None if is_owner else user_id)[:25]
@@ -242,6 +243,7 @@ async def _exec_tool(
                 "connected": True,
                 "browser": runner.browser_info,
                 "display_name": runner.display_name,
+                "open_tabs": list(getattr(runner, "open_tabs", []) or []),
             }
         return "Перевіряю підключення Chrome", {"connected": False, "error": "Chrome-розширення не підключене."}
 
@@ -272,7 +274,21 @@ async def _exec_tool(
                 re.I,
             )
         )
-        if not mp or mp == "universal":
+        explicit_user_mp = _infer_marketplace(f"{user_message} {goal} {start_url}", "")
+        runner = runner_hub.get_runner(user_id)
+        open_tabs = list(getattr(runner, "open_tabs", []) or []) if runner else []
+        prefer_open_tab = False
+
+        if not explicit_user_mp and not has_explicit_url and not is_web_search and open_tabs:
+            # User didn't name a marketplace (e.g. "зайди в карточку NFC Facebook") -> use the ACTUALLY OPEN seller tab!
+            active_tab = next((t for t in open_tabs if t.get("active")), None) or open_tabs[0]
+            open_mp = str(active_tab.get("marketplace") or "").strip().lower()
+            if open_mp:
+                mp = open_mp
+                prefer_open_tab = True
+        elif explicit_user_mp:
+            mp = explicit_user_mp
+        elif not mp or mp == "universal":
             mp = _infer_marketplace(f"{goal} {start_url}", "universal")
 
         if has_explicit_url:
@@ -298,7 +314,14 @@ async def _exec_tool(
                             flags=re.I,
                         )
                         break
-            start_url = batch_url or _MARKETPLACE_CABINET_URLS.get(mp, "")
+            # If tab on that marketplace is already open on its cabinet list, prefer it over guessing!
+            open_for_mp = next((t for t in open_tabs if str(t.get("marketplace") or "").lower() == mp), None)
+            open_tab_list_url = ""
+            if open_for_mp and open_for_mp.get("url"):
+                ou = str(open_for_mp["url"]).split("?", 1)[0].split("#", 1)[0]
+                if not re.search(r"/(?:new|create|add|add-product|edit(?:/[^/]+)?)/?$", ou, re.I):
+                    open_tab_list_url = ou
+            start_url = open_tab_list_url or batch_url or _MARKETPLACE_CABINET_URLS.get(mp, "")
 
         label = f"Виконую в Chrome ({mp}): {goal[:68]}"
         try:
@@ -311,6 +334,7 @@ async def _exec_tool(
                 product_query=product_query,
                 field_updates=field_updates,
                 save_after=save_after,
+                prefer_open_tab=prefer_open_tab,
             )
             return label, res
         except Exception as exc:  # noqa: BLE001
@@ -397,13 +421,13 @@ async def stream_agent_chat(
         "СУВОРІ ПРАВИЛА: "
         "1) НІКОЛИ не пиши «Запускаю виконання у браузері» чи «Зараз зроблю» просто текстом без реального виклику інструмента! "
         "Якщо користувач просить щось зробити на сайті/з карткою/товаром — ОБОВ'ЯЗКОВО одразу виклич інструмент у цьому ж ході. "
-        "2) Якщо користувач посилається на партію, лог, маркетплейс або інший товар — спершу за потреби перевір `list_batches` / `get_batch_details`, щоб знати точний маркетплейс і назви товарів. "
-        "3) Викликаючи `run_browser_task`: для роботи з маркетплейсом ЗАВЖДИ вказуй `marketplace` (`zakupka`, `shafa`, `prom`, `olx`, `rozetka` тощо), "
-        "`start_url` кабінету, `product_query` (назва товару, який треба відкрити), `field_updates_json` (точний JSON полів і значень, щоб виконав швидкий скомпільований скрипт за 2 сек без зайвого зору!) і `save_after=true`; "
-        "якщо ж треба знайти інформацію на сторонньому сайті, у Google чи на сайті постачальника — вказуй `marketplace=\"universal\"` і точний `start_url` того сайту/пошуку! "
-        "4) Для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари в партії/кабінеті — "
-        "опрацюй їх УСІ ПО ЧЕРЗІ, викликаючи `run_browser_task` окремо для кожного товару (відкрив товар → змінив → зберіг і вийшов → перейшов до наступного), "
-        "не зупиняйся після першого товару! Якщо вказано один конкретний товар — міняй лише його."
+        "2) Якщо користувач НЕ назвав маркетплейс явно — спершу перевір `get_browser_status`, щоб побачити `open_tabs` (який кабінет зараз реально відкритий у Chrome, напр. `zakupka`), "
+        "і НЕ відкривай навмання `prom` чи інший сайт! За потреби перевір `list_batches` / `get_batch_details`. "
+        "3) Викликаючи `run_browser_task`: вказуй `marketplace` (тієї відкритої вкладки або названої користувачем), "
+        "`product_query` (точна назва товару, який треба відкрити), `field_updates_json` (точний JSON УСІХ потрібних полів і значень, включно з характеристиками, наявністю та терміном доставки) і `save_after=true`; "
+        "якщо ж треба знайти інформацію на сторонньому сайті чи в Google — вказуй `marketplace=\"universal\"` і точний `start_url` того сайту! "
+        "4) ЧЕСНІСТЬ: якщо `run_browser_task` повернув `ok=false` або `failed_fields` — чесно скажи користувачу, які поля не вдалося змінити, НЕ вигадуй, що все зроблено! "
+        "5) Для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари — опрацюй їх УСІ ПО ЧЕРЗІ."
     )
 
     tools = _build_tools()
@@ -502,7 +526,7 @@ async def stream_agent_chat(
                     for fc in fcalls:
                         fname = str(fc.name or "")
                         fargs = dict(fc.args or {})
-                        label, tool_res = await _exec_tool(fname, fargs, user_id, is_owner, db, orchestrator, runner_hub)
+                        label, tool_res = await _exec_tool(fname, fargs, user_id, is_owner, db, orchestrator, runner_hub, user_message=message)
                         round_actions.append(label)
                         actions_log.append(label)
                         yield _sse({"type": "tool", "label": label})

@@ -321,11 +321,38 @@ function sendJson(obj) {
   }
 }
 
-function sendHeartbeat() {
+async function collectOpenSellerTabs() {
+  try {
+    const winId = await findPreferredWindowId();
+    const tabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
+    const out = [];
+    for (const t of tabs) {
+      if (!t || t.incognito || !t.url) continue;
+      for (const [mp, rx] of Object.entries(MARKETPLACE_DOMAIN_RE)) {
+        if (rx.test(t.url)) {
+          out.push({
+            marketplace: mp,
+            url: t.url,
+            title: String(t.title || '').slice(0, 80),
+            active: Boolean(t.active),
+          });
+          break;
+        }
+      }
+    }
+    return out;
+  } catch (_e) {
+    return [];
+  }
+}
+
+async function sendHeartbeat() {
+  const openTabs = await collectOpenSellerTabs();
   sendJson({
     type: 'heartbeat',
     cdp_connected: true,
     browser_info: BROWSER_INFO_LABEL,
+    open_tabs: openTabs,
   });
 }
 
@@ -506,9 +533,34 @@ async function handleVisionTask(msg) {
   const winId = await findPreferredWindowId();
   const allTabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
 
-  // 1. If marketplace is known, prefer an already-open tab on THAT marketplace domain
-  //    (NEVER hijack an unrelated tab like Щоденник!).
-  if (domainRe) {
+  // 1. If marketplace was NOT explicitly requested and we already have a seller tab open (e.g. Zakupka),
+  //    or if marketplace is known, prefer an already-open tab on THAT marketplace domain!
+  const preferOpenTab = Boolean(msg.prefer_open_tab);
+  if (preferOpenTab) {
+    if (workingTabId !== null) {
+      try {
+        const cand = await chrome.tabs.get(workingTabId);
+        if (cand && !cand.incognito && cand.url && Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(cand.url))) {
+          tab = cand;
+        }
+      } catch (_e) {}
+    }
+    if (!tab) {
+      tab =
+        allTabs.find(
+          (t) =>
+            !t.incognito &&
+            t.active &&
+            t.url &&
+            Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
+        ) ||
+        allTabs.find(
+          (t) => !t.incognito && t.url && Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
+        ) ||
+        null;
+    }
+  }
+  if (!tab && domainRe) {
     if (workingTabId !== null) {
       try {
         const cand = await chrome.tabs.get(workingTabId);
@@ -527,7 +579,7 @@ async function handleVisionTask(msg) {
         tab = await ensureSellerTab(targetUrl, { forceFresh: false });
       }
     }
-  } else if (startUrl) {
+  } else if (!tab && startUrl) {
     // External/research URL (Google, supplier site, 1688, etc.):
     // Reuse a tab with the same origin OR open a separate tab so we don't overwrite an open marketplace tab!
     let extOrigin = '';

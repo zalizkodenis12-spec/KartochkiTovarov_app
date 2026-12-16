@@ -3591,25 +3591,28 @@
   async function fillAutocompleteInput(el, value) {
     const valStr = String(value || '').trim();
     if (!el || !valStr) return false;
-    const beforePopups = snapshotVisibleOverlayPopups();
-    highlightEl(el);
-    setSearchInputValue(el, valStr);
-    await sleep(450);
+    const candidates = expandValueSynonyms(valStr);
+    for (const cand of candidates) {
+      const beforePopups = snapshotVisibleOverlayPopups();
+      highlightEl(el);
+      setSearchInputValue(el, cand);
+      await sleep(450);
 
-    const optEls = collectVisibleDropdownOptions(el, beforePopups);
-    let bestOpt = null;
-    let bestScore = 0;
-    for (const o of optEls) {
-      const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), valStr);
-      if (s > bestScore) {
-        bestScore = s;
-        bestOpt = o;
+      const optEls = collectVisibleDropdownOptions(el, beforePopups);
+      let bestOpt = null;
+      let bestScore = 0;
+      for (const o of optEls) {
+        const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), cand);
+        if (s > bestScore) {
+          bestScore = s;
+          bestOpt = o;
+        }
       }
-    }
-    if (bestOpt && bestScore >= 20) {
-      clickLikeHuman(bestOpt);
-      await sleep(200);
-      return true;
+      if (bestOpt && bestScore >= 20) {
+        clickLikeHuman(bestOpt);
+        await sleep(200);
+        return true;
+      }
     }
     // Keep typed value cleanly if no dropdown option matched
     el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -7908,8 +7911,16 @@
       if (t === 'checkbox') return 'checkbox';
       if (t === 'radio') return 'radio';
       const ph = String(el.getAttribute('placeholder') || '');
-      if (/(почніть|начните|пошук|поиск|search|введіть|введите)/i.test(ph) || el.getAttribute('role') === 'combobox') {
+      if (/(почніть|начните|пошук|поиск|search|введіть|введите)/i.test(ph)) {
         return 'autocomplete';
+      }
+      if (
+        el.readOnly ||
+        el.getAttribute('aria-haspopup') ||
+        el.getAttribute('role') === 'combobox' ||
+        (el.closest && el.closest('[role="combobox"], [aria-haspopup="listbox"]'))
+      ) {
+        return 'custom_dropdown';
       }
       return 'input';
     }
@@ -7948,19 +7959,23 @@
     const dL = String(domLabel || '').toLowerCase();
     const rL = String(requestedField || '').toLowerCase();
     const aliasGroups = [
-      [/гарант/i, /гарант/i],
-      [/(собствен\w*\s+производ|власн\w*\s+виробництв|производств)/i, /(собствен|власн|производств|виробництв)/i],
-      [/(состоян|стан\b|condition)/i, /(состоян|стан\b|condition)/i],
-      [/(стран\w*\s+производ|країн\w*\s+вироб|країн|стран)/i, /(стран|країн|country)/i],
-      [/(налич|наявн|статус\s+налич|под\s+заказ|під\s+замовл)/i, /(налич|наявн|под\s+заказ|під\s+замовл)/i],
-      [/(срок\s+достав|термін\s+достав|срок\s+отправ|дней|днів|термін)/i, /(срок|термін|дней|днів|достав)/i],
-      [/(производител|виробник|бренд|brand)/i, /(производител|виробник|бренд|brand)/i],
-      [/(цен[аы]|цін[аи]|price)/i, /(цен[аы]|цін[аи]|price)/i],
-      [/(количеств|кількіст|остат|залиш)/i, /(количеств|кількіст|остат|залиш)/i],
+      [/гарант/i, /гарант/i, 92],
+      [/(собствен[а-яіїєґё]*\s+производ|власн[а-яіїєґё]*\s+виробництв)/i, /(собствен[а-яіїєґё]*\s+производ|власн[а-яіїєґё]*\s+виробництв)/i, 95],
+      [/(состоян|стан\b|condition)/i, /(состоян|стан\b|condition)/i, 90],
+      [/(стран[а-яіїєґё]*\s+производ|країн[а-яіїєґё]*\s+вироб|країн|стран)/i, /(стран|країн|country)/i, 95],
+      [/(налич|наявн|статус\s+налич|под\s+заказ|під\s+замовл)/i, /(налич|наявн|под\s+заказ|під\s+замовл)/i, 90],
+      [/(срок\s+достав|термін\s+достав|срок\s+отправ|дней|днів|термін)/i, /(срок|термін|дней|днів|достав)/i, 90],
+      [/(виробник|производител|бренд|brand)/i, /(виробник|производител|бренд|brand)/i, 88],
+      [/(цен[аы]|цін[аи]|price)/i, /(цен[аы]|цін[аи]|price)/i, 90],
+      [/(количеств|кількіст|остат|залиш)/i, /(количеств|кількіст|остат|залиш)/i, 88],
     ];
-    for (const [rxDom, rxReq] of aliasGroups) {
+    for (const [rxDom, rxReq, bonus] of aliasGroups) {
       if (rxDom.test(dL) && rxReq.test(rL)) {
-        sc = Math.max(sc, 82);
+        // Never let "Страна производства" / "Собственное производство" match generic "Производитель"
+        if (bonus === 88 && /(стран|країн|собствен|власн)/i.test(dL) && !/(стран|країн|собствен|власн)/i.test(rL)) {
+          continue;
+        }
+        sc = Math.max(sc, bonus);
       }
     }
     return sc;
@@ -7989,10 +8004,19 @@
     } catch (_e) {}
     highlightAiEl(el);
 
-    if (cType === 'checkbox') {
+    if (cType === 'checkbox' || (el.tagName === 'INPUT' && el.type === 'checkbox')) {
       const wantChecked = !/^(false|0|ні|нет|off|unchecked|прибрати|зняти)$/i.test(valStr);
       if (Boolean(el.checked) !== wantChecked) {
-        clickLikeHuman(el);
+        if (isVisible(el)) {
+          setCheckboxState(el, wantChecked);
+        } else {
+          const lbl =
+            (el.closest && el.closest('label')) ||
+            (el.id && (el.ownerDocument || document).querySelector(`label[for="${CSS.escape(el.id)}"]`)) ||
+            el.parentElement;
+          if (lbl) clickLikeHuman(lbl);
+          if (Boolean(el.checked) !== wantChecked) setCheckboxState(el, wantChecked);
+        }
         await sleep(180);
       }
       return true;
@@ -8079,6 +8103,35 @@
   async function applyFieldUpdateByDom(fieldName, value, learnedScripts, marketplace, ctx) {
     const fNorm = String(fieldName || '').toLowerCase().trim();
     if (!fNorm) return false;
+    const valStr = String(value == null ? '' : value).trim();
+
+    // 0a. Direct battle-tested handler for Availability ("Наявність" / "Наличие" -> "Под заказ" / "В наличии")
+    if (/(^|\b)(наявн|налич|availab|presence)/i.test(fNorm) || /(під\s*замовлен|под\s*заказ|в\s*наявності|в\s*наличии|немає?\s*в\s*наявності|нет\s*в\s*наличии)/i.test(valStr)) {
+      const tmpCore = new Set();
+      const tmpFilled = [];
+      let mode = 'in_stock';
+      if (/(під\s*замовлен|под\s*заказ|on_order)/i.test(valStr)) mode = 'on_order';
+      else if (/(нема|нет|out_of_stock)/i.test(valStr)) mode = 'out_of_stock';
+      const okAvail = await fillAvailability({}, tmpCore, tmpFilled, { availability_mode: mode, preorder_days: 0 });
+      if (okAvail) {
+        ctx.history.push(`script[avail] «${fieldName}» = ${valStr}`);
+        return true;
+      }
+    }
+
+    // 0b. Direct handler for Preorder / Delivery Days ("Термін доставки" / "Срок доставки" = "3")
+    if (/(термін|срок|днів|дней|delivery_days|preorder_days)/i.test(fNorm)) {
+      const daysMatch = valStr.match(/(\d{1,2})/);
+      if (daysMatch) {
+        const tmpCore = new Set();
+        const tmpFilled = [];
+        const okDays = await fillPreorderDaysOrAppendToDescription(daysMatch[1], tmpCore, tmpFilled);
+        if (okDays) {
+          ctx.history.push(`script[days] «${fieldName}» = ${daysMatch[1]}`);
+          return true;
+        }
+      }
+    }
 
     // 1. Try compiled vision_script rules first (0ms lookup!)
     const scripts = (Array.isArray(learnedScripts) ? learnedScripts : []).filter(
@@ -8132,8 +8185,8 @@
       });
     } catch (_e) {}
 
-    const valStr = String(value == null ? '' : value).trim();
-    const isBoolLike = /^(true|false|1|0|так|да|ні|нет|галочк|вкл|викл|checked)$/i.test(valStr);
+    const valStrClean = String(value == null ? '' : value).trim();
+    const isBoolLike = /^(true|false|1|0|так|да|ні|нет|галочк|вкл|викл|checked)$/i.test(valStrClean);
 
     let bestEl = null;
     let bestScore = 0;
@@ -8142,6 +8195,7 @@
       if (!lbl) continue;
       let sc = matchFieldLabelScore(lbl, fieldName);
       if (isBoolLike && el.tagName === 'INPUT' && el.type === 'checkbox') sc += 10;
+      if (!isBoolLike && el.tagName === 'INPUT' && el.type === 'checkbox') sc -= 40;
       if (sc > bestScore) {
         bestScore = sc;
         bestEl = el;
@@ -8169,8 +8223,8 @@
     }
 
     // Special case: radio/button group where the option text itself matches `value` (e.g. "Наличие": "Под заказ")
-    if ((!bestEl || bestScore < 42) && valStr.length >= 3 && !isBoolLike) {
-      const valVariants = expandValueSynonyms(valStr);
+    if ((!bestEl || bestScore < 42) && valStrClean.length >= 3 && !isBoolLike) {
+      const valVariants = expandValueSynonyms(valStrClean);
       const directChoice = queryAllDeep('label, button, [role="radio"], [role="option"], span').find((el) => {
         if (!isVisible(el)) return false;
         if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return false;
@@ -8183,8 +8237,42 @@
         clickLikeHuman(directChoice);
         await sleep(220);
         compileElementToVisionScript(directChoice, 'click', marketplace, ctx);
-        ctx.history.push(`script[dom-choice] «${fieldName}» -> «${valStr}»`);
+        ctx.history.push(`script[dom-choice] «${fieldName}» -> «${valStrClean}»`);
         return true;
+      }
+    }
+
+    // Special case: hashed-class label + sibling clickable control (e.g. Zakupka "Гарантийный срок", "Состояние" WITHOUT SVG chevron!)
+    if (!bestEl || bestScore < 42) {
+      const labelEl = queryAllDeep('label, div, span, p').find((el) => {
+        if (!isVisible(el) || el.children.length > 2) return false;
+        if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return false;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return t.length >= 3 && t.length <= 65 && matchFieldLabelScore(t, fieldName) >= 70;
+      });
+      if (labelEl) {
+        const row =
+          (labelEl.closest && labelEl.closest('.field, .form-group, [class*="field" i], [class*="row" i], [class*="item" i], [class*="control" i]')) ||
+          (labelEl.parentElement && labelEl.parentElement.parentElement) ||
+          labelEl.parentElement;
+        if (row) {
+          const ctrl = Array.from(
+            row.querySelectorAll('select, input:not([type="hidden"]), textarea, [role="combobox"], [aria-haspopup], [tabindex="0"], button, div')
+          ).find((c) => {
+            if (c === labelEl || c.contains(labelEl) || !isVisible(c)) return false;
+            const r = c.getBoundingClientRect();
+            if (r.height < 24 || r.height > 72 || r.width < 90) return false;
+            if (c.tagName === 'DIV') {
+              const txt = (c.innerText || '').trim();
+              if (c.children.length > 5 || txt.length > 80) return false;
+            }
+            return true;
+          });
+          if (ctrl) {
+            bestEl = ctrl;
+            bestScore = 80;
+          }
+        }
       }
     }
 
@@ -8307,6 +8395,9 @@
     }
 
     const qTokens = normalizeProductTokens(q);
+    const distinctiveGroups = ['facebook', 'instagram', 'google', 'tiktok', 'telegram', 'youtube', 'square', 'rect', 'round', 'english', 'ukrainian'];
+    const qPlatforms = ['facebook', 'instagram', 'google', 'tiktok', 'telegram', 'youtube'].filter((p) => qTokens.includes(p));
+    const qShapes = ['square', 'rect', 'round'].filter((s) => qTokens.includes(s));
     const ignoreLinkRx =
       /^(создать\s+вариант|створити\s+варіант|скидка|знижка|в\s+наличии|в\s+наявності|под\s+заказ|під\s+замовлення|нет\s+метки|немає\s+мітки|новинка|очистка\s+удаленн|изменение\s+рубрик|фильтры|действия|добавить\s+товар|додати\s+товар)$/i;
 
@@ -8332,6 +8423,17 @@
       if (txt.length < 4) continue;
       const tTokens = normalizeProductTokens(txt);
       const tSet = new Set(tTokens);
+      // STRICT guard: never match Instagram when the user asked for Facebook (or vice versa)!
+      if (qPlatforms.length > 0) {
+        const hasRequestedPlatform = qPlatforms.some((p) => tSet.has(p));
+        const hasConflictingPlatform = ['facebook', 'instagram', 'google', 'tiktok', 'telegram', 'youtube'].some(
+          (p) => !qPlatforms.includes(p) && tSet.has(p)
+        );
+        if (!hasRequestedPlatform || hasConflictingPlatform) continue;
+      }
+      if (qShapes.length > 0 && ['square', 'rect', 'round'].some((s) => !qShapes.includes(s) && tSet.has(s))) {
+        continue;
+      }
       let hits = 0;
       for (const qt of qTokens) {
         if (tSet.has(qt) || tTokens.some((tt) => tt.startsWith(qt) || qt.startsWith(tt))) {
@@ -8341,6 +8443,9 @@
       let sc = scoreTextMatch(txt, q);
       if (qTokens.length > 0) {
         sc += Math.round((hits / qTokens.length) * 85);
+      }
+      for (const dg of distinctiveGroups) {
+        if (qTokens.includes(dg) && tSet.has(dg)) sc += 30;
       }
       const hrefL = String(a.getAttribute('href') || '').toLowerCase();
       if (/\/(edit|tovary-foto|product|goods|obyavlenie)\b/.test(hrefL)) sc += 15;
@@ -8377,7 +8482,7 @@
     } else if (/(в\s*наявності|в\s*наличии|є\s*в\s*наявності)/i.test(g) && !/(з\s+«?є\s*в\s*наявн|з\s+«?в\s*наявн|из\s+«?в\s*налич)/i.test(g)) {
       out['Наявність'] = 'В наличии';
     }
-    if (/(власн\w*\s*виробництв|собствен\w*\s*производств)/i.test(g)) {
+    if (/(власн[а-яіїєґё]*\s*виробництв|собствен[а-яіїєґё]*\s*производств)/i.test(g)) {
       out['Власне виробництво'] = 'true';
     }
     return out;
@@ -8456,7 +8561,7 @@
     const marketplace = String((opts && opts.marketplace) || 'universal').toLowerCase();
     const productQuery = String((opts && opts.productQuery) || '').trim();
     const rawFieldUpdates = (opts && opts.fieldUpdates && typeof opts.fieldUpdates === 'object') ? opts.fieldUpdates : {};
-    const fieldUpdates = Object.keys(rawFieldUpdates).length > 0 ? rawFieldUpdates : extractImplicitFieldUpdates(goal);
+    const fieldUpdates = Object.assign({}, extractImplicitFieldUpdates(goal), rawFieldUpdates);
     const saveAfter = Boolean(opts && opts.saveAfter);
     const learnedScripts = Array.isArray(opts && opts.learnedScripts) ? opts.learnedScripts : [];
     const maxSteps = Math.max(1, Math.min(10, Number(opts && opts.maxSteps) || 6));
@@ -8476,6 +8581,11 @@
       }
       if (!found) {
         stillOnListPage = /\/(tovary-foto|product|goods|myaccount|clothes)\/?(\?.*)?$/i.test(window.location.pathname);
+        if (stillOnListPage) {
+          const errMsg = `Товар «${productQuery}» не знайдено у списку на сторінці (${window.location.href}).`;
+          showHud('AI-Агент (Скрипт)', `⚠ ${errMsg}`, 'err');
+          return { ok: false, error: errMsg, steps: ctx.history, url: window.location.href };
+        }
       }
     }
 
@@ -8580,7 +8690,7 @@
           };
         }
         // HARD GUARD: NEVER trust Vision saying "done" when 0 real edits were performed!
-        const realEditsCount = ctx.history.filter((h) => !/^scroll\b/i.test(h)).length;
+        const realEditsCount = ctx.history.filter((h) => !/^(scroll|expand|stall)\b/i.test(h)).length;
         if (realEditsCount === 0 && targetScope && !widenedScope) {
           widenedScope = true;
           targetScope = null;
@@ -8654,8 +8764,10 @@
       await sleep(250);
     }
 
-    const realEditsFinal = ctx.history.filter((h) => !/^(scroll|expand|stall)/i.test(h)).length;
-    if (realEditsFinal > 0) {
+    const realEditsFinal = ctx.history.filter((h) => !/^(scroll|expand|stall)\b/i.test(h)).length;
+    const visionEditsCount = ctx.history.filter((h) => !/^(scroll|expand|stall|script\[)/i.test(h)).length;
+    const missingAfterAll = pendingEntries.length > 0 && visionEditsCount === 0;
+    if (realEditsFinal > 0 && !missingAfterAll) {
       const wantsSave = saveAfter || /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
       const alreadyClickedSave = ctx.history.some((h) => /(зберег|сохран|опублік|опублик)/i.test(h));
       if (wantsSave && !alreadyClickedSave) {
@@ -8670,11 +8782,16 @@
         }
       }
     }
+    const okFinal = realEditsFinal > 0 && !missingAfterAll;
+    const failedKeys = pendingEntries.map(([k]) => k);
     return {
-      ok: realEditsFinal > 0,
+      ok: okFinal,
       compiled_new: ctx.compiledLessons,
-      summary: lastSummary || (realEditsFinal > 0 ? 'Виконано.' : 'Не вдалося знайти або змінити потрібні поля на сторінці.'),
-      error: realEditsFinal > 0 ? undefined : (lastSummary || 'Не вдалося виконати зміну на сторінці (зупинено без зациклення).'),
+      failed_fields: failedKeys,
+      summary: lastSummary || (okFinal ? 'Виконано.' : `Не вдалося змінити поля: ${failedKeys.join(', ') || 'не знайдено на сторінці'}.`),
+      error: okFinal
+        ? undefined
+        : (lastSummary || `Не вдалося виконати всі зміни (${failedKeys.join(', ') || '0 дій'}) — збереження скасовано, щоб не псувати картку.`),
       steps: ctx.history,
       url: window.location.href,
     };
