@@ -596,6 +596,53 @@ class TestExtensionCharacteristicsAndAgent(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(edit_res["saved"])
         await page.close()
 
+    async def test_chat_agent_prefers_open_tab_over_llm_prom_guess(self):
+        """Verifies _exec_tool overrides Gemini's guessed Prom URL with the actually open Zakupka tab when user didn't name Prom."""
+        from types import SimpleNamespace
+        from backend.ai.chat_agent import _exec_tool
+
+        dispatched = []
+
+        class DummyRunnerHub:
+            def get_runner(self, uid):
+                return SimpleNamespace(
+                    kind="extension",
+                    browser_info="Chrome",
+                    display_name="Test",
+                    open_tabs=[
+                        {"marketplace": "zakupka", "url": "https://deniswebstudio.zakupka.com/cabinet/tovary-foto/edit/333/", "active": True}
+                    ],
+                )
+
+            async def dispatch_vision_task(self, **kwargs):
+                dispatched.append(kwargs)
+                return {"ok": True, "summary": "ok"}
+
+        class DummyDb:
+            def list_batches(self, license_id=None):
+                return [{"id": 1, "marketplace": "prom", "settings": {"target_admin_url": "https://my.prom.ua/cms/product/create"}}]
+
+        label, res = await _exec_tool(
+            "run_browser_task",
+            {
+                "goal": "Онови NFC карточка під Facebook",
+                "marketplace": "prom",
+                "start_url": "https://my.prom.ua/cms/product",
+                "product_query": "NFC карточка під Facebook",
+            },
+            user_id=1,
+            is_owner=True,
+            db=DummyDb(),
+            orchestrator=None,
+            runner_hub=DummyRunnerHub(),
+            user_message="Зайди в картку NFC карточка під Facebook і постав під замовлення 3 дні",
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(dispatched), 1)
+        self.assertEqual(dispatched[0]["marketplace"], "zakupka")
+        self.assertTrue(dispatched[0]["prefer_open_tab"])
+        self.assertEqual(dispatched[0]["start_url"], "https://deniswebstudio.zakupka.com/cabinet/tovary-foto/")
+
 
 if __name__ == "__main__":
     unittest.main()

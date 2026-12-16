@@ -537,7 +537,15 @@ async function handleVisionTask(msg) {
   //    or if marketplace is known, prefer an already-open tab on THAT marketplace domain!
   const preferOpenTab = Boolean(msg.prefer_open_tab);
   if (preferOpenTab) {
-    if (workingTabId !== null) {
+    tab =
+      allTabs.find(
+        (t) =>
+          !t.incognito &&
+          t.active &&
+          t.url &&
+          Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
+      ) || null;
+    if (!tab && workingTabId !== null) {
       try {
         const cand = await chrome.tabs.get(workingTabId);
         if (cand && !cand.incognito && cand.url && Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(cand.url))) {
@@ -548,16 +556,8 @@ async function handleVisionTask(msg) {
     if (!tab) {
       tab =
         allTabs.find(
-          (t) =>
-            !t.incognito &&
-            t.active &&
-            t.url &&
-            Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
-        ) ||
-        allTabs.find(
           (t) => !t.incognito && t.url && Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
-        ) ||
-        null;
+        ) || null;
     }
   }
   if (!tab && domainRe) {
@@ -640,16 +640,19 @@ async function handleVisionTask(msg) {
 
   // If we need to open a specific product by name, and the reused tab is NOT on the products list URL
   // (e.g. it's on /new/, /create, /add, the /cabinet/ dashboard, or another /edit/ page),
-  // navigate THAT SAME tab straight to the products list URL (never wasting Vision steps on a blank card or dashboard!).
+  // navigate THAT SAME tab straight to the products list URL (preserve seller's subdomain like deniswebstudio.zakupka.com!).
   if (productQuery && tab.url) {
-    const listFallback = startUrl || MARKETPLACE_LIST_URLS[marketplace] || '';
+    const isListAlready = /\/(?:tovary-foto|cms\/product|main\/goods|my\/clothes|myaccount)\/?(?:\?.*)?$/i.test(tab.url);
     const isBlankCreate = /\/(?:new|create|add|add-product)\/?(?:\?.*)?$/i.test(tab.url);
-    if (listFallback) {
-      const curBase = normalizeUrlNoHash(tab.url);
-      const listBase = normalizeUrlNoHash(listFallback);
-      if (isBlankCreate || curBase !== listBase) {
-        tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: listFallback, active: true }));
-        tab = await waitForTabComplete(tab.id, 20000, true);
+    if (!isListAlready || isBlankCreate) {
+      const listFallback = startUrl || MARKETPLACE_LIST_URLS[marketplace] || '';
+      if (listFallback) {
+        const curBase = normalizeUrlNoHash(tab.url);
+        const listBase = normalizeUrlNoHash(listFallback);
+        if (isBlankCreate || curBase !== listBase) {
+          tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: listFallback, active: true }));
+          tab = await waitForTabComplete(tab.id, 20000, true);
+        }
       }
     }
   }
@@ -699,7 +702,9 @@ async function handleVisionTask(msg) {
     finalResult = (results && results[0] && results[0].result) || { ok: false, error: 'Порожня відповідь вкладки.' };
     if (finalResult && finalResult.need_navigate) {
       const nextUrl = String(finalResult.need_navigate);
-      navigatedForProduct = true;
+      if (!finalResult.is_list_tab) {
+        navigatedForProduct = true;
+      }
       tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: nextUrl, active: true }));
       tab = await waitForTabComplete(tab.id, 22000, true);
       await sleep(300);

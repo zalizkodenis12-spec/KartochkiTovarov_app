@@ -4739,12 +4739,15 @@
     for (const el of descEls) {
       if (el.isContentEditable) {
         const cur = String(el.innerText || el.textContent || '');
+        const isRu = /[ыэёъ]/i.test(cur) && !/[іїєґ]/i.test(cur);
+        const note = isRu ? noteRu : noteUk;
         if (alreadyHasNoteRx.test(cur)) {
+          const pMatch = Array.from(el.querySelectorAll('p, div')).find((n) => alreadyHasNoteRx.test(n.innerText || ''));
+          if (pMatch) pMatch.textContent = note;
+          el.dispatchEvent(new Event('input', { bubbles: true }));
           appended = true;
           continue;
         }
-        const isRu = /[ыэёъ]/i.test(cur) && !/[іїєґ]/i.test(cur);
-        const note = isRu ? noteRu : noteUk;
         const p = document.createElement('p');
         p.textContent = note;
         el.appendChild(p);
@@ -4752,12 +4755,14 @@
         appended = true;
       } else {
         const cur = String(el.value || '');
+        const isRu = /[ыэёъ]/i.test(cur) && !/[іїєґ]/i.test(cur);
+        const note = isRu ? noteRu : noteUk;
         if (alreadyHasNoteRx.test(cur)) {
+          const updated = cur.replace(/(?:Товар\s+(?:виготовляється\s+під\s+замовлення|изготавливается\s+под\s+заказ)[^\n]*)/i, note);
+          if (updated !== cur) setNativeValue(el, updated);
           appended = true;
           continue;
         }
-        const isRu = /[ыэёъ]/i.test(cur) && !/[іїєґ]/i.test(cur);
-        const note = isRu ? noteRu : noteUk;
         const nextVal = cur.trim() ? `${cur.trimEnd()}\n\n${note}` : note;
         setNativeValue(el, nextVal);
         appended = true;
@@ -4852,7 +4857,7 @@
       }
     }
 
-    if (rawStatus === 'on_order') {
+    if (rawStatus === 'on_order' && !(settings && settings.skip_preorder_days)) {
       await fillPreorderDaysOrAppendToDescription(preorderDays, coreElements, filled);
     }
     return applied;
@@ -7983,9 +7988,15 @@
 
   function expandValueSynonyms(valStr) {
     const out = [valStr];
-    const v = valStr.toLowerCase();
-    if (/1\s*(місяц|месяц|міс|мес)/i.test(v)) out.push('1 мес.', '1 мес', '1 місяць');
-    if (/^(нове|новий|новая|новый|new)$/i.test(v)) out.push('новый', 'новий', 'нове', 'Новий');
+    const v = valStr.toLowerCase().trim();
+    const mMatch = v.match(/^(\d+)\s*(місяц[іья]?|месяц[ае]?в?|міс|мес)\.?$/i);
+    if (mMatch) {
+      const n = mMatch[1];
+      out.push(`${n} мес.`, `${n} мес`, `${n} місяць`, `${n} місяці`, `${n} місяців`, `${n} месяц`, `${n} месяца`, `${n} месяцев`);
+    }
+    if (/^(без\s*гарант|нема[є]?|нет)$/i.test(v)) out.push('Нет', 'Немає', 'Без гарантії', 'Без гарантии');
+    if (/^(нове|новий|новая|новый|new)$/i.test(v)) out.push('Новый', 'новый', 'Новий', 'новий', 'Нове');
+    if (/^(вживан|б\/?у|used)/i.test(v)) out.push('Б/у', 'Б/У', 'Вживаний', 'Вживане');
     if (/^(україна|украина|ukraine)$/i.test(v)) out.push('Україна', 'Украина');
     if (/(под\s*заказ|під\s*замовлен)/i.test(v)) out.push('Под заказ', 'Під замовлення');
     if (/(в\s*наличии|в\s*наявності)/i.test(v)) out.push('В наличии', 'В наявності');
@@ -8112,7 +8123,7 @@
       let mode = 'in_stock';
       if (/(під\s*замовлен|под\s*заказ|on_order)/i.test(valStr)) mode = 'on_order';
       else if (/(нема|нет|out_of_stock)/i.test(valStr)) mode = 'out_of_stock';
-      const okAvail = await fillAvailability({}, tmpCore, tmpFilled, { availability_mode: mode, preorder_days: 0 });
+      const okAvail = await fillAvailability({}, tmpCore, tmpFilled, { availability_mode: mode, skip_preorder_days: true });
       if (okAvail) {
         ctx.history.push(`script[avail] «${fieldName}» = ${valStr}`);
         return true;
@@ -8244,12 +8255,18 @@
 
     // Special case: hashed-class label + sibling clickable control (e.g. Zakupka "Гарантийный срок", "Состояние" WITHOUT SVG chevron!)
     if (!bestEl || bestScore < 42) {
-      const labelEl = queryAllDeep('label, div, span, p').find((el) => {
+      const labelCands = queryAllDeep('label, div, span, p').filter((el) => {
         if (!isVisible(el) || el.children.length > 2) return false;
+        if (el.querySelector && el.querySelector('input, select, textarea, button')) return false;
         if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, footer, [class*="sidebar" i]')) return false;
         const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
         return t.length >= 3 && t.length <= 65 && matchFieldLabelScore(t, fieldName) >= 70;
       });
+      // Prefer innermost matching label element
+      const labelEl =
+        labelCands.find((el) => !labelCands.some((other) => other !== el && el.contains(other))) ||
+        labelCands[0] ||
+        null;
       if (labelEl) {
         const row =
           (labelEl.closest && labelEl.closest('.field, .form-group, [class*="field" i], [class*="row" i], [class*="item" i], [class*="control" i]')) ||

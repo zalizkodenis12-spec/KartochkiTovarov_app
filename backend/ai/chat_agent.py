@@ -137,7 +137,7 @@ def _infer_marketplace(text: str, fallback_mp: str = "universal") -> str:
         return "horoshop"
     if "opencart" in low:
         return "opencart"
-    return fallback_mp or "universal"
+    return fallback_mp
 
 
 async def _generate_with_retry(client: genai.Client, model: str, contents: Any, config: Any) -> Any:
@@ -266,26 +266,30 @@ async def _exec_tool(
                 pass
         if not save_after and re.search(r"(зберег|сохран|опублік|опублик|закри|выйт|вийти)", goal, re.I):
             save_after = True
+        has_explicit_url_in_user = bool(re.search(r"https?://", user_message or "", re.I))
         has_explicit_url = start_url.lower().startswith(("http://", "https://"))
         is_web_search = bool(
             re.search(
                 r"(?:в\s+(?:інтернет|гугл|google|мереж)|пошукай\s+в\s+гугл|google\.com|на\s+сторонн)",
-                goal,
+                f"{user_message} {goal}",
                 re.I,
             )
         )
-        explicit_user_mp = _infer_marketplace(f"{user_message} {goal} {start_url}", "")
+        explicit_user_mp = _infer_marketplace(user_message or "", "")
         runner = runner_hub.get_runner(user_id)
         open_tabs = list(getattr(runner, "open_tabs", []) or []) if runner else []
         prefer_open_tab = False
 
-        if not explicit_user_mp and not has_explicit_url and not is_web_search and open_tabs:
-            # User didn't name a marketplace (e.g. "зайди в карточку NFC Facebook") -> use the ACTUALLY OPEN seller tab!
+        if not explicit_user_mp and not has_explicit_url_in_user and not is_web_search and open_tabs:
+            # User didn't name a marketplace or URL (e.g. "зайди в карточку NFC Facebook") ->
+            # ALWAYS override any LLM-guessed marketplace/start_url with the ACTUALLY OPEN seller tab!
             active_tab = next((t for t in open_tabs if t.get("active")), None) or open_tabs[0]
             open_mp = str(active_tab.get("marketplace") or "").strip().lower()
             if open_mp:
                 mp = open_mp
                 prefer_open_tab = True
+                has_explicit_url = False
+                start_url = ""
         elif explicit_user_mp:
             mp = explicit_user_mp
         elif not mp or mp == "universal":
@@ -314,13 +318,17 @@ async def _exec_tool(
                             flags=re.I,
                         )
                         break
-            # If tab on that marketplace is already open on its cabinet list, prefer it over guessing!
+            # Derive the list URL directly from the open tab's subdomain (e.g. deniswebstudio.zakupka.com)!
             open_for_mp = next((t for t in open_tabs if str(t.get("marketplace") or "").lower() == mp), None)
             open_tab_list_url = ""
             if open_for_mp and open_for_mp.get("url"):
                 ou = str(open_for_mp["url"]).split("?", 1)[0].split("#", 1)[0]
-                if not re.search(r"/(?:new|create|add|add-product|edit(?:/[^/]+)?)/?$", ou, re.I):
-                    open_tab_list_url = ou
+                open_tab_list_url = re.sub(
+                    r"/(?:new|create|add|add-product|edit(?:/[^/]+)?)/?$",
+                    "/",
+                    ou,
+                    flags=re.I,
+                )
             start_url = open_tab_list_url or batch_url or _MARKETPLACE_CABINET_URLS.get(mp, "")
 
         label = f"Виконую в Chrome ({mp}): {goal[:68]}"
