@@ -288,6 +288,8 @@ def _is_banned_domain(url: str) -> bool:
         host = (urlparse(url).hostname or "").lower()
     except Exception:
         return True
+    if host.endswith((".ru", ".by", ".su")):
+        return True
     return any(bad in host for bad in _BANNED_SEARCH_DOMAINS)
 
 
@@ -314,11 +316,51 @@ def _relevance_score(query_tokens: list[str], candidate_blob: str) -> int:
     return hits
 
 
+async def _search_prom_direct(query: str, sku: str = "", max_urls: int = 4) -> list[str]:
+    """Direct live search on Prom.ua (HTTP 200, zero DDG rate-limit, real Ukrainian product pages)."""
+    base_q = f"{query} {sku}".strip() if sku and sku.lower() not in query.lower() else query.strip()
+    if not base_q:
+        return []
+    q_tokens = _extract_query_tokens(base_q)
+    # Transliterate Ukrainian/Russian query tokens to Latin as well so Prom URL slugs (e.g. gan-356m, kubik-rubika) score high!
+    _tr_map = str.maketrans({
+        "а": "a", "б": "b", "в": "v", "г": "g", "ґ": "g", "д": "d", "е": "e", "є": "e",
+        "ж": "zh", "з": "z", "и": "i", "і": "i", "ї": "i", "й": "y", "к": "k", "л": "l",
+        "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+        "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "shch", "ы": "i", "э": "e",
+        "ю": "yu", "я": "ya", "ь": "", "ъ": "",
+    })
+    slug_tokens = list(dict.fromkeys(q_tokens + [t.translate(_tr_map) for t in q_tokens]))
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=httpx.Timeout(10.0),
+            headers=_IMAGE_HTTP_HEADERS,
+        ) as client:
+            resp = await client.get("https://prom.ua/ua/search", params={"search_term": base_q})
+            if resp.status_code != 200 or not resp.text:
+                return []
+            raw_links = list(dict.fromkeys(re.findall(r"https://prom\.ua/(?:ua/)?p\d+-[a-z0-9\-]+\.html", resp.text)))
+            if not raw_links:
+                rel = list(dict.fromkeys(re.findall(r"/(?:ua/)?p\d+-[a-z0-9\-]+\.html", resp.text)))
+                raw_links = [f"https://prom.ua{r}" for r in rel]
+            scored: list[tuple[int, int, str]] = []
+            for idx, u in enumerate(raw_links[:30]):
+                slug = u.rsplit("/", 1)[-1].lower()
+                sc = sum(2 if tok in slug else 0 for tok in slug_tokens if len(tok) >= 3)
+                # Preserve Prom's own relevance order as tie-breaker
+                scored.append((sc, -idx, u))
+            scored.sort(reverse=True)
+            return [u for _, _, u in scored[:max_urls]]
+    except Exception:
+        return []
+
+
 def _search_product_donor_urls_sync(
     query: str,
     sku: str = "",
     research_source: str = "auto",
-    max_urls: int = 3,
+    max_urls: int = 6,
 ) -> list[str]:
     from ddgs import DDGS
 
@@ -328,28 +370,21 @@ def _search_product_donor_urls_sync(
     q_tokens = _extract_query_tokens(base_q)
     src = (research_source or "auto").lower().strip()
 
+    # Single DDG text call to avoid rate-limiting on shared cloud IPs!
     if src == "rozetka":
-        search_plans = [f"site:rozetka.com.ua {base_q}"]
+        sq = f"site:rozetka.com.ua {base_q}"
     elif src == "prom":
-        search_plans = [f"site:prom.ua {base_q}"]
-    elif src == "web":
-        search_plans = [f"{base_q} купити ціна"]
+        sq = f"site:prom.ua {base_q}"
     else:
-        search_plans = [
-            f"site:rozetka.com.ua {base_q}",
-            f"site:prom.ua {base_q}",
-            f"{base_q} купити ціна",
-        ]
+        sq = f"{base_q} купити ціна"
 
     scored: list[tuple[int, str]] = []
     seen_urls: set[str] = set()
+    seen_product_keys: set[str] = set()
 
-    with DDGS() as ddgs_client:
-        for sq in search_plans:
-            try:
-                hits = ddgs_client.text(sq, region="ua-uk", max_results=6) or []
-            except Exception:
-                hits = []
+    try:
+        with DDGS() as ddgs_client:
+            hits = ddgs_client.text(sq, region="ua-uk", max_results=10) or []
             for hit in hits:
                 if not isinstance(hit, dict):
                     continue
@@ -358,46 +393,72 @@ def _search_product_donor_urls_sync(
                     continue
                 if _is_banned_domain(u):
                     continue
-                # Skip category/search listing URLs on Rozetka/Prom when product pages exist
                 if re.search(r"/(search|catalog|c\d+)/?(\?.*)?$", u, re.I):
+                    continue
+                norm_key = re.sub(r"https?://(?:www\.)?", "", u.lower()).replace("/ua/", "/").rstrip("/")
+                if norm_key in seen_product_keys:
                     continue
                 title = str(hit.get("title") or "")
                 body = str(hit.get("body") or "")
                 sc = _relevance_score(q_tokens, f"{title} {u} {body[:160]}")
                 if sc <= 0:
                     continue
-                # Bonus for Rozetka / Prom product pages
-                if "rozetka.com.ua" in u.lower() and "/p" in u.lower():
-                    sc += 4
-                elif "prom.ua" in u.lower() and "/p" in u.lower():
-                    sc += 3
+                u_low = u.lower()
+                if "prom.ua" in u_low and "/p" in u_low:
+                    sc += 5
+                elif "rozetka.com.ua" in u_low and "/p" in u_low:
+                    sc += 3 if src == "rozetka" else 1
+                elif any(u_low.endswith(ext) or f".{ext}/" in u_low for ext in ("com.ua", "ua", "in.ua", "kiev.ua")):
+                    sc += 2
                 seen_urls.add(u)
+                seen_product_keys.add(norm_key)
                 scored.append((sc, u))
-            if len(scored) >= max_urls and src == "auto":
-                # Already found strong Rozetka/Prom matches — no need to query lower-priority sources
-                if max(s for s, _ in scored) >= max(2, len(q_tokens) // 2 + 2):
-                    break
+    except Exception:
+        pass
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [u for _, u in scored[:max_urls]]
+    diverse: list[str] = []
+    host_counts: dict[str, int] = {}
+    for _, u in scored:
+        host = (urlparse(u).hostname or "").lower().replace("www.", "")
+        if host_counts.get(host, 0) >= 2:
+            continue
+        host_counts[host] = host_counts.get(host, 0) + 1
+        diverse.append(u)
+        if len(diverse) >= max_urls:
+            break
+    return diverse
 
 
 async def search_product_donor_urls(
     query: str,
     sku: str = "",
     research_source: str = "auto",
-    max_urls: int = 3,
+    max_urls: int = 6,
 ) -> list[str]:
-    try:
-        return await asyncio.to_thread(
-            _search_product_donor_urls_sync,
-            query,
-            sku,
-            research_source,
-            max_urls,
-        )
-    except Exception:
-        return []
+    src = (research_source or "auto").lower().strip()
+    out: list[str] = []
+    if src in ("prom", "auto"):
+        prom_urls = await _search_prom_direct(query, sku, max_urls=min(4, max_urls))
+        out.extend(prom_urls)
+    if len(out) < max_urls and src != "prom":
+        try:
+            ddg_urls = await asyncio.to_thread(
+                _search_product_donor_urls_sync,
+                query,
+                sku,
+                src,
+                max_urls,
+            )
+            for u in ddg_urls:
+                if u not in out:
+                    out.append(u)
+        except Exception:
+            pass
+    if not out and src != "prom":
+        # Ultimate fallback: direct Prom.ua search if Rozetka/Web DDG was rate-limited
+        out.extend(await _search_prom_direct(query, sku, max_urls=min(4, max_urls)))
+    return out[:max_urls]
 
 
 def _search_ddgs_sync(query: str, max_results: int, research_source: str = "auto") -> list[str]:

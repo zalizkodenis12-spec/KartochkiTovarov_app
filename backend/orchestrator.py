@@ -366,7 +366,7 @@ class BatchOrchestrator:
                                 raw_input.raw_title,
                                 sku=raw_input.sku,
                                 research_source=settings.research_source,
-                                max_urls=3,
+                                max_urls=6,
                             )
                             for cand_url in found_urls:
                                 try:
