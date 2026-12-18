@@ -524,6 +524,8 @@
       max_photos: clampInt($('#setMaxPhotos')?.value, 1, 10, 4),
       white_background_normalize: true,
       auto_search_photos_if_missing: fillPhotos,
+      research_source: $('#setResearchSource')?.value || 'auto',
+      check_duplicates: Boolean($('#sw_check_duplicates')?.checked ?? true),
       save_mode: $('#setSaveMode')?.value || 'draft',
       specs_mode: $('#setSpecsMode')?.value || 'auto_vision',
       vision_enabled: Boolean($('#sw_vision_enabled')?.checked ?? true),

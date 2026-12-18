@@ -1960,13 +1960,22 @@ class GeminiCardEngine:
         mp_hint = f"\nОсобливості майданчика: {mp_profile['prompt_hint']}" if mp_profile.get("prompt_hint") else ""
         custom_rules = f"\nДодаткові вимоги: {settings.custom_prompt_rules}" if settings.custom_prompt_rules else ""
 
+        raw_cat_display = (raw.raw_category or cat_info.get("category_hint") or "").strip()
+        if not raw_cat_display or raw_cat_display.lower() in {"товари загального призначення", "інше", "інші товари", "разное"}:
+            cat_prompt_line = (
+                "- Категорія: (не вказана — ОБОВ'ЯЗКОВО визнач точну реальну категорію цього товару на українському маркетплейсі у полі category_hint, "
+                "наприклад «Іграшки > Головоломки > Кубики Рубіка» або «Електроніка > Аксесуари»; ЗАБОРОНЕНО писати «Товари загального призначення»!)"
+            )
+        else:
+            cat_prompt_line = f"- Категорія: {raw_cat_display}"
+
         return (
             f"Ти SEO-редактор українських маркетплейсів ({marketplace.upper()}).\n"
             f"Сирі дані товару:\n"
             f"- Назва: {raw.raw_title}\n"
             f"- Бренд: {raw.brand}\n"
             f"- Країна: {raw.country}\n"
-            f"- Категорія: {raw.raw_category or cat_info['category_hint']}\n"
+            f"{cat_prompt_line}\n"
             f"- Сирий опис: {raw.raw_description[:900]}\n"
             f"- Характеристики: {json.dumps(raw.raw_specs, ensure_ascii=False)}\n"
             f"{discovered_hint}{mp_hint}{custom_rules}\n"

@@ -234,18 +234,209 @@ async def _fetch_remote_image_bytes(
         return None
 
 
-def _search_ddgs_sync(query: str, max_results: int) -> list[str]:
+_BANNED_SEARCH_DOMAINS = (
+    "microsoft.com",
+    "office.com",
+    "live.com",
+    "azure.com",
+    "msn.com",
+    "istockphoto.com",
+    "shutterstock.com",
+    "dreamstime.com",
+    "depositphotos.com",
+    "123rf.com",
+    "vecteezy.com",
+    "freepik.com",
+    "alamy.com",
+    "gettyimages.com",
+    "wikipedia.org",
+    "wikimedia.org",
+    "youtube.com",
+    "youtu.be",
+    "facebook.com",
+    "instagram.com",
+    "tiktok.com",
+    "pinterest.com",
+    "linkedin.com",
+    "reddit.com",
+    "quora.com",
+)
+
+_SEARCH_STOPWORDS = {
+    "для", "під", "под", "без", "при", "про", "або", "или", "та", "також",
+    "товар", "товари", "купити", "купить", "ціна", "цена", "україна", "украина",
+    "білий", "белый", "фон", "фото", "the", "and", "for", "with", "buy", "price",
+}
+
+
+def _extract_query_tokens(text: str) -> list[str]:
+    raw = re.findall(r"[a-zа-яіїєґё0-9]{2,}", (text or "").lower())
+    out: list[str] = []
+    for tok in raw:
+        if tok in _SEARCH_STOPWORDS:
+            continue
+        # Ignore bare 1-2 digit numbers; keep model numbers like 356m, 3x3, iphone15
+        if tok.isdigit() and len(tok) <= 2:
+            continue
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
+def _is_banned_domain(url: str) -> bool:
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return True
+    return any(bad in host for bad in _BANNED_SEARCH_DOMAINS)
+
+
+def _relevance_score(query_tokens: list[str], candidate_blob: str) -> int:
+    if not query_tokens:
+        return 1
+    low = (candidate_blob or "").lower()
+    # Reject obvious software/unrelated traps when query isn't software
+    if any(w in low for w in ("microsoft 365", "office 365", "enterprise e3", "sharepoint", "onedrive", "powerpoint")):
+        if not any(t in ("microsoft", "office", "windows", "excel", "word") for t in query_tokens):
+            return -100
+    hits = 0
+    alpha_hits = 0
+    for tok in query_tokens:
+        stem = tok[:5] if len(tok) >= 6 else tok
+        if tok in low or (len(stem) >= 4 and stem in low):
+            hits += 1
+            if any(ch.isalpha() for ch in tok):
+                alpha_hits += 1
+    # Require at least one alphabetic product word match if query has alphabetic words
+    has_alpha_query = any(any(ch.isalpha() for ch in t) for t in query_tokens)
+    if has_alpha_query and alpha_hits == 0:
+        return 0
+    return hits
+
+
+def _search_product_donor_urls_sync(
+    query: str,
+    sku: str = "",
+    research_source: str = "auto",
+    max_urls: int = 3,
+) -> list[str]:
     from ddgs import DDGS
 
-    urls: list[str] = []
+    base_q = f"{query} {sku}".strip() if sku and sku.lower() not in query.lower() else query.strip()
+    if not base_q:
+        return []
+    q_tokens = _extract_query_tokens(base_q)
+    src = (research_source or "auto").lower().strip()
+
+    if src == "rozetka":
+        search_plans = [f"site:rozetka.com.ua {base_q}"]
+    elif src == "prom":
+        search_plans = [f"site:prom.ua {base_q}"]
+    elif src == "web":
+        search_plans = [f"{base_q} купити ціна"]
+    else:
+        search_plans = [
+            f"site:rozetka.com.ua {base_q}",
+            f"site:prom.ua {base_q}",
+            f"{base_q} купити ціна",
+        ]
+
+    scored: list[tuple[int, str]] = []
+    seen_urls: set[str] = set()
+
     with DDGS() as ddgs_client:
-        hits = ddgs_client.images(f"{query} білий фон товар", max_results=max_results)
-        for hit in hits or []:
-            if isinstance(hit, dict):
-                u = str(hit.get("image") or hit.get("url") or "").strip()
-                if u.startswith(("http://", "https://")) and u not in urls:
-                    urls.append(u)
-    return urls
+        for sq in search_plans:
+            try:
+                hits = ddgs_client.text(sq, region="ua-uk", max_results=6) or []
+            except Exception:
+                hits = []
+            for hit in hits:
+                if not isinstance(hit, dict):
+                    continue
+                u = str(hit.get("href") or hit.get("url") or "").strip()
+                if not u.startswith(("http://", "https://")) or u in seen_urls:
+                    continue
+                if _is_banned_domain(u):
+                    continue
+                # Skip category/search listing URLs on Rozetka/Prom when product pages exist
+                if re.search(r"/(search|catalog|c\d+)/?(\?.*)?$", u, re.I):
+                    continue
+                title = str(hit.get("title") or "")
+                body = str(hit.get("body") or "")
+                sc = _relevance_score(q_tokens, f"{title} {u} {body[:160]}")
+                if sc <= 0:
+                    continue
+                # Bonus for Rozetka / Prom product pages
+                if "rozetka.com.ua" in u.lower() and "/p" in u.lower():
+                    sc += 4
+                elif "prom.ua" in u.lower() and "/p" in u.lower():
+                    sc += 3
+                seen_urls.add(u)
+                scored.append((sc, u))
+            if len(scored) >= max_urls and src == "auto":
+                # Already found strong Rozetka/Prom matches — no need to query lower-priority sources
+                if max(s for s, _ in scored) >= max(2, len(q_tokens) // 2 + 2):
+                    break
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [u for _, u in scored[:max_urls]]
+
+
+async def search_product_donor_urls(
+    query: str,
+    sku: str = "",
+    research_source: str = "auto",
+    max_urls: int = 3,
+) -> list[str]:
+    try:
+        return await asyncio.to_thread(
+            _search_product_donor_urls_sync,
+            query,
+            sku,
+            research_source,
+            max_urls,
+        )
+    except Exception:
+        return []
+
+
+def _search_ddgs_sync(query: str, max_results: int, research_source: str = "auto") -> list[str]:
+    from ddgs import DDGS
+
+    clean_q = (query or "").strip()
+    if not clean_q:
+        return []
+    q_tokens = _extract_query_tokens(clean_q)
+    src = (research_source or "auto").lower().strip()
+    search_q = clean_q
+    if src == "rozetka":
+        search_q = f"{clean_q} rozetka"
+    elif src == "prom":
+        search_q = f"{clean_q} prom"
+
+    scored: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    with DDGS() as ddgs_client:
+        hits = ddgs_client.images(search_q, region="ua-uk", max_results=max(12, max_results * 2)) or []
+        for hit in hits:
+            if not isinstance(hit, dict):
+                continue
+            u = str(hit.get("image") or hit.get("url") or "").strip()
+            src_url = str(hit.get("url") or "").strip()
+            title = str(hit.get("title") or "").strip()
+            if not u.startswith(("http://", "https://")) or u in seen:
+                continue
+            if _is_banned_domain(u) or (src_url and _is_banned_domain(src_url)):
+                continue
+            sc = _relevance_score(q_tokens, f"{title} {u} {src_url}")
+            if sc <= 0:
+                continue
+            if any(dom in (u + " " + src_url).lower() for dom in ("rozetka.com.ua", "prom.ua", "content.rozetka", "images.prom.ua")):
+                sc += 3
+            seen.add(u)
+            scored.append((sc, u))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    return [u for _, u in scored[:max_results]]
 
 
 async def prepare_product_images(
@@ -346,6 +537,7 @@ async def prepare_product_images(
                     _search_ddgs_sync,
                     clean_query,
                     settings.max_photos + 6,
+                    getattr(settings, "research_source", "auto"),
                 )
             except Exception:
                 ddg_urls = []

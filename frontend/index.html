@@ -490,6 +490,15 @@
 
             <label class="switch-card">
               <div class="switch-info">
+                <span class="switch-title">Перевіряти дублікати на сайті</span>
+                <span class="switch-desc">Пропускати товар, якщо він вже є на маркетплейсі</span>
+              </div>
+              <input type="checkbox" id="sw_check_duplicates" checked />
+              <span class="switch-track"></span>
+            </label>
+
+            <label class="switch-card">
+              <div class="switch-info">
                 <span class="switch-title">Зір по скріншотах (Gemini Flash)</span>
                 <span class="switch-desc">Бачить екран, перевіряє характеристики та збереження</span>
               </div>
@@ -580,14 +589,25 @@
             </div>
           </div>
 
-          <div class="form-field mt-2">
-            <label class="field-label" for="setCustomPromptRules">Додаткові правила промпту (опційно)</label>
-            <textarea
-              id="setCustomPromptRules"
-              class="form-textarea"
-              rows="2"
-              placeholder="Наприклад: Вказувати офіційну гарантію 12 місяців, тон спокійний експертний, не згадувати післяплату..."
-            ></textarea>
+          <div class="form-grid-2 mt-2">
+            <div class="form-field">
+              <label class="field-label" for="setResearchSource">Джерело пошуку товару і фото</label>
+              <select id="setResearchSource" class="form-select">
+                <option value="auto" selected>Авто (Rozetka → Prom → Інтернет)</option>
+                <option value="rozetka">Rozetka (товари та фото)</option>
+                <option value="prom">Prom.ua (товари та фото)</option>
+                <option value="web">Пошук в інтернеті (сторонні сайти)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label class="field-label" for="setCustomPromptRules">Додаткові побажання / промпт (опційно)</label>
+              <textarea
+                id="setCustomPromptRules"
+                class="form-textarea"
+                rows="2"
+                placeholder="Наприклад: Вказувати гарантію 12 місяців, тон експертний, шукати оригінальні фото..."
+              ></textarea>
+            </div>
           </div>
 
           <!-- Clean Sticky-Style Action Bar -->

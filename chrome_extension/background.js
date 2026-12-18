@@ -1027,7 +1027,7 @@ async function _runAutofillJobInner(job) {
   }
 
   // Anti-Duplicate Check: scan seller's existing product list once every 5 minutes per (origin, marketplace)
-  if (listUrl && !isSandbox) {
+  if (listUrl && !isSandbox && settings.check_duplicates !== false) {
     let cached = existingCatalogCache.get(originKey);
     if (!cached) {
       try {

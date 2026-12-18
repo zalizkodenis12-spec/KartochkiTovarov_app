@@ -643,6 +643,80 @@ class TestExtensionCharacteristicsAndAgent(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(dispatched[0]["prefer_open_tab"])
         self.assertEqual(dispatched[0]["start_url"], "https://deniswebstudio.zakupka.com/cabinet/tovary-foto/")
 
+    async def test_image_relevance_blocks_office365_and_country_autocomplete_clicks_option(self):
+        """Verifies Office 365 is rejected for 'Кубик Рубіка GAN 356M' AND country autocomplete clicks 'Китай' from dropdown."""
+        from backend.media.image_pipeline import _extract_query_tokens, _is_banned_domain, _relevance_score
+        from backend.models import FieldFillSettings
+
+        s = FieldFillSettings(research_source="rozetka", check_duplicates=False)
+        self.assertEqual(s.research_source, "rozetka")
+        self.assertFalse(s.check_duplicates)
+
+        q_tokens = _extract_query_tokens("Кубик Рубіка GAN 356M Lite 3x3 магнітний")
+        self.assertTrue(_is_banned_domain("https://cdn.microsoft.com/office365.png"))
+        self.assertLessEqual(
+            _relevance_score(q_tokens, "Office 365 Enterprise E3 Microsoft 365 icons"),
+            0,
+            "Office 365 MUST be rejected for GAN 356M Rubik's cube!",
+        )
+        self.assertGreater(
+            _relevance_score(q_tokens, "Кубик Рубіка GAN 356M Lite 3x3 магнітний Rozetka"),
+            2,
+        )
+
+        # Country autocomplete inside Характеристики must click 'Китай' from dropdown (not just setNativeValue!)
+        html = """
+        <!doctype html><html><body>
+        <form id="f">
+          <input name="title" type="text" />
+          <input name="price" type="number" />
+          <div id="specs-card">
+            <h2>Характеристики</h2>
+            <div class="row">
+              <label for="country-inp">Страна производства</label>
+              <input id="country-inp" type="text" placeholder="Начните вводить страну и выберите из списка" />
+            </div>
+          </div>
+          <div id="portal" style="position:fixed;top:120px;left:20px;"></div>
+        </form>
+        <script>
+          const inp = document.getElementById('country-inp');
+          const portal = document.getElementById('portal');
+          inp.addEventListener('input', () => {
+            portal.innerHTML = '';
+            if (inp.value.toLowerCase().includes('кита')) {
+              portal.innerHTML = '<div role="listbox"><div role="option" style="height:28px;">Китай</div></div>';
+              portal.querySelector('[role="option"]').addEventListener('click', () => {
+                inp.value = 'Китай';
+                inp.dataset.picked = '1';
+                portal.innerHTML = '';
+              });
+            }
+          });
+        </script>
+        </body></html>
+        """
+        page = await self._browser.new_page(viewport={"width": 1280, "height": 800})
+        await _attach_mock_chrome_runtime(page, self.engine)
+        await page.set_content(html, wait_until="domcontentloaded")
+        await _install_chrome_mock(page)
+        await page.add_script_tag(content=self._engine_js)
+        card = dict(_sample_card(), country="Китай", specs={"Країна виробництва": "Китай"})
+        res = await page.evaluate(
+            """async (card) => {
+                await window.__cartoAppRunAutofill({
+                  phase: 'fill', card, marketplace: 'zakupka', photos: [],
+                  settings: { fill_title: true, fill_description: false, fill_price: true, fill_category: false, fill_specs: true, fill_photos: false, fill_stock: false, fill_keywords: false, specs_mode: 'auto_only', vision_enabled: false, save_mode: 'fill_only_no_submit', human_delay_ms: 0 }
+                });
+                const inp = document.getElementById('country-inp');
+                return { val: inp.value, picked: inp.dataset.picked || '' };
+            }""",
+            card,
+        )
+        self.assertEqual(res["val"], "Китай")
+        self.assertEqual(res["picked"], "1", "Country autocomplete MUST click the dropdown option, not only type text!")
+        await page.close()
+
 
 if __name__ == "__main__":
     unittest.main()

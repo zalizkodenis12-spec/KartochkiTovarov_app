@@ -4267,8 +4267,17 @@
         const tag = `spec:${desc.label}`;
         if (!filled.includes(tag)) filled.push(tag);
       } else {
-        highlightEl(el);
-        setNativeValue(el, String(val));
+        const phLow = String(el.getAttribute('placeholder') || '').toLowerCase();
+        const isAutoInp =
+          el.tagName === 'INPUT' &&
+          (/(почніть\s*вводити|начните\s*вводить|виберіть\s*зі\s*списку|выберите\s*из\s*списка)/i.test(phLow) ||
+            el.getAttribute('role') === 'combobox');
+        if (isAutoInp) {
+          await fillAutocompleteInput(el, String(val));
+        } else {
+          highlightEl(el);
+          setNativeValue(el, String(val));
+        }
         filledCount++;
         const tag = `spec:${desc.label}`;
         if (!filled.includes(tag)) filled.push(tag);
@@ -6544,10 +6553,10 @@
         marketplace,
       });
       if (!memResp || memResp.ok === false || !Array.isArray(memResp.lessons)) return null;
-      const catKey = `rubric:${buildCategoryMemoryKey(card)}`;
-      const match =
-        memResp.lessons.find((l) => l && l.rule_type === 'rubric_path' && l.field_role === catKey) ||
-        memResp.lessons.find((l) => l && l.rule_type === 'rubric_path');
+      const rawMemKey = buildCategoryMemoryKey(card);
+      if (!rawMemKey || rawMemKey === 'general' || rawMemKey === 'товари загального призначення') return null;
+      const catKey = `rubric:${rawMemKey}`;
+      const match = memResp.lessons.find((l) => l && l.rule_type === 'rubric_path' && l.field_role === catKey);
       if (!match) return null;
       const fix = (match.fix_action && typeof match.fix_action === 'object' ? match.fix_action : {}) || {};
       const treePath = Array.isArray(fix.tree_path)
@@ -7474,11 +7483,11 @@
           }
         }
 
-        // v3.9: Uncertain outcome (server answered 2xx but no explicit sign) -> ask the "eyes" before clicking Save again (prevents duplicates!)
+        // v3.9 + v4.0: If server returned HTTP 2xx on save OR form unmounted without errors -> confirmed saved immediately!
         if (!isSaved && currentErrors.length === 0) {
           const net = getNetworkSaveEvidence();
           const formGone = !hasProductFormOpen();
-          if (formGone && net !== 'error') {
+          if (net === 'ok' || (formGone && net !== 'error')) {
             isSaved = true;
           } else if (settings.vision_enabled !== false) {
             const vis = await askVisionSaveState(card, marketplace);
@@ -7998,6 +8007,11 @@
     if (/^(нове|новий|новая|новый|new)$/i.test(v)) out.push('Новый', 'новый', 'Новий', 'новий', 'Нове');
     if (/^(вживан|б\/?у|used)/i.test(v)) out.push('Б/у', 'Б/У', 'Вживаний', 'Вживане');
     if (/^(україна|украина|ukraine)$/i.test(v)) out.push('Україна', 'Украина');
+    if (/^(китай|china|кнр|prc)$/i.test(v)) out.push('Китай', 'China');
+    if (/^(польща|польша|poland)$/i.test(v)) out.push('Польща', 'Польша');
+    if (/^(німеччина|германия|germany)$/i.test(v)) out.push('Німеччина', 'Германия');
+    if (/^(сша|usa|united states)$/i.test(v)) out.push('США', 'USA');
+    if (/^(туреччина|турция|turkey)$/i.test(v)) out.push('Туреччина', 'Турция');
     if (/(под\s*заказ|під\s*замовлен)/i.test(v)) out.push('Под заказ', 'Під замовлення');
     if (/(в\s*наличии|в\s*наявності)/i.test(v)) out.push('В наличии', 'В наявності');
     const numOnly = v.match(/^(\d+)\s*(дні|дня|днів|дней|day)/i);

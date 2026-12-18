@@ -87,6 +87,8 @@ class FieldFillSettings(BaseModel):
     min_image_height: int = Field(default=500, ge=200, le=2000)
     white_background_normalize: bool = True
     auto_search_photos_if_missing: bool = True
+    research_source: Literal["auto", "rozetka", "prom", "web"] = "auto"
+    check_duplicates: bool = True
 
     # Browser & Anti-detect controls
     save_mode: Literal["draft", "publish", "fill_only_no_submit"] = "draft"

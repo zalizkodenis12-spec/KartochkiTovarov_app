@@ -228,7 +228,7 @@ class BatchOrchestrator:
             from .automation.cdp_manager import check_cdp_status
             from .exporters.marketplace_exporters import export_batch_cards
             from .ingestion.donor_scraper import scrape_donor_url
-            from .media.image_pipeline import prepare_product_images
+            from .media.image_pipeline import prepare_product_images, search_product_donor_urls
 
             gemini_engine = GeminiCardEngine(self.db)
 
@@ -351,6 +351,55 @@ class BatchOrchestrator:
 
                 try:
                     raw_input = build_raw_product_from_db_item(item)
+
+                    # 0.5. Auto-discover real product page on Rozetka / Prom / Web when added by title/SKU without donor_url
+                    if (
+                        not raw_input.donor_url
+                        and raw_input.raw_title
+                        and not raw_input.raw_title.startswith("http")
+                        and (not raw_input.raw_images or not raw_input.raw_specs)
+                        and settings.auto_search_photos_if_missing
+                    ):
+                        self.db.update_product_progress(pid, batch_id, "scraping")
+                        try:
+                            found_urls = await search_product_donor_urls(
+                                raw_input.raw_title,
+                                sku=raw_input.sku,
+                                research_source=settings.research_source,
+                                max_urls=3,
+                            )
+                            for cand_url in found_urls:
+                                try:
+                                    scraped_web = await scrape_donor_url(cand_url, allow_local_for_tests=False)
+                                    got_useful = bool(scraped_web.raw_images or scraped_web.raw_specs or scraped_web.raw_description)
+                                    if not got_useful:
+                                        continue
+                                    raw_input.donor_url = cand_url
+                                    raw_input.sku = raw_input.sku or scraped_web.sku
+                                    raw_input.raw_price = (
+                                        raw_input.raw_price if raw_input.raw_price is not None else scraped_web.raw_price
+                                    )
+                                    raw_input.raw_category = raw_input.raw_category or scraped_web.raw_category
+                                    raw_input.raw_description = raw_input.raw_description or scraped_web.raw_description
+                                    raw_input.brand = raw_input.brand or scraped_web.brand
+                                    if scraped_web.raw_specs:
+                                        merged_specs = dict(scraped_web.raw_specs)
+                                        merged_specs.update(raw_input.raw_specs)
+                                        raw_input.raw_specs = merged_specs
+                                    if scraped_web.raw_images:
+                                        raw_input.raw_images = list(
+                                            dict.fromkeys([*raw_input.raw_images, *scraped_web.raw_images])
+                                        )
+                                    self.db.add_batch_log(
+                                        batch_id,
+                                        f"[#{seq}] Знайдено реальний товар ({settings.research_source}): {cand_url[:80]} (фото: {len(raw_input.raw_images)}, характ.: {len(raw_input.raw_specs)})",
+                                        "info",
+                                    )
+                                    break
+                                except Exception:
+                                    continue
+                        except Exception:
+                            pass
 
                     # 1. Scrape donor URL if provided and missing details
                     if raw_input.donor_url and (
