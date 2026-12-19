@@ -316,21 +316,107 @@ def _relevance_score(query_tokens: list[str], candidate_blob: str) -> int:
     return hits
 
 
-async def _search_prom_direct(query: str, sku: str = "", max_urls: int = 4) -> list[str]:
-    """Direct live search on Prom.ua (HTTP 200, zero DDG rate-limit, real Ukrainian product pages)."""
+_VARIANT_QUALIFIERS = {
+    "lite", "pro", "max", "plus", "ultra", "mini", "air", "se", "fe", "neo",
+    "standard", "premium", "uv", "maglev", "magnetic", "stickerless", "smart",
+    "wireless", "wired", "bluetooth", "5g", "4g", "lte", "nfc",
+}
+
+_CONFLICTING_QUALIFIER_PAIRS = (
+    ({"lite", "mini"}, {"pro", "max", "ultra", "plus"}),
+    ({"pro"}, {"lite", "mini"}),
+    ({"max", "ultra"}, {"lite", "mini"}),
+)
+
+
+def _extract_model_tokens(text: str, sku: str = "") -> tuple[list[str], list[str]]:
+    """
+    Splits product query into:
+      - `model_tokens`: high-precision model/article codes & variant qualifiers (e.g. '356m', 'lite', '20000mah', 'airpods', 'pro')
+      - `general_tokens`: ordinary descriptive words
+    """
+    blob = f"{text} {sku}".strip().lower()
+    raw = re.findall(r"[a-zа-яіїєґё0-9]+(?:-[a-z0-9]+)?", blob)
+    model_tokens: list[str] = []
+    general_tokens: list[str] = []
+    for tok in raw:
+        if len(tok) < 2 or tok in _SEARCH_STOPWORDS:
+            continue
+        is_alnum_code = bool(re.search(r"[a-z]", tok) and re.search(r"\d", tok))
+        is_long_num = tok.isdigit() and len(tok) >= 3
+        is_qualifier = tok in _VARIANT_QUALIFIERS
+        is_latin_brand_or_model = bool(re.fullmatch(r"[a-z]{2,}", tok)) and tok not in _SEARCH_STOPWORDS
+        if is_alnum_code or is_long_num or is_qualifier or is_latin_brand_or_model:
+            if tok not in model_tokens:
+                model_tokens.append(tok)
+        else:
+            if tok not in general_tokens:
+                general_tokens.append(tok)
+    if sku:
+        sku_clean = sku.strip().lower()
+        if len(sku_clean) >= 3 and sku_clean not in model_tokens:
+            model_tokens.insert(0, sku_clean)
+    return model_tokens, general_tokens
+
+
+def score_exact_product_match(query: str, candidate_text: str, sku: str = "") -> int:
+    """
+    Strict model-aware scorer:
+      - Heavy reward (+12) for exact model codes & qualifiers (e.g. '356m', 'lite', '20000mah', 'pro')
+      - Penalty (-18) for conflicting qualifiers (e.g. 'Monster Go' / 'MG356' / 'Pro' when query asks for 'Lite')
+      - Penalty (-100) for Microsoft/Office traps or missing critical alphanumeric model codes
+    """
+    q_tokens = _extract_query_tokens(f"{query} {sku}")
+    base_rel = _relevance_score(q_tokens, candidate_text)
+    if base_rel <= 0:
+        return base_rel
+
+    low = (candidate_text or "").lower()
+    model_tokens, general_tokens = _extract_model_tokens(query, sku)
+    score = 0
+
+    for mt in model_tokens:
+        # Strict word-boundary check for alphanumeric model codes so 'mg356' does NOT falsely match '356m'!
+        if re.search(rf"(?<![a-z0-9]){re.escape(mt)}(?![a-z0-9])", low):
+            score += 14
+        elif len(mt) >= 4 and mt in low:
+            score += 6
+        else:
+            # Missing an explicit alphanumeric model code (e.g. '356m' or '20000mah') is a strong penalty!
+            if re.search(r"[a-z]", mt) and re.search(r"\d", mt):
+                score -= 14
+            elif mt in _VARIANT_QUALIFIERS:
+                score -= 8
+
+    for gt in general_tokens:
+        stem = gt[:5] if len(gt) >= 6 else gt
+        if gt in low or (len(stem) >= 4 and stem in low):
+            score += 2
+
+    # Penalize conflicting capacity/size numbers (e.g. 10000mAh when query asks for 20000mAh, or 128GB vs 256GB)
+    q_caps = set(re.findall(r"\b(\d{3,5}\s*(?:mah|gb|tb|w|вт|гб|мг))\b", f"{query} {sku}".lower()))
+    c_caps = set(re.findall(r"\b(\d{3,5}\s*(?:mah|gb|tb|w|вт|гб|мг))\b", low))
+    if q_caps and c_caps and not (q_caps & c_caps):
+        score -= 25
+
+    # Penalize conflicting variant qualifiers (e.g. candidate says 'pro'/'max' when query says 'lite')
+    q_set = set(model_tokens)
+    for grp_a, grp_b in _CONFLICTING_QUALIFIER_PAIRS:
+        if q_set & grp_a:
+            for conflict_word in grp_b:
+                if conflict_word not in q_set and re.search(rf"(?<![a-z]){conflict_word}(?![a-z])", low):
+                    score -= 16
+
+    return score
+
+
+async def _search_prom_direct(query: str, sku: str = "", max_urls: int = 5) -> list[str]:
+    """Direct live search on Prom.ua extracting BOTH product URL AND real title for exact model scoring."""
+    from bs4 import BeautifulSoup
+
     base_q = f"{query} {sku}".strip() if sku and sku.lower() not in query.lower() else query.strip()
     if not base_q:
         return []
-    q_tokens = _extract_query_tokens(base_q)
-    # Transliterate Ukrainian/Russian query tokens to Latin as well so Prom URL slugs (e.g. gan-356m, kubik-rubika) score high!
-    _tr_map = str.maketrans({
-        "а": "a", "б": "b", "в": "v", "г": "g", "ґ": "g", "д": "d", "е": "e", "є": "e",
-        "ж": "zh", "з": "z", "и": "i", "і": "i", "ї": "i", "й": "y", "к": "k", "л": "l",
-        "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
-        "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "shch", "ы": "i", "э": "e",
-        "ю": "yu", "я": "ya", "ь": "", "ъ": "",
-    })
-    slug_tokens = list(dict.fromkeys(q_tokens + [t.translate(_tr_map) for t in q_tokens]))
     try:
         async with httpx.AsyncClient(
             follow_redirects=True,
@@ -340,18 +426,33 @@ async def _search_prom_direct(query: str, sku: str = "", max_urls: int = 4) -> l
             resp = await client.get("https://prom.ua/ua/search", params={"search_term": base_q})
             if resp.status_code != 200 or not resp.text:
                 return []
-            raw_links = list(dict.fromkeys(re.findall(r"https://prom\.ua/(?:ua/)?p\d+-[a-z0-9\-]+\.html", resp.text)))
-            if not raw_links:
-                rel = list(dict.fromkeys(re.findall(r"/(?:ua/)?p\d+-[a-z0-9\-]+\.html", resp.text)))
-                raw_links = [f"https://prom.ua{r}" for r in rel]
-            scored: list[tuple[int, int, str]] = []
-            for idx, u in enumerate(raw_links[:30]):
-                slug = u.rsplit("/", 1)[-1].lower()
-                sc = sum(2 if tok in slug else 0 for tok in slug_tokens if len(tok) >= 3)
-                # Preserve Prom's own relevance order as tie-breaker
-                scored.append((sc, -idx, u))
-            scored.sort(reverse=True)
-            return [u for _, _, u in scored[:max_urls]]
+            soup = BeautifulSoup(resp.text, "lxml")
+            seen: set[str] = set()
+            candidates: list[tuple[int, int, str]] = []
+            idx = 0
+            # Prom.ua uses both `/ua/p<id>-...html` (product) and `/ua/m<id>-...html` (catalog model) on `a[data-qaid="product_link"]`
+            anchors = soup.select('a[data-qaid="product_link"]') or soup.find_all("a", href=True)
+            for a in anchors:
+                href = str(a.get("href") or "").strip()
+                m = re.search(r"((?:https://prom\.ua)?/(?:ua/)?[pm]-?\d+-[a-z0-9\-]+\.html(?:\?[^\s\"']*)?)", href, re.I)
+                if not m:
+                    continue
+                u = m.group(1)
+                if u.startswith("/"):
+                    u = f"https://prom.ua{u}"
+                base_u = u.split("?", 1)[0]
+                if base_u in seen:
+                    continue
+                title_txt = (a.get("title") or a.get_text(" ", strip=True) or "").strip()
+                if len(title_txt) < 4:
+                    title_txt = re.sub(r"^[pm]-?\d+-|\.html$", "", base_u.rsplit("/", 1)[-1]).replace("-", " ")
+                seen.add(base_u)
+                sc = score_exact_product_match(query, f"{title_txt} {base_u}", sku=sku)
+                if sc > 0:
+                    candidates.append((sc, -idx, u))
+                idx += 1
+            candidates.sort(reverse=True)
+            return [u for _, _, u in candidates[:max_urls]]
     except Exception:
         return []
 

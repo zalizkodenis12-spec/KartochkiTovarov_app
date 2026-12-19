@@ -228,7 +228,11 @@ class BatchOrchestrator:
             from .automation.cdp_manager import check_cdp_status
             from .exporters.marketplace_exporters import export_batch_cards
             from .ingestion.donor_scraper import scrape_donor_url
-            from .media.image_pipeline import prepare_product_images, search_product_donor_urls
+            from .media.image_pipeline import (
+                prepare_product_images,
+                score_exact_product_match,
+                search_product_donor_urls,
+            )
 
             gemini_engine = GeminiCardEngine(self.db)
 
@@ -368,36 +372,52 @@ class BatchOrchestrator:
                                 research_source=settings.research_source,
                                 max_urls=6,
                             )
-                            for cand_url in found_urls:
+                            best_scraped = None
+                            best_scraped_url = ""
+                            best_scraped_score = 0
+                            for cand_url in found_urls[:4]:
                                 try:
                                     scraped_web = await scrape_donor_url(cand_url, allow_local_for_tests=False)
                                     got_useful = bool(scraped_web.raw_images or scraped_web.raw_specs or scraped_web.raw_description)
                                     if not got_useful:
                                         continue
-                                    raw_input.donor_url = cand_url
-                                    raw_input.sku = raw_input.sku or scraped_web.sku
-                                    raw_input.raw_price = (
-                                        raw_input.raw_price if raw_input.raw_price is not None else scraped_web.raw_price
+                                    sc_match = score_exact_product_match(
+                                        raw_input.raw_title,
+                                        f"{scraped_web.raw_title} {cand_url}",
+                                        sku=raw_input.sku,
                                     )
-                                    raw_input.raw_category = raw_input.raw_category or scraped_web.raw_category
-                                    raw_input.raw_description = raw_input.raw_description or scraped_web.raw_description
-                                    raw_input.brand = raw_input.brand or scraped_web.brand
-                                    if scraped_web.raw_specs:
-                                        merged_specs = dict(scraped_web.raw_specs)
-                                        merged_specs.update(raw_input.raw_specs)
-                                        raw_input.raw_specs = merged_specs
-                                    if scraped_web.raw_images:
-                                        raw_input.raw_images = list(
-                                            dict.fromkeys([*raw_input.raw_images, *scraped_web.raw_images])
-                                        )
-                                    self.db.add_batch_log(
-                                        batch_id,
-                                        f"[#{seq}] Знайдено реальний товар ({settings.research_source}): {cand_url[:80]} (фото: {len(raw_input.raw_images)}, характ.: {len(raw_input.raw_specs)})",
-                                        "info",
-                                    )
-                                    break
+                                    if sc_match > best_scraped_score:
+                                        best_scraped_score = sc_match
+                                        best_scraped = scraped_web
+                                        best_scraped_url = cand_url
+                                    # Stop early if we got an exact high-confidence model match with photos!
+                                    if sc_match >= 20 and len(scraped_web.raw_images) >= 2:
+                                        break
                                 except Exception:
                                     continue
+
+                            if best_scraped is not None and best_scraped_score >= 4:
+                                raw_input.donor_url = best_scraped_url
+                                raw_input.sku = raw_input.sku or best_scraped.sku
+                                raw_input.raw_price = (
+                                    raw_input.raw_price if raw_input.raw_price is not None else best_scraped.raw_price
+                                )
+                                raw_input.raw_category = raw_input.raw_category or best_scraped.raw_category
+                                raw_input.raw_description = raw_input.raw_description or best_scraped.raw_description
+                                raw_input.brand = raw_input.brand or best_scraped.brand
+                                if best_scraped.raw_specs:
+                                    merged_specs = dict(best_scraped.raw_specs)
+                                    merged_specs.update(raw_input.raw_specs)
+                                    raw_input.raw_specs = merged_specs
+                                if best_scraped.raw_images:
+                                    raw_input.raw_images = list(
+                                        dict.fromkeys([*raw_input.raw_images, *best_scraped.raw_images])
+                                    )
+                                self.db.add_batch_log(
+                                    batch_id,
+                                    f"[#{seq}] Знайдено точний товар ({settings.research_source}, збіг {best_scraped_score}): {best_scraped.raw_title[:65]} (фото: {len(raw_input.raw_images)}, характ.: {len(raw_input.raw_specs)})",
+                                    "info",
+                                )
                         except Exception:
                             pass
 
