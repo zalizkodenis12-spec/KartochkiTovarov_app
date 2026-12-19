@@ -557,29 +557,35 @@ async def search_product_donor_urls(
     research_source: str = "auto",
     max_urls: int = 6,
 ) -> list[str]:
-    src = (research_source or "auto").lower().strip()
-    out: list[str] = []
-    if src in ("prom", "auto"):
-        prom_urls = await _search_prom_direct(query, sku, max_urls=min(4, max_urls))
-        out.extend(prom_urls)
-    if len(out) < max_urls and src != "prom":
-        try:
-            ddg_urls = await asyncio.to_thread(
-                _search_product_donor_urls_sync,
-                query,
-                sku,
-                src,
-                max_urls,
-            )
-            for u in ddg_urls:
-                if u not in out:
-                    out.append(u)
-        except Exception:
-            pass
-    if not out and src != "prom":
-        # Ultimate fallback: direct Prom.ua search if Rozetka/Web DDG was rate-limited
-        out.extend(await _search_prom_direct(query, sku, max_urls=min(4, max_urls)))
-    return out[:max_urls]
+    async def _run_search(active_sku: str) -> list[str]:
+        src = (research_source or "auto").lower().strip()
+        found: list[str] = []
+        if src in ("prom", "auto"):
+            found.extend(await _search_prom_direct(query, active_sku, max_urls=min(4, max_urls)))
+        if len(found) < max_urls and src != "prom":
+            try:
+                ddg_urls = await asyncio.to_thread(
+                    _search_product_donor_urls_sync,
+                    query,
+                    active_sku,
+                    src,
+                    max_urls,
+                )
+                for u in ddg_urls:
+                    if u not in found:
+                        found.append(u)
+            except Exception:
+                pass
+        if not found and src != "prom":
+            found.extend(await _search_prom_direct(query, active_sku, max_urls=min(4, max_urls)))
+        return found[:max_urls]
+
+    # Pass 1: Strict exact SKU match (if SKU provided)
+    out = await _run_search(sku)
+    # Pass 2 (LAST-RESORT FALLBACK ONLY): if exact SKU yielded 0 results anywhere, search same exact product/model without SKU!
+    if not out and sku and len(sku.strip()) >= 3:
+        out = await _run_search("")
+    return out
 
 
 def _search_ddgs_sync(query: str, max_results: int, research_source: str = "auto") -> list[str]:

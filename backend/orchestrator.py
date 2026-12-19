@@ -383,9 +383,18 @@ class BatchOrchestrator:
                                         continue
                                     sc_match = score_exact_product_match(
                                         raw_input.raw_title,
-                                        f"{scraped_web.raw_title} {cand_url}",
+                                        f"{scraped_web.raw_title} {cand_url} {scraped_web.sku}",
                                         sku=raw_input.sku,
                                     )
+                                    if sc_match == -50 and raw_input.sku:
+                                        # Last-resort fallback: score exact model without SKU (capped below exact SKU >=50)
+                                        sc_fb = score_exact_product_match(
+                                            raw_input.raw_title,
+                                            f"{scraped_web.raw_title} {cand_url}",
+                                            sku="",
+                                        )
+                                        if sc_fb >= 6:
+                                            sc_match = min(sc_fb, 18)
                                     if sc_match > best_scraped_score:
                                         best_scraped_score = sc_match
                                         best_scraped = scraped_web

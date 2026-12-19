@@ -2053,10 +2053,25 @@ class GeminiCardEngine:
                     country = clean_title(v, settings)
                     break
         if not country:
-            if "україн" in combined_text.lower() or "nfc" in combined_text.lower():
-                country = "Україна"
-            else:
-                country = "Китай"
+            for sk, sv in (raw.raw_specs or {}).items():
+                if resolve_synonym_group(sk) == "country" and str(sv).strip():
+                    country = str(sv).strip()
+                    break
+        if not country:
+            low_all = combined_text.lower()
+            for cname, rx in (
+                ("Україна", r"(?:вироблен[оа]?\s+в\s+україн|зроблен[оа]?\s+в\s+україн|сделан[оа]?\s+в\s+украин|\bnfc\b)"),
+                ("Німеччина", r"(?:вироблен[оа]?\s+в\s+німеччин|made\s+in\s+germany|германи[яи])"),
+                ("Польща", r"(?:вироблен[оа]?\s+в\s+польщ|made\s+in\s+poland|польш[ае])"),
+                ("США", r"(?:made\s+in\s+usa|вироблен[оа]?\s+в\s+сша)"),
+                ("Японія", r"(?:made\s+in\s+japan|вироблен[оа]?\s+в\s+япон)"),
+                ("Італія", r"(?:made\s+in\s+italy|вироблен[оа]?\s+в\s+італ)"),
+                ("Туреччина", r"(?:made\s+in\s+turkey|вироблен[оа]?\s+в\s+туречч)"),
+                ("Китай", r"(?:made\s+in\s+china|вироблен[оа]?\s+в\s+кита|сделан[оа]?\s+в\s+кита)"),
+            ):
+                if re.search(rx, low_all, re.I):
+                    country = cname
+                    break
 
         # 4. Extract Model & Technical Specs from raw title/description + merge raw.raw_specs
         specs: dict[str, str] = {}
