@@ -407,6 +407,11 @@ def score_exact_product_match(query: str, candidate_text: str, sku: str = "") ->
                 if conflict_word not in q_set and re.search(rf"(?<![a-z]){conflict_word}(?![a-z])", low):
                     score -= 16
 
+    # Penalize used/markdown/defective listings unless the user explicitly searched for them
+    if re.search(r"(уцінк|уценк|дефект|неробоч|на\s+запчаст|\bб/?[ув]\b|вживан|пошкоджен)", low, re.I):
+        if not re.search(r"(уцінк|уценк|б/?[ув]|вживан|used)", f"{query} {sku}", re.I):
+            score -= 22
+
     return score
 
 
