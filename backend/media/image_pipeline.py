@@ -372,8 +372,17 @@ def score_exact_product_match(query: str, candidate_text: str, sku: str = "") ->
         return base_rel
 
     low = (candidate_text or "").lower()
+    # STRICT SKU/ARTICLE GUARD: when user explicitly provides a SKU/article (>=3 chars),
+    # the candidate MUST contain that exact normalized SKU — never grab a different model!
+    sku_clean = (sku or "").strip().lower()
+    if len(sku_clean) >= 3:
+        sku_norm = re.sub(r"[\s\-_/]+", "", sku_clean)
+        cand_norm = re.sub(r"[\s\-_/]+", "", low)
+        if sku_norm and sku_norm not in cand_norm:
+            return -50
+
     model_tokens, general_tokens = _extract_model_tokens(query, sku)
-    score = 0
+    score = 50 if (len(sku_clean) >= 3) else 0
 
     for mt in model_tokens:
         # Strict word-boundary check for alphanumeric model codes so 'mg356' does NOT falsely match '356m'!
@@ -419,43 +428,49 @@ async def _search_prom_direct(query: str, sku: str = "", max_urls: int = 5) -> l
     """Direct live search on Prom.ua extracting BOTH product URL AND real title for exact model scoring."""
     from bs4 import BeautifulSoup
 
-    base_q = f"{query} {sku}".strip() if sku and sku.lower() not in query.lower() else query.strip()
+    base_q = f"{sku} {query}".strip() if sku and sku.lower() not in query.lower() else query.strip()
     if not base_q:
         return []
+    # When explicit SKU is provided, try exact SKU query first on Prom.ua if combined query yields nothing
+    prom_queries = [base_q]
+    if sku and len(sku.strip()) >= 3 and sku.strip().lower() != base_q.lower():
+        prom_queries.append(sku.strip())
     try:
         async with httpx.AsyncClient(
             follow_redirects=True,
             timeout=httpx.Timeout(10.0),
             headers=_IMAGE_HTTP_HEADERS,
         ) as client:
-            resp = await client.get("https://prom.ua/ua/search", params={"search_term": base_q})
-            if resp.status_code != 200 or not resp.text:
-                return []
-            soup = BeautifulSoup(resp.text, "lxml")
             seen: set[str] = set()
             candidates: list[tuple[int, int, str]] = []
             idx = 0
-            # Prom.ua uses both `/ua/p<id>-...html` (product) and `/ua/m<id>-...html` (catalog model) on `a[data-qaid="product_link"]`
-            anchors = soup.select('a[data-qaid="product_link"]') or soup.find_all("a", href=True)
-            for a in anchors:
-                href = str(a.get("href") or "").strip()
-                m = re.search(r"((?:https://prom\.ua)?/(?:ua/)?[pm]-?\d+-[a-z0-9\-]+\.html(?:\?[^\s\"']*)?)", href, re.I)
-                if not m:
+            for pq in prom_queries:
+                resp = await client.get("https://prom.ua/ua/search", params={"search_term": pq})
+                if resp.status_code != 200 or not resp.text:
                     continue
-                u = m.group(1)
-                if u.startswith("/"):
-                    u = f"https://prom.ua{u}"
-                base_u = u.split("?", 1)[0]
-                if base_u in seen:
-                    continue
-                title_txt = (a.get("title") or a.get_text(" ", strip=True) or "").strip()
-                if len(title_txt) < 4:
-                    title_txt = re.sub(r"^[pm]-?\d+-|\.html$", "", base_u.rsplit("/", 1)[-1]).replace("-", " ")
-                seen.add(base_u)
-                sc = score_exact_product_match(query, f"{title_txt} {base_u}", sku=sku)
-                if sc > 0:
-                    candidates.append((sc, -idx, u))
-                idx += 1
+                soup = BeautifulSoup(resp.text, "lxml")
+                anchors = soup.select('a[data-qaid="product_link"]') or soup.find_all("a", href=True)
+                for a in anchors:
+                    href = str(a.get("href") or "").strip()
+                    m = re.search(r"((?:https://prom\.ua)?/(?:ua/)?[pm]-?\d+-[a-z0-9\-]+\.html(?:\?[^\s\"']*)?)", href, re.I)
+                    if not m:
+                        continue
+                    u = m.group(1)
+                    if u.startswith("/"):
+                        u = f"https://prom.ua{u}"
+                    base_u = u.split("?", 1)[0]
+                    if base_u in seen:
+                        continue
+                    title_txt = (a.get("title") or a.get_text(" ", strip=True) or "").strip()
+                    if len(title_txt) < 4:
+                        title_txt = re.sub(r"^[pm]-?\d+-|\.html$", "", base_u.rsplit("/", 1)[-1]).replace("-", " ")
+                    seen.add(base_u)
+                    sc = score_exact_product_match(query, f"{title_txt} {base_u}", sku=sku)
+                    if sc > 0:
+                        candidates.append((sc, -idx, u))
+                    idx += 1
+                if candidates:
+                    break
             candidates.sort(reverse=True)
             return [u for _, _, u in candidates[:max_urls]]
     except Exception:

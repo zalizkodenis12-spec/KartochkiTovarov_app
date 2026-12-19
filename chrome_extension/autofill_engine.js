@@ -3591,30 +3591,66 @@
   async function fillAutocompleteInput(el, value) {
     const valStr = String(value || '').trim();
     if (!el || !valStr) return false;
-    const candidates = expandValueSynonyms(valStr);
-    for (const cand of candidates) {
-      const beforePopups = snapshotVisibleOverlayPopups();
-      highlightEl(el);
-      setSearchInputValue(el, cand);
-      await sleep(450);
-
-      const optEls = collectVisibleDropdownOptions(el, beforePopups);
-      let bestOpt = null;
-      let bestScore = 0;
-      for (const o of optEls) {
-        const s = scoreTextMatch((o.innerText || o.textContent || '').trim(), cand);
-        if (s > bestScore) {
-          bestScore = s;
-          bestOpt = o;
-        }
-      }
-      if (bestOpt && bestScore >= 20) {
-        clickLikeHuman(bestOpt);
-        await sleep(200);
-        return true;
+    const baseVariants = expandValueSynonyms(valStr);
+    // Also add 4-char prefixes (e.g. 'Кита', 'Укра') in case marketplace autocomplete triggers on partial typing
+    const searchAttempts = [...baseVariants];
+    for (const v of baseVariants) {
+      if (v.length >= 5) {
+        const pref = v.slice(0, 4);
+        if (!searchAttempts.includes(pref)) searchAttempts.push(pref);
       }
     }
-    // Keep typed value cleanly if no dropdown option matched
+
+    for (const cand of searchAttempts) {
+      const beforePopups = snapshotVisibleOverlayPopups();
+      highlightEl(el);
+      try {
+        el.focus();
+      } catch (_e) {}
+      setSearchInputValue(el, '');
+      await sleep(70);
+      setSearchInputValue(el, cand);
+
+      // Poll up to 1200ms until the site's AJAX/React dropdown list actually appears!
+      let optEls = [];
+      const pollEnd = Date.now() + 1200;
+      while (Date.now() < pollEnd) {
+        await sleep(150);
+        optEls = collectVisibleDropdownOptions(el, beforePopups);
+        if (optEls.length > 0) break;
+      }
+
+      if (optEls.length > 0) {
+        let bestOpt = null;
+        let bestScore = 0;
+        for (const o of optEls) {
+          const oTxt = (o.innerText || o.textContent || '').trim();
+          for (const v of baseVariants) {
+            const s = scoreTextMatch(oTxt, v);
+            if (s > bestScore) {
+              bestScore = s;
+              bestOpt = o;
+            }
+          }
+        }
+        if (bestOpt && bestScore >= 16) {
+          clickLikeHuman(bestOpt);
+          await sleep(220);
+          return true;
+        }
+      }
+    }
+
+    // Final attempt: keyboard ArrowDown + Enter on the first candidate so custom comboboxes confirm selection
+    setSearchInputValue(el, baseVariants[0]);
+    await sleep(300);
+    try {
+      const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+      el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, which: 40, bubbles: true }));
+      await sleep(80);
+      el.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      el.dispatchEvent(new win.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+    } catch (_e) {}
     el.dispatchEvent(new Event('change', { bubbles: true }));
     el.dispatchEvent(new Event('blur', { bubbles: true }));
     return true;

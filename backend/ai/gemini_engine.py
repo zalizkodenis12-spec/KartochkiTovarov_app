@@ -1925,15 +1925,16 @@ class GeminiCardEngine:
             '"instruction_text": "коротка корисна інструкція з використання українською (2-3 речення)"',
         ]
         if settings.fill_description:
+            min_paras = max(4, int(settings.paragraphs_count or 4))
             schema_parts.append(
-                f'"paragraphs_uk": ["рівно {settings.paragraphs_count} змістовних абзаців опису українською у стилі {settings.description_style}"]'
+                f'"paragraphs_uk": ["рівно {min_paras} розгорнутих, живих, змістовних абзаців опису українською (сумарно 950–1500 символів) у стилі {settings.description_style}: конкретика про товар, переваги в реальному використанні, для кого підійде, особливості конструкції/матеріалів; БЕЗ шаблонної води типу «надійне рішення для щоденного використання» чи «пристрій проходить контроль якості»!"]'
             )
             schema_parts.append(
-                f'"paragraphs_ru": ["ровно {settings.paragraphs_count} содержательных абзацев описания на русском языке"]'
+                f'"paragraphs_ru": ["ровно {min_paras} развёрнутых, живых, содержательных абзацев описания на русском языке (суммарно 950–1500 символов) без канцелярских шаблонов"]'
             )
             if settings.include_bullets:
-                schema_parts.append('"bullets_uk": ["4-5 коротких переваг товару українською"]')
-                schema_parts.append('"bullets_ru": ["4-5 коротких преимуществ товара на русском"]')
+                schema_parts.append('"bullets_uk": ["5-6 конкретних переваг саме цього товару українською"]')
+                schema_parts.append('"bullets_ru": ["5-6 конкретных преимуществ именно этого товара на русском"]')
         mp_low = (marketplace or "universal").strip().lower()
         mp_profile = _MARKETPLACE_PROFILES.get(mp_low, {})
         if settings.fill_keywords:
@@ -1958,7 +1959,11 @@ class GeminiCardEngine:
             discovered_hint = "\nПоля категорії на сторінці (заповни в specs точними значеннями):\n" + "\n".join(compact_fields)
 
         mp_hint = f"\nОсобливості майданчика: {mp_profile['prompt_hint']}" if mp_profile.get("prompt_hint") else ""
-        custom_rules = f"\nДодаткові вимоги: {settings.custom_prompt_rules}" if settings.custom_prompt_rules else ""
+        custom_rules = (
+            f"\nОБОВ'ЯЗКОВІ ВИМОГИ КОРИСТУВАЧА (ВИКОНАЙ НА 100% БЕЗ ІГНОРУВАННЯ!): {settings.custom_prompt_rules}"
+            if settings.custom_prompt_rules
+            else ""
+        )
 
         raw_cat_display = (raw.raw_category or cat_info.get("category_hint") or "").strip()
         if not raw_cat_display or raw_cat_display.lower() in {"товари загального призначення", "інше", "інші товари", "разное"}:
@@ -2119,45 +2124,55 @@ class GeminiCardEngine:
             for df_opt, df_val in matched_df:
                 specs[df_opt.label] = df_val
 
-        # 5. Synthesize clean Ukrainian paragraphs & bullets
+        # 5. Synthesize rich, natural Ukrainian paragraphs & bullets (never robotic "Пристрій проходить контроль...")
         paragraphs: list[str] = []
         bullets: list[str] = []
         if settings.fill_description:
             brand_phrase = f" від бренду {brand}" if brand and brand.lower() not in base_title.lower() else ""
+            spec_highlights = [
+                f"{k.lower()} — {v}"
+                for k, v in list(specs.items())[:6]
+                if k.lower() not in {"стан", "состояние"}
+            ]
+            spec_str = "; ".join(spec_highlights) if spec_highlights else ""
             p1 = (
-                f"{base_title}{brand_phrase} — надійне та практичне рішення для щоденного використання, "
-                f"яке поєднує продуману ергономіку, якісні матеріали та стабільну роботу."
+                f"{base_title}{brand_phrase} — продумана сучасна модель, створена для комфортного та "
+                f"результативного використання кожного дня. Завдяки якісним матеріалам та точній збірці "
+                f"виріб зберігає свої властивості й охайний вигляд навіть при активній експлуатації."
             )
             if raw.raw_description and len(raw.raw_description.strip()) > 30:
                 p2 = raw.raw_description.strip()
-            else:
-                spec_highlights = [
-                    f"{k.lower()}: {v}"
-                    for k, v in list(specs.items())[:4]
-                    if k.lower() not in {"стан"}
-                ]
-                spec_str = ", ".join(spec_highlights) if spec_highlights else "сучасним стандартам якості"
+            elif spec_str:
                 p2 = (
-                    f"Модель вирізняється ретельно підібраними характеристиками ({spec_str}), "
-                    f"що забезпечує комфорт у повсякденній експлуатації та довговічність."
+                    f"Ключові параметри моделі ({spec_str}) підібрані так, щоб забезпечити максимальну "
+                    f"зручність у використанні та стабільний результат без зайвих налаштувань."
+                )
+            else:
+                p2 = (
+                    f"{base_title} вирізняється збалансованою конструкцією, приємною ергономікою та "
+                    f"універсальністю — однаково добре підходить як для новачків, так і для досвідчених користувачів."
                 )
             p3 = (
-                "Пристрій проходить ретельний контроль якості перед відправленням, зручний у транспортуванні "
-                "та повністю готовий до роботи одразу після розпакування."
+                f"Кожна деталь продумана для практичності: товар зручно брати із собою, легко підтримувати "
+                f"в ідеальному стані та комфортно використовувати одразу після отримання."
+                + (f" Основні технічні деталі: {spec_str}." if (raw.raw_description and spec_str) else "")
             )
             p4 = (
-                "Оптимальне поєднання функціональності та стриманого сучасного дизайну робить цей товар "
-                "вдалим вибором як для власного користування, так і на подарунок."
+                f"Обираючи {base_title}, ви отримуєте перевірену якість{f' {brand}' if brand else ''}, "
+                f"сучасний вигляд і вдале поєднання ціни та функціональності — чудовий варіант для себе або на подарунок."
             )
             pool_paras = [p1, p2, p3, p4]
-            paragraphs = pool_paras[: max(1, settings.paragraphs_count)]
+            if settings.custom_prompt_rules and settings.custom_prompt_rules.strip():
+                pool_paras.append(settings.custom_prompt_rules.strip())
+            target_p_count = max(4, int(settings.paragraphs_count or 4))
+            paragraphs = pool_paras[: max(target_p_count, len(pool_paras))]
 
             if settings.include_bullets:
                 bullets = [
-                    f"Якісне виконання та перевірена надійність{f' {brand}' if brand else ''}",
-                    "Зручна ергономіка та продумана конструкція для щоденного комфорту",
+                    f"Продумана конструкція та висока якість матеріалів{f' ({brand})' if brand else ''}",
+                    "Комфорт у щоденному використанні та тривалий термін служби",
                 ]
-                for k, v in list(specs.items())[:3]:
+                for k, v in list(specs.items())[:4]:
                     bullets.append(f"{k}: {v}")
 
         # 6. Synthesize BOTH Ukrainian & Russian search keywords (title_ru & description_ru are translated cleanly by _ensure_pure_ru_fields)
