@@ -3,7 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="google" content="notranslate" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <title>CartoApp</title>
 
@@ -28,7 +32,7 @@
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=2.3.2" />
+  <link rel="stylesheet" href="/css/app.css?v=4.1.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -1271,6 +1275,47 @@
       </section>
 
     </main>
+
+    <!-- NATIVE-LIKE MOBILE BOTTOM TAB BAR (shown only <= 768px) -->
+    <nav class="mobile-bottom-nav" aria-label="Мобільна навігація">
+      <button type="button" class="mob-tab active" data-tab="create" aria-label="Нова партія">
+        <span class="mob-tab-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+        </span>
+        <span class="mob-tab-label">Створити</span>
+      </button>
+      <button type="button" class="mob-tab" data-tab="queue" aria-label="Партії">
+        <span class="mob-tab-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+          <span id="mobNavQueueBadge" class="mob-tab-badge" style="display:none;">0</span>
+        </span>
+        <span class="mob-tab-label">Партії</span>
+      </button>
+      <button type="button" class="mob-tab" data-tab="agent" aria-label="AI-Агент">
+        <span class="mob-tab-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8z"></path></svg>
+        </span>
+        <span class="mob-tab-label">Агент</span>
+      </button>
+      <button type="button" class="mob-tab" data-tab="finance" aria-label="Фінанси">
+        <span class="mob-tab-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+        </span>
+        <span class="mob-tab-label">Фінанси</span>
+      </button>
+      <button type="button" class="mob-tab" data-tab="browser" aria-label="Браузер">
+        <span class="mob-tab-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1"><circle cx="12" cy="12" r="10"></circle><circle cx="12" cy="12" r="4"></circle><line x1="21.17" y1="8" x2="12" y2="8"></line><line x1="3.95" y1="6.06" x2="8.54" y2="14"></line><line x1="10.88" y1="21.94" x2="15.46" y2="14"></line></svg>
+        </span>
+        <span class="mob-tab-label">Браузер</span>
+      </button>
+      <button type="button" class="mob-tab" data-tab="vault" aria-label="Захист і API">
+        <span class="mob-tab-icon">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
+        </span>
+        <span class="mob-tab-label">API</span>
+      </button>
+    </nav>
   </div>
 
   <!-- ============================================================
@@ -1319,7 +1364,7 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=2.3.2"></script>
-  <script src="/js/app.js?v=2.3.2"></script>
+  <script src="/js/api.js?v=4.1.0"></script>
+  <script src="/js/app.js?v=4.1.0"></script>
 </body>
 </html>

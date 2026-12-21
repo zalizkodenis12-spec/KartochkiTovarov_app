@@ -379,7 +379,7 @@
   // ==========================================================================
   function switchTab(tabId) {
     state.activeTab = tabId;
-    $$('.seg-tab').forEach((btn) => {
+    $$('.seg-tab, .mob-tab').forEach((btn) => {
       const active = btn.dataset.tab === tabId;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-selected', active ? 'true' : 'false');
@@ -387,6 +387,13 @@
     $$('.tab-panel').forEach((panel) => {
       panel.classList.toggle('active', panel.id === `tab-${tabId}`);
     });
+    if (window.innerWidth <= 768) {
+      try {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      } catch (_e) {
+        window.scrollTo(0, 0);
+      }
+    }
 
     if (tabId === 'queue') {
       loadBatchesAndSelection();
@@ -714,16 +721,18 @@
   }
 
   function updateNavQueueBadge() {
-    const badge = $('#navQueueBadge');
-    if (!badge) return;
+    const badges = [$('#navQueueBadge'), $('#mobNavQueueBadge')].filter(Boolean);
+    if (!badges.length) return;
     const runningCount = state.batches.filter((b) => b.status === 'running').length;
     const total = state.batches.length;
-    if (total === 0) {
-      badge.style.display = 'none';
-    } else {
-      badge.style.display = 'inline-flex';
-      badge.textContent = runningCount > 0 ? `${runningCount}▶` : String(total);
-    }
+    badges.forEach((badge) => {
+      if (total === 0) {
+        badge.style.display = 'none';
+      } else {
+        badge.style.display = 'inline-flex';
+        badge.textContent = runningCount > 0 ? `${runningCount}▶` : String(total);
+      }
+    });
   }
 
   function renderBatchesSidebar() {
@@ -1667,8 +1676,8 @@
       }
     });
 
-    // Top 5 Navigation Tabs
-    $$('.seg-tab').forEach((btn) => {
+    // Top & Mobile Bottom Navigation Tabs
+    $$('.seg-tab, .mob-tab').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
 
