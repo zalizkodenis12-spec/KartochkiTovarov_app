@@ -1257,29 +1257,32 @@ class GeminiCardEngine:
             temperature=0.3,
             response_mime_type="application/json" if json_mode else "text/plain",
         )
-        target_model = (model_name or "gemini-3.8-flash").strip()
+        primary_model = (model_name or "gemini-3.8-flash").strip()
+        fallback_models: list[str] = []
+        for m in (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
+            if m and m not in fallback_models:
+                fallback_models.append(m)
+
         last_exc: Exception | None = None
-        for attempt in range(2):
-            try:
-                response = client.models.generate_content(
-                    model=target_model,
-                    contents=prompt,
-                    config=config,
-                )
-                return (response.text or "").strip()
-            except Exception as exc:
-                last_exc = exc
-                err_l = str(exc).lower()
-                if "503" in err_l or "unavailable" in err_l or "high demand" in err_l:
-                    if attempt < 1:
+        for target_model in fallback_models:
+            for attempt in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model=target_model,
+                        contents=prompt,
+                        config=config,
+                    )
+                    return (response.text or "").strip()
+                except Exception as exc:
+                    last_exc = exc
+                    err_l = str(exc).lower()
+                    if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
                         time.sleep(1.0)
                         continue
-                if target_model != "gemini-3.8-flash" and (
-                    "404" in err_l or "not found" in err_l or "no longer available" in err_l
-                ):
-                    target_model = "gemini-3.8-flash"
-                    continue
-                raise
+                    if any(tok in err_l for tok in ("404", "not found", "no longer available", "not supported")):
+                        # Try the next valid model in fallback_models for this API key!
+                        break
+                    raise
         raise last_exc or RuntimeError("Gemini request failed")
 
     async def _request_json_with_rotation(

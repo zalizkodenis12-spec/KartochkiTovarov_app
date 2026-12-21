@@ -3197,7 +3197,40 @@ html[data-theme="black"] .status-dot.online {
 }
 
 /* ==========================================================================
-   MOBILE APP EDITION v4.1 (NATIVE-FEEL RESPONSIVE UI <= 768px)
+   v4.2 DESKTOP & GLOBAL UI POLISH (FULL-ROW BUTTONS + SCROLLABLE PREVIEW)
+   ========================================================================== */
+.ingest-actions-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.ingest-actions-2,
+.browser-actions-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.ingest-actions-3 .btn,
+.ingest-actions-2 .btn,
+.browser-actions-2 .btn {
+  width: 100%;
+  justify-content: center;
+  text-align: center;
+}
+
+.preview-items-list {
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+/* ==========================================================================
+   MOBILE APP EDITION v4.1 / v4.2 (NATIVE-FEEL RESPONSIVE UI <= 768px)
    Desktop remains 100% untouched.
    ========================================================================== */
 .mobile-bottom-nav {
@@ -3591,6 +3624,274 @@ html[data-theme="black"] .status-dot.online {
     justify-content: center;
     line-height: 1;
     box-shadow: 0 2px 6px rgba(0, 128, 255, 0.35);
+  }
+
+  /* ========================================================================
+     v4.2 MOBILE PIXEL-PERFECT POLISH (CREATE, QUEUE, FINANCE, BROWSER, API)
+     ======================================================================== */
+  .block-card,
+  .queue-layout,
+  .queue-sidebar,
+  .queue-content,
+  #batchWorkspaceWrap,
+  .sub-panel,
+  .vault-row {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  /* Stack .block-head & .section-intro full-width on mobile */
+  .block-head,
+  .section-intro {
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 12px;
+  }
+
+  .block-head.mb-2 {
+    flex-direction: row;
+    align-items: center !important;
+    justify-content: space-between;
+  }
+
+  .block-head.mb-2 > div {
+    width: auto;
+  }
+
+  .block-head > div,
+  .section-intro > div {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .section-subtitle,
+  .block-paragraph {
+    max-width: 100% !important;
+    width: 100%;
+  }
+
+  /* Tab 1 Create: bottom buttons each 100% full row */
+  .launch-footer-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .launch-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+  }
+
+  .launch-buttons .btn {
+    width: 100%;
+    min-height: 46px;
+    justify-content: center;
+    text-align: center;
+  }
+
+  /* Tab 1 Block 03: center "УВІМКНУТИ ВСІ" & "ТІЛЬКИ ТЕКСТ" relative to text */
+  .block03-actions {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center !important;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  /* Tab 1 Ingest action buttons on narrow mobile */
+  .ingest-actions-3 {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .ingest-actions-2 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  /* Tab 2 Queue: uniform batch card widths & zero right overflow */
+  .batches-list {
+    max-height: 240px;
+    width: 100%;
+  }
+
+  .batch-nav-card {
+    width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+
+  .batch-nav-top,
+  .batch-nav-sub {
+    min-width: 0;
+    gap: 6px;
+  }
+
+  .batch-specs-bar {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .batch-spec-cell {
+    padding: 8px 6px;
+    font-size: 0.76rem;
+  }
+
+  .progress-stats-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .progress-counters {
+    flex-wrap: wrap;
+    gap: 10px;
+    width: 100%;
+  }
+
+  .batch-actions-bar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .batch-actions-bar .btn {
+    padding: 10px 6px;
+    font-size: 0.75rem;
+  }
+
+  /* Tab 2 Queue Products: tighter category spacing + 50/50 bottom row */
+  .product-row {
+    width: 100%;
+    box-sizing: border-box;
+    gap: 10px;
+  }
+
+  .product-row-left {
+    width: 100%;
+    min-width: 0;
+    align-items: flex-start;
+  }
+
+  .product-main {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .product-sub {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px !important;
+    margin-top: 3px !important;
+    line-height: 1.3 !important;
+  }
+
+  .product-row-right {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+    align-items: stretch !important;
+  }
+
+  .product-row-right .state-pill,
+  .product-row-right .btn {
+    width: 100% !important;
+    min-height: 38px;
+    justify-content: center;
+    text-align: center;
+    margin: 0;
+    box-sizing: border-box;
+  }
+
+  /* Tab 3 Browser: full-width buttons + zero clipping in token/connectors */
+  .browser-actions-2 {
+    grid-template-columns: 1fr !important;
+    gap: 10px;
+  }
+
+  .browser-actions-2 .btn,
+  #downloadChromeExtBtn {
+    width: 100% !important;
+    min-height: 44px;
+    justify-content: center;
+    text-align: center;
+  }
+
+  .sub-panel {
+    overflow: hidden;
+  }
+
+  .field-label-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .token-copy-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .token-code {
+    min-width: 0;
+    flex: 1 1 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  #copyRunnerTokenBtn {
+    flex: 0 0 auto;
+  }
+
+  .runners-list {
+    min-width: 0;
+    max-width: 100%;
+    word-break: break-word;
+  }
+
+  /* Tab 4 Finance: full-width "ОНОВИТИ РОЗРАХУНОК" below full-width text */
+  #refreshFinanceBtn {
+    width: 100% !important;
+    min-height: 44px;
+    justify-content: center;
+    text-align: center;
+  }
+
+  /* Tab 6 API / Partners: 4 action buttons in equal 2x2 grid */
+  .vault-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .vault-row-actions {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    width: 100% !important;
+  }
+
+  .vault-row-actions .btn {
+    width: 100% !important;
+    min-height: 40px;
+    justify-content: center;
+    text-align: center;
+    padding: 8px 6px;
+    font-size: 0.74rem;
+    box-sizing: border-box;
   }
 }
 

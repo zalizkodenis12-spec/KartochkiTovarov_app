@@ -463,14 +463,16 @@
 
     const count = totalCount ?? items.length;
     title.textContent = `Розпізнано позицій: ${count}`;
-    const sample = items.slice(0, 5);
-    list.innerHTML = sample
+    list.innerHTML = items
       .map((it, idx) => {
         const name = it.raw_title || it.donor_url || `Товар #${idx + 1}`;
         const metaParts = [];
         if (it.sku) metaParts.push(`SKU: ${it.sku}`);
         if (it.raw_price !== null && it.raw_price !== undefined && it.raw_price !== '') {
           metaParts.push(`${it.raw_price} ${it.currency || '₴'}`);
+        }
+        if (Array.isArray(it.raw_images) && it.raw_images.length > 0) {
+          metaParts.push(`${it.raw_images.length} фото`);
         }
         return `
           <div class="preview-item-row">

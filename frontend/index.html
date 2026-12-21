@@ -32,7 +32,7 @@
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/icon-192.png" />
 
-  <link rel="stylesheet" href="/css/app.css?v=4.1.0" />
+  <link rel="stylesheet" href="/css/app.css?v=4.2.0" />
 </head>
 <body>
   <!-- Signature DenisWeb Studio Subtle Grain Overlay -->
@@ -211,10 +211,10 @@
                 rows="8"
                 placeholder="Акумуляторний шуруповерт Makita DF333DWYE 12V | MK-333 | 3890&#10;Перфоратор Bosch GBH 2-26 DRE 800Вт | BSH-226 | 5450&#10;Лазерний рівень DeWalt DW088K самовирівнюючий | DW-088 | 4990"
               ></textarea>
-              <div class="inline-actions mt-2">
-                <button type="button" id="insertDemoListBtn" class="btn btn--soft btn--sm">ДЕМО-СПИСОК</button>
+              <div class="ingest-actions-3 mt-2">
+                <button type="button" id="insertDemoListBtn" class="btn btn--fill btn--sm">ДЕМО-СПИСОК</button>
                 <button type="button" id="parseTextBtn" class="btn btn--out btn--sm">ПЕРЕВІРИТИ СПИСОК</button>
-                <button type="button" id="clearTextBtn" class="btn btn--ghost btn--sm">ОЧИСТИТИ</button>
+                <button type="button" id="clearTextBtn" class="btn btn--fill btn--sm">ОЧИСТИТИ</button>
               </div>
             </div>
 
@@ -245,9 +245,9 @@
                   placeholder="NFC картка Чорна Матова&#10;NFC-04&#10;Наліпка Google Відгуки"
                 ></textarea>
               </div>
-              <div class="inline-actions mt-2">
+              <div class="ingest-actions-2 mt-2">
                 <button type="button" id="crawlSiteBtn" class="btn btn--fill btn--sm">ВИТЯГНУТИ ТОВАРИ</button>
-                <button type="button" id="clearSiteCrawlBtn" class="btn btn--ghost btn--sm">ОЧИСТИТИ</button>
+                <button type="button" id="clearSiteCrawlBtn" class="btn btn--out btn--sm">ОЧИСТИТИ</button>
               </div>
             </div>
 
@@ -290,9 +290,9 @@
                 rows="8"
                 placeholder="https://supplier-site.ua/product/makita-df333dwye&#10;https://supplier-site.ua/product/bosch-gbh-2-26-dre"
               ></textarea>
-              <div class="inline-actions mt-2">
-                <button type="button" id="parseUrlsBtn" class="btn btn--out btn--sm">РОЗПІЗНАТИ URL</button>
-                <button type="button" id="clearUrlsBtn" class="btn btn--ghost btn--sm">ОЧИСТИТИ</button>
+              <div class="ingest-actions-2 mt-2">
+                <button type="button" id="parseUrlsBtn" class="btn btn--fill btn--sm">РОЗПІЗНАТИ URL</button>
+                <button type="button" id="clearUrlsBtn" class="btn btn--out btn--sm">ОЧИСТИТИ</button>
               </div>
             </div>
 
@@ -300,7 +300,7 @@
             <div id="ingestPreviewBox" class="preview-box" style="display:none;">
               <div class="preview-box-head">
                 <span id="ingestPreviewTitle" class="preview-box-title">Розпізнано позицій: 0</span>
-                <span class="preview-box-note">Перші товари партії</span>
+                <span class="preview-box-note">Усі товари партії (прокрутіть)</span>
               </div>
               <div id="ingestPreviewList" class="preview-items-list"></div>
             </div>
@@ -403,7 +403,7 @@
                 Увімкніть лише ті блоки, які потрібно генерувати та вписувати в картку товару. Зайві поля комбайн не чіпатиме.
               </p>
             </div>
-            <div class="inline-actions">
+            <div class="inline-actions block03-actions">
               <button type="button" id="checkAllFieldsBtn" class="btn btn--soft btn--sm">УВІМКНУТИ ВСІ</button>
               <button type="button" id="checkTextOnlyBtn" class="btn btn--ghost btn--sm">ТІЛЬКИ ТЕКСТ</button>
             </div>
@@ -790,7 +790,7 @@
               <input type="text" id="chromeStartUrlInput" class="form-input" placeholder="https://my.prom.ua/cms/product/create" />
             </div>
 
-            <div class="inline-actions mt-3">
+            <div class="browser-actions-2 mt-3">
               <button type="button" id="launchChromeBtn" class="btn btn--fill">ЗАПУСТИТИ РОБОЧИЙ CHROME</button>
               <button type="button" id="checkChromeBtn" class="btn btn--out">ПЕРЕВІРИТИ З'ЄДНАННЯ</button>
             </div>
@@ -1364,7 +1364,7 @@
     </div>
   </div>
 
-  <script src="/js/api.js?v=4.1.0"></script>
-  <script src="/js/app.js?v=4.1.0"></script>
+  <script src="/js/api.js?v=4.2.0"></script>
+  <script src="/js/app.js?v=4.2.0"></script>
 </body>
 </html>

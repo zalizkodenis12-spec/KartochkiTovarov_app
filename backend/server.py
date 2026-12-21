@@ -362,16 +362,37 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         body: ParseUrlsRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        """Turns supplier URLs into queue items. Heavy scraping happens later inside the
-        batch worker (with SSRF guard), so this stays instant even for 500 links."""
-        items: list[dict[str, Any]] = []
+        """Turns supplier URLs into queue items. For up to 12 URLs, immediately scrapes title/price/specs/images
+        concurrently so the user sees real product data in the preview right away; larger lists scrape during batch."""
+        from .ingestion.donor_scraper import scrape_donor_url
+
+        clean_urls: list[str] = []
         seen: set[str] = set()
         for u in body.urls[:5000]:
             url = str(u or "").strip()
             if not url.lower().startswith(("http://", "https://")) or url in seen:
                 continue
             seen.add(url)
-            items.append(RawProductInput(raw_title=url, donor_url=url).model_dump())
+            clean_urls.append(url)
+
+        if len(clean_urls) <= 12:
+            async def _scrape_one(u: str) -> dict[str, Any]:
+                try:
+                    scraped = await asyncio.wait_for(
+                        scrape_donor_url(u, allow_local_for_tests=False),
+                        timeout=12.0,
+                    )
+                    if not scraped.raw_title:
+                        scraped.raw_title = u
+                    scraped.donor_url = u
+                    return scraped.model_dump()
+                except Exception:
+                    return RawProductInput(raw_title=u, donor_url=u).model_dump()
+
+            items = list(await asyncio.gather(*[_scrape_one(u) for u in clean_urls]))
+        else:
+            items = [RawProductInput(raw_title=u, donor_url=u).model_dump() for u in clean_urls]
+
         return {"ok": True, "count": len(items), "items": items}
 
     @app.post("/api/ingest/crawl-site")
