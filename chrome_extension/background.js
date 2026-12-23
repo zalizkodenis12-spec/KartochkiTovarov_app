@@ -42,6 +42,10 @@ let lastJobSummary = '';
 let activeJobInFlight = 0;
 let lastVisionCaptureTs = 0;
 
+function isCartoAppHostUrl(url) {
+  return /(cartoapp|kartochkitovarov-app2)\.onrender\.com/i.test(String(url || ''));
+}
+
 async function findPreferredWindowId() {
   // ALWAYS work inside the user's own already-open normal Chrome window (never incognito/guest, never a new window).
   try {
@@ -56,7 +60,7 @@ async function findPreferredWindowId() {
       (t) =>
         !t.incognito &&
         t.windowId &&
-        (/cartoapp\.onrender\.com/i.test(t.url || '') ||
+        (isCartoAppHostUrl(t.url) ||
           (activeConfig && activeConfig.serverHttpUrl && sameOrigin(t.url || '', activeConfig.serverHttpUrl)))
     );
     if (dashTab) return dashTab.windowId;
@@ -145,12 +149,11 @@ let ecoSleeping = false;
 
 async function hasOpenCartoAppTab() {
   try {
+    if (!activeConfig || !activeConfig.serverHttpUrl) return false;
     const allTabs = await chrome.tabs.query({});
-    const targetUrl = (activeConfig && activeConfig.serverHttpUrl) || 'https://cartoapp.onrender.com';
     return allTabs.some((t) => {
       const u = String((t && t.url) || '');
-      if (!u) return false;
-      return /cartoapp\.onrender\.com/i.test(u) || sameOrigin(u, targetUrl);
+      return Boolean(u) && sameOrigin(u, activeConfig.serverHttpUrl);
     });
   } catch (_e) {
     return false;
@@ -1683,7 +1686,7 @@ async function syncEcoConnectionState() {
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   if (changeInfo.url || changeInfo.status === 'complete') {
     const u = String((tab && tab.url) || changeInfo.url || '');
-    if (/cartoapp\.onrender\.com/i.test(u) || (activeConfig && sameOrigin(u, activeConfig.serverHttpUrl))) {
+    if (isCartoAppHostUrl(u) || (activeConfig && activeConfig.serverHttpUrl && sameOrigin(u, activeConfig.serverHttpUrl))) {
       connectWebSocket(false);
     } else {
       syncEcoConnectionState();
