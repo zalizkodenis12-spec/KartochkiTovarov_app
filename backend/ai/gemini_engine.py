@@ -97,19 +97,25 @@ _MARKETPLACE_PROFILES: dict[str, dict[str, Any]] = {
     },
     "prom": {
         "display_name": "Prom.ua",
-        "keywords_min": 8,
-        "keywords_max": 15,
-        "bilingual_keywords": False,
+        "keywords_min": 20,
+        "keywords_max": 30,
+        "bilingual_keywords": True,
         "supports_html": True,
-        "prompt_hint": "Формат Prom.ua: структурований SEO-опис, ключові слова українською та російською.",
+        "prompt_hint": (
+            "Формат Prom.ua: структурований SEO-опис українською ТА російською, "
+            "20-30 релевантних пошукових запитів у keywords_uk І 20-30 у keywords_ru."
+        ),
     },
     "bigl": {
         "display_name": "Bigl.ua",
-        "keywords_min": 8,
-        "keywords_max": 15,
-        "bilingual_keywords": False,
+        "keywords_min": 20,
+        "keywords_max": 30,
+        "bilingual_keywords": True,
         "supports_html": True,
-        "prompt_hint": "Формат Bigl.ua (сумісний з Prom.ua): структурований SEO-опис і характеристики.",
+        "prompt_hint": (
+            "Формат Bigl.ua (сумісний з Prom.ua): структурований SEO-опис UK+RU, "
+            "20-30 пошукових запитів у keywords_uk та keywords_ru."
+        ),
     },
     "rozetka": {
         "display_name": "Rozetka",
@@ -1683,11 +1689,70 @@ class GeminiCardEngine:
             if not in_stock_val and avail_status == "in_stock":
                 avail_status = "out_of_stock"
 
+            # Parse explicit overrides from custom_prompt_rules (stock, region, group, wholesale, price_from)
+            custom_rules_txt = (settings.custom_prompt_rules or "").strip()
+            rule_stock_qty = raw.stock_quantity
+            rule_location = ""
+            rule_group = (raw.folder_group or "").strip()
+            rule_price_from = bool(getattr(settings, "price_from", False))
+            rule_ws_tiers = list(raw.wholesale_prices or [])
+
+            if custom_rules_txt:
+                m_stock = re.search(
+                    r"(?:залиш(?:ок|ки)|остат(?:ок|ки)|на\s*склад[іе]|кількість)\s*[:=\-]?\s*(\d{1,6})",
+                    custom_rules_txt,
+                    re.I,
+                )
+                if m_stock and rule_stock_qty is None:
+                    try:
+                        rule_stock_qty = int(m_stock.group(1))
+                    except ValueError:
+                        pass
+
+                m_loc = re.search(
+                    r"(?:де\s*(?:знаходиться\s*)?товар|регіон|регион|місто|город|знаходиться\s*в|находится\s*в)\s*[:=\-]?\s*([А-Яа-яІіЇїЄєҐґA-Za-z0-9\-\s]{3,40})",
+                    custom_rules_txt,
+                    re.I,
+                )
+                if m_loc:
+                    rule_location = re.split(r"[,.;\n]", m_loc.group(1))[0].strip()
+
+                m_grp = re.search(
+                    r"(?:в\s*групу|груп[ау]|групп[ау]|папк[ау])\s*(?:на\s*сайт[іе])?\s*[:=\-]?\s*[\"«']?([А-Яа-яІіЇїЄєҐґA-Za-z0-9\-\s]{2,50})[\"»']?",
+                    custom_rules_txt,
+                    re.I,
+                )
+                if m_grp and not rule_group:
+                    rule_group = re.split(r"[,.;\n]", m_grp.group(1))[0].strip()
+
+                if re.search(r"(?:ціна\s*від|цена\s*от)", custom_rules_txt, re.I):
+                    rule_price_from = True
+
+                # Extract wholesale tiers like "опт від 5 шт 180 грн" or "180 грн від 5 шт"
+                if not rule_ws_tiers:
+                    for m_ws in re.finditer(
+                        r"(?:від|от)\s*(\d{1,5})\s*(?:шт\.?|од\.?)?\s*(?:по|[-:=—])?\s*(\d{1,7}(?:[.,]\d{1,2})?)\s*(?:грн|₴|uah)?",
+                        custom_rules_txt,
+                        re.I,
+                    ):
+                        try:
+                            q_v = int(m_ws.group(1))
+                            p_v = float(m_ws.group(2).replace(",", "."))
+                            if q_v >= 2 and p_v > 0:
+                                rule_ws_tiers.append(WholesaleTier(min_qty=q_v, price=p_v))
+                        except ValueError:
+                            pass
+
             dims = _resolve_card_dimensions(raw, merged_specs, title_uk_raw)
-            wholesale_tiers = _apply_wholesale_tiers(raw.wholesale_prices, settings)
-            folder_group = str(ai_json.get("folder_group") or "").strip() or _infer_folder_group_card(
-                title_uk_raw, raw.folder_group, cat_hint_val
-            )
+            wholesale_tiers = _apply_wholesale_tiers(rule_ws_tiers, settings)
+            mp_low_pre = (marketplace or "").strip().lower()
+            if mp_low_pre in ("prom", "bigl"):
+                # On Prom.ua, ONLY set site group if user explicitly provided or requested it!
+                folder_group = rule_group
+            else:
+                folder_group = rule_group or str(ai_json.get("folder_group") or "").strip() or _infer_folder_group_card(
+                    title_uk_raw, raw.folder_group, cat_hint_val
+                )
             # STRICT NO-FAKE-DATA: packaging only if genuinely in source data
             packaging_type = _infer_packaging_type(
                 raw_packaging=raw.packaging_type,
@@ -1728,7 +1793,7 @@ class GeminiCardEngine:
                 price=raw.raw_price,
                 currency=raw.currency or settings.default_currency,
                 in_stock=in_stock_val,
-                stock_quantity=raw.stock_quantity,
+                stock_quantity=rule_stock_qty,
                 min_order_qty=min_order_qty,
                 keywords_uk=kw_uk_raw,
                 keywords_ru=kw_ru_raw,
@@ -1738,23 +1803,28 @@ class GeminiCardEngine:
                 condition="new",
                 generation_source="gemini",
                 wholesale_prices=wholesale_tiers,
-                product_type=raw.product_type or "product",
+                product_type="service" if getattr(settings, "sale_type", "retail") == "service" else (raw.product_type or "product"),
                 availability_status=avail_status,
                 dimensions=dims,
                 mpn=mpn_val,
                 gtin=gtin_val,
                 packaging_type=packaging_type,
                 folder_group=folder_group,
+                location_region=rule_location,
+                sale_type=getattr(settings, "sale_type", "retail") or "retail",
+                price_from=rule_price_from,
                 instruction_text=clean_text(instruction_text, settings, is_title=False),
                 related_query=clean_title(related_query, settings),
             )
             card = sanitize_generated_card(card, settings=settings, raw_price=raw.raw_price)
 
-            # For Shafa & OLX, guarantee 20-30 rich, clean, deduplicated UK+RU SEO keywords
+            # For Prom, Bigl, Shafa & OLX: guarantee 20-30 rich, clean, deduplicated UK AND RU SEO keywords
             mp_low = (marketplace or "").strip().lower()
             mp_prof = _MARKETPLACE_PROFILES.get(mp_low, {})
             if settings.fill_keywords and mp_prof.get("bilingual_keywords"):
-                if len(card.keywords_uk) < int(mp_prof.get("keywords_min", 20)):
+                kw_min = int(mp_prof.get("keywords_min", 20))
+                kw_max = int(mp_prof.get("keywords_max", 30))
+                if len(card.keywords_uk) < kw_min or len(card.keywords_ru) < kw_min:
                     colors_found = _extract_all_colors(f"{card.title_uk} {raw.raw_description}")
                     rich_uk, rich_ru = _generate_rich_seo_keywords(
                         title_uk=card.title_uk,
@@ -1768,11 +1838,18 @@ class GeminiCardEngine:
                         settings=settings,
                         existing_keywords=card.keywords_uk,
                     )
-                    card.keywords_uk = rich_uk[: int(mp_prof.get("keywords_max", 30))]
-                    if rich_ru:
-                        card.keywords_ru = rich_ru[: int(mp_prof.get("keywords_max", 30))]
+                    if len(card.keywords_uk) < kw_min:
+                        card.keywords_uk = rich_uk[:kw_max]
+                    else:
+                        card.keywords_uk = card.keywords_uk[:kw_max]
+                    if len(card.keywords_ru) < kw_min:
+                        merged_ru = list(dict.fromkeys([*card.keywords_ru, *rich_ru]))
+                        card.keywords_ru = merged_ru[:kw_max]
+                    else:
+                        card.keywords_ru = card.keywords_ru[:kw_max]
                 else:
-                    card.keywords_uk = card.keywords_uk[: int(mp_prof.get("keywords_max", 30))]
+                    card.keywords_uk = card.keywords_uk[:kw_max]
+                    card.keywords_ru = card.keywords_ru[:kw_max]
 
             if settings.fill_description and desc_ru_source.strip():
                 ru_bullets_eff = bullets_ru or (

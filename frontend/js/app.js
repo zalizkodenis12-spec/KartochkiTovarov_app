@@ -530,6 +530,8 @@
       default_in_stock: ($('#setAvailabilityMode')?.value || 'in_stock') !== 'out_of_stock',
       availability_mode: $('#setAvailabilityMode')?.value || 'in_stock',
       preorder_days: clampInt($('#setPreorderDays')?.value, 1, 90, 3),
+      sale_type: $('#setSaleType')?.value || 'retail',
+      price_from: Boolean($('#sw_price_from')?.checked),
       max_photos: clampInt($('#setMaxPhotos')?.value, 1, 10, 4),
       white_background_normalize: true,
       auto_search_photos_if_missing: fillPhotos,

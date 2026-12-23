@@ -1457,19 +1457,48 @@
 
     const editors = findDescriptionEditors(null);
     const ruRx = /(_ru\b|\[ru\]|data-lang="ru"|\(\s*ru\s*\)|рос|рус|російськ|на русском)/i;
+    const ukRx = /(_uk\b|_ua\b|\[uk\]|\[ua\]|data-lang="uk"|data-lang="ua"|\(\s*u[ka]\s*\)|українськ|украинск)/i;
+    function getDeepEditorHeading(el) {
+      let blob = getTightFieldContext(el);
+      let cur = el;
+      for (let up = 0; up < 8 && cur && cur !== document.body; up++) {
+        cur = cur.parentElement;
+        if (!cur) break;
+        const heading = cur.querySelector && cur.querySelector('label, h1, h2, h3, h4, [class*="label" i], [class*="title" i]');
+        if (heading) {
+          const ht = (heading.innerText || heading.textContent || '').replace(/\s+/g, ' ').trim();
+          if (ht && ht.length <= 120) blob += ' ' + ht;
+        }
+        if (ruRx.test(blob) || ukRx.test(blob)) break;
+      }
+      return blob;
+    }
     function getEditorLang(el) {
       const dl = String(el.getAttribute('data-lang') || '').toLowerCase().trim();
       if (dl === 'uk' || dl === 'ua') return 'uk';
       if (dl === 'ru') return 'ru';
-      const ctx = getTightFieldContext(el);
+      const ctx = getDeepEditorHeading(el);
       const extra = detectExtraLanguage(ctx, el);
       if (extra) return extra;
+      if (ruRx.test(ctx) && !ukRx.test(ctx)) return 'ru';
+      if (ukRx.test(ctx) && !ruRx.test(ctx)) return 'uk';
       if (ruRx.test(ctx)) return 'ru';
       return 'uk';
     }
 
     const ukEditor = editors.find((el) => getEditorLang(el) === 'uk') || editors[0];
     let ruEditor = editors.find((el) => el !== ukEditor && getEditorLang(el) === 'ru');
+    // Prom.ua side-by-side bilingual editors fallback: if 2 editors sit next to each other, 2nd is Russian
+    if (!ruEditor && editors.length >= 2 && ukEditor) {
+      const candidateRu = editors.find((el) => el !== ukEditor && !coreElements.has(el));
+      if (candidateRu) {
+        const rUk = ukEditor.getBoundingClientRect();
+        const rRu = candidateRu.getBoundingClientRect();
+        if (Math.abs(rUk.top - rRu.top) < 180 || ruRx.test(getDeepEditorHeading(candidateRu))) {
+          ruEditor = candidateRu;
+        }
+      }
+    }
 
     if (ukEditor && !coreElements.has(ukEditor) && !filled.includes('description_uk') && (descHtmlUk || descPlainUk)) {
       if (setRichEditorContent(ukEditor, descHtmlUk, descPlainUk)) {
@@ -1605,7 +1634,58 @@
     }
   }
 
-  async function fillPriceAndWholesale(card, coreElements, filled) {
+  async function fillSaleTypeAndPriceFrom(card, settings, coreElements, filled) {
+    const saleType = String((settings && settings.sale_type) || card.sale_type || 'retail').toLowerCase();
+    const saleRxMap = {
+      retail: /^роздріб$|^розница$/i,
+      wholesale_only: /^тільки\s*опт$|^только\s*опт$/i,
+      wholesale_and_retail: /оптом\s*(?:і|и)\s*в\s*роздріб|оптом\s*и\s*в\s*розниц/i,
+      service: /^послуга$|^услуга$/i,
+    };
+    const targetRx = saleRxMap[saleType] || saleRxMap.retail;
+
+    // 1. Select Prom.ua / Rozetka sale-type radio (`Роздріб | Тільки опт | Оптом і в роздріб | Послуга`)
+    const radioLabels = queryAllDeep('label, [role="radio"], button').filter(
+      (el) => isVisible(el) && !isOutsideMainForm(el) && (el.innerText || el.textContent || '').trim().length <= 40
+    );
+    const saleHit = radioLabels.find((el) => targetRx.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()));
+    if (saleHit) {
+      const innerRadio = saleHit.tagName === 'LABEL' ? saleHit.querySelector('input[type="radio"]') : null;
+      if (innerRadio) {
+        setRadioChecked(innerRadio);
+        coreElements.add(innerRadio);
+      } else {
+        clickLikeHuman(saleHit);
+        coreElements.add(saleHit);
+      }
+      if (!filled.includes('sale_type')) filled.push(`sale_type:${saleType}`);
+      await sleep(300);
+    }
+
+    // 2. Checkbox `Встановити «ціна від»`
+    const wantPriceFrom = Boolean((settings && settings.price_from) || card.price_from);
+    if (wantPriceFrom) {
+      const cbs = queryAllDeep('input[type="checkbox"]').filter(
+        (cb) => !cb.disabled && !isOutsideMainForm(cb) && (isVisible(cb) || (cb.closest('label') && isVisible(cb.closest('label'))))
+      );
+      const pfCb = cbs.find((cb) => {
+        const lblTxt = ((cb.closest('label') && cb.closest('label').innerText) || '').trim();
+        const parentTxt = ((cb.parentElement && cb.parentElement.innerText) || '').slice(0, 80);
+        return /(ціна\s*від|цена\s*от|price_from|from_price)/i.test(`${getFieldContext(cb)} ${lblTxt} ${parentTxt}`);
+      });
+      if (pfCb) {
+        setCheckboxState(pfCb, true);
+        coreElements.add(pfCb);
+        if (!filled.includes('price_from')) filled.push('price_from');
+        await sleep(180);
+      }
+    }
+  }
+
+  async function fillPriceAndWholesale(card, coreElements, filled, settings = {}) {
+    // Prom.ua / Rozetka sale type (`Роздріб | Тільки опт | Оптом і в роздріб | Послуга`) & `Встановити «ціна від»`
+    await fillSaleTypeAndPriceFrom(card, settings, coreElements, filled);
+
     // Protect Націнка (markup) so we NEVER touch it
     const markupEl = findBestInput((ctx) => /(націнк|наценк|markup|margin)/i.test(ctx));
     if (markupEl) coreElements.add(markupEl);
@@ -1765,8 +1845,8 @@
         const wsAttrInputs = getVisibleTextInputs().filter((el) => {
           if (el === mainPriceEl || el === markupEl || isOutsideMainForm(el)) return false;
           if (coreElements.has(el) && !el.dataset.__cartoWsInput) return false;
-          const attrBlob = `${el.name || ''} ${el.id || ''}`;
-          return /wholesale|opt_price|opt_qty|bulk/i.test(attrBlob);
+          const attrBlob = `${el.name || ''} ${el.id || ''} ${getFieldContext(el)}`;
+          return /wholesale|opt_price|opt_qty|bulk|оптов[аої]?\s*цін|оптов[ао]я?\s*цен|при\s*замовлен|при\s*заказ/i.test(attrBlob);
         });
         if (wsAttrInputs.length >= 2) {
           const byRow = [];
@@ -2853,6 +2933,54 @@
 
     const ignoreAutoItemRx =
       /(вибрати\s*рубрик|выбрать\s*рубрик|обрати\s*рубрик|підібрати\s*автоматично|подобрать\s*автоматически|автопідбір|автоподбор|вибрати\s*вручн|запропонувати\s*нову\s*рубрик|предложить\s*новую\s*рубрик|додаткові\s*налаштування|дополнительные\s*настройки|як\s*вказати\s*атрибут|как\s*указать\s*атрибут|закрити|скасувати|відміна|не\s*знайдено|не\s*найдено|не\s*вдалося|не\s*удалось|підібрані\s*рубрик|поле\s*обов['’`]?язков[еe]|обязательн[оа]е?\s*поле|якщо\s*ви\s*не\s*знайшли)/i;
+
+    // -----------------------------------------------------------------------
+    // Step A0 — Prom.ua Blue Auto-Suggested Category Links
+    // (`Ви можете обрати одну з автоматично визначених категорій` -> `Товари для дому >> Посуд >> ...`)
+    // -----------------------------------------------------------------------
+    if (isRubricStillMissing(rubricSection, hadPickBtnInitially, initialHiddenSnapshot)) {
+      const promSuggestedLinks = [];
+      const seenPromSuggested = new Set();
+      const allClickables = queryAllDeep('a, button, span, div', rubricSection || document).filter(
+        (el) => isVisible(el) && !isOutsideMainForm(el)
+      );
+      for (const el of allClickables) {
+        if (el.children && el.children.length > 2) continue;
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!txt || txt.length < 8 || txt.length > 220) continue;
+        if (!txt.includes('>>') && !txt.includes(' > ')) continue;
+        if (ignoreAutoItemRx.test(txt)) continue;
+        // Must look like a clickable suggestion link (anchor, button, or pointer cursor / blue link)
+        const st = window.getComputedStyle(el);
+        const isClickable =
+          el.tagName === 'A' ||
+          el.tagName === 'BUTTON' ||
+          el.getAttribute('role') === 'button' ||
+          (st && st.cursor === 'pointer');
+        if (!isClickable) continue;
+        const key = txt.toLowerCase();
+        if (seenPromSuggested.has(key)) continue;
+        seenPromSuggested.add(key);
+        promSuggestedLinks.push({ el, label: txt });
+      }
+
+      if (promSuggestedLinks.length > 0) {
+        const optLabels = [...promSuggestedLinks.map((x) => x.label), 'Жодна не підходить'];
+        const bestIdx = await pickBestOptionWithAI(card, optLabels, marketplace, 'prom_auto_suggested_category', []);
+        if (bestIdx >= 0 && bestIdx < promSuggestedLinks.length) {
+          const picked = promSuggestedLinks[bestIdx];
+          highlightEl(picked.el);
+          clickLikeHuman(picked.el);
+          await sleep(850);
+          chosenPath = [picked.label];
+          diagSteps.push(`promAutoLink:${picked.label}`);
+          showHud(card.title_uk || 'Товар', `✓ Категорія Prom: ${picked.label.split('>>').pop().trim()}`, 'info');
+          if (!filled.includes('category')) filled.push('category');
+          window.__cartoAppLastRubricResult = { ok: true, diag: diagSteps.join(' | '), chosenPath, winningQuery: '' };
+          return true;
+        }
+      }
+    }
 
     // -----------------------------------------------------------------------
     // Step A — Auto-Pick Button (`Підібрати автоматично` | `Подобрать автоматически` | `Автопідбір`)
@@ -4902,10 +5030,153 @@
       }
     }
 
+    // 4. Custom React/DIV Dropdown (Prom.ua `Наявність` -> `В наявності ⌄`)
+    if (!applied) {
+      const availLabels = queryAllDeep('label, div, span, p, h4, h5').filter((el) => {
+        if (!isVisible(el) || isOutsideMainForm(el)) return false;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^(наявність|наличие)\s*\??$/i.test(t) && el.children.length <= 2;
+      });
+      for (const lbl of availLabels) {
+        let box = lbl.parentElement;
+        let trigger = null;
+        for (let up = 0; up < 3 && box && box !== document.body; up++) {
+          const cands = Array.from(
+            box.querySelectorAll('button, [role="combobox"], [role="button"], [tabindex], select, div')
+          ).filter((el) => {
+            if (el === lbl || !isVisible(el) || isOutsideMainForm(el)) return false;
+            const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!t || t.length > 40) return false;
+            return (
+              matchesAvailabilityStatus(t, 'in_stock') ||
+              matchesAvailabilityStatus(t, 'out_of_stock') ||
+              matchesAvailabilityStatus(t, 'on_order')
+            );
+          });
+          if (cands.length > 0) {
+            trigger = cands[cands.length - 1];
+            break;
+          }
+          box = box.parentElement;
+        }
+        if (trigger) {
+          const curTxt = (trigger.innerText || trigger.textContent || '').replace(/\s+/g, ' ').trim();
+          if (matchesAvailabilityStatus(curTxt, rawStatus)) {
+            coreElements.add(trigger);
+            if (!filled.includes('availability')) filled.push('availability');
+            applied = true;
+            break;
+          }
+          highlightEl(trigger);
+          clickLikeHuman(trigger);
+          await sleep(320);
+          const menuItems = queryAllDeep('[role="option"], [role="menuitem"], li, button, div, span').filter((el) => {
+            if (el === trigger || !isVisible(el) || isOutsideMainForm(el)) return false;
+            if (el.children && el.children.length > 2) return false;
+            const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            return t.length >= 4 && t.length <= 42 && matchesAvailabilityStatus(t, rawStatus);
+          });
+          const optHit = menuItems.find((el) => !trigger.contains(el)) || menuItems[0];
+          if (optHit) {
+            clickLikeHuman(optHit);
+            coreElements.add(trigger);
+            if (!filled.includes('availability')) filled.push('availability');
+            applied = true;
+            await sleep(250);
+            break;
+          }
+        }
+      }
+    }
+
     if (rawStatus === 'on_order' && !(settings && settings.skip_preorder_days)) {
       await fillPreorderDaysOrAppendToDescription(preorderDays, coreElements, filled);
     }
     return applied;
+  }
+
+  async function fillLocationRegion(card, coreElements, filled) {
+    const region = String(card.location_region || '').trim();
+    if (!region || filled.includes('location_region')) return false;
+    const locLabels = queryAllDeep('label, div, span, p').filter((el) => {
+      if (!isVisible(el) || isOutsideMainForm(el)) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return /(де\s*знаходиться\s*товар|где\s*находится\s*товар)/i.test(t) && t.length <= 45;
+    });
+    for (const lbl of locLabels) {
+      let box = lbl.parentElement;
+      for (let up = 0; up < 3 && box && box !== document.body; up++) {
+        const trigger = Array.from(box.querySelectorAll('button, [role="combobox"], [role="button"], input, div')).find(
+          (el) =>
+            el !== lbl &&
+            isVisible(el) &&
+            !isOutsideMainForm(el) &&
+            /(оберіть\s*регіон|выберите\s*регион)/i.test((el.innerText || el.placeholder || '').trim())
+        );
+        if (trigger) {
+          highlightEl(trigger);
+          clickLikeHuman(trigger);
+          await sleep(350);
+          const searchInp = queryAllDeep('input[type="text"], input[type="search"]').find(
+            (i) => isVisible(i) && !coreElements.has(i) && !isOutsideMainForm(i)
+          );
+          if (searchInp) {
+            setSearchInputValue(searchInp, region);
+            await sleep(450);
+          }
+          const rx = new RegExp(region.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+          const opt = queryAllDeep('[role="option"], li, label, div, span').find(
+            (el) =>
+              isVisible(el) &&
+              !isOutsideMainForm(el) &&
+              el.children.length <= 2 &&
+              rx.test((el.innerText || el.textContent || '').trim()) &&
+              (el.innerText || '').trim().length <= 60
+          );
+          if (opt) {
+            clickLikeHuman(opt);
+            coreElements.add(trigger);
+            filled.push('location_region');
+            await sleep(220);
+            return true;
+          }
+          break;
+        }
+        box = box.parentElement;
+      }
+    }
+    return false;
+  }
+
+  async function applySaveVisibilityStatus(saveMode, coreElements, filled) {
+    if (saveMode !== 'draft' && saveMode !== 'publish') return false;
+    const targetRx =
+      saveMode === 'draft'
+        ? /^(чернетка|черновик|прихований|скрытый|не\s*опублікований)$/i
+        : /^(опублікований|опубликованный|активний|активный|відображається)$/i;
+    const cands = queryAllDeep('label, [role="radio"], button, span').filter((el) => {
+      if (!isVisible(el) || isOutsideMainForm(el)) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return t.length >= 4 && t.length <= 26 && targetRx.test(t);
+    });
+    for (const el of cands) {
+      const radio = el.tagName === 'LABEL' ? el.querySelector('input[type="radio"]') : el.closest('label')?.querySelector('input[type="radio"]');
+      if (radio) {
+        setRadioChecked(radio);
+        coreElements.add(radio);
+        if (!filled.includes(`visibility:${saveMode}`)) filled.push(`visibility:${saveMode}`);
+        await sleep(220);
+        return true;
+      }
+      if (el.getAttribute('role') === 'radio' || el.tagName === 'LABEL') {
+        clickLikeHuman(el);
+        coreElements.add(el);
+        if (!filled.includes(`visibility:${saveMode}`)) filled.push(`visibility:${saveMode}`);
+        await sleep(220);
+        return true;
+      }
+    }
+    return false;
   }
 
   function fillStockQuantity(card, coreElements, filled, marketplace = '') {
@@ -7253,9 +7524,9 @@
       await sleep(stepDelay);
     }
 
-    // 6. Ціна + Оптові ціни + Мінімальне замовлення (skipping Націнка)
+    // 6. Ціна + Спосіб продажу + Оптові ціни + Мінімальне замовлення (skipping Націнка)
     if (settings.fill_price !== false) {
-      await fillPriceAndWholesale(card, coreElements, filled);
+      await fillPriceAndWholesale(card, coreElements, filled, settings);
       showHud(card.title_uk || 'Товар', `✓ Ціна: ${card.price ?? '—'}`, 'info');
       await sleep(stepDelay);
     }
@@ -7336,88 +7607,103 @@
       if (!filled.includes('stock_quantity')) {
         fillStockQuantity(card, coreElements, filled, marketplace);
       }
+      if (card.location_region && !filled.includes('location_region')) {
+        await fillLocationRegion(card, coreElements, filled);
+      }
       await sleep(stepDelay);
     }
 
-    // 11. Keywords / Ключові слова / Теги (supports Shafa.ua / Prom.ua / OLX 20–30 tag chips via Enter + regular comma-separated)
-    if (settings.fill_keywords !== false && !filled.includes('keywords') && card.keywords_uk && card.keywords_uk.length) {
-      const kwList = (Array.isArray(card.keywords_uk)
+    // 11. Keywords / Пошукові запити (UK + RU, 20–30 tag chips via Enter + comma fallback)
+    if (settings.fill_keywords !== false && !filled.includes('keywords')) {
+      const kwListUk = (Array.isArray(card.keywords_uk)
         ? card.keywords_uk
-        : String(card.keywords_uk).split(/[,;\n]+/)
+        : String(card.keywords_uk || '').split(/[,;\n]+/)
       )
         .map((k) => String(k || '').trim())
         .filter(Boolean)
         .slice(0, 30);
 
-      if (kwList.length > 0) {
-        const kwMatchRx = /(keyword|пошуков|поисков|ключ|тег|\btags?\b|хештег|hashtag|для\s*пошуку)/i;
-        const kwEl =
-          findBestInput(
-            (ctx) => kwMatchRx.test(ctx),
-            (ctx) => /(meta|мета)/i.test(ctx)
-          ) ||
-          queryAllDeep('textarea').find(
-            (el) =>
-              isVisible(el) &&
-              !el.disabled &&
-              !isOutsideMainForm(el) &&
-              kwMatchRx.test(getFieldContext(el)) &&
-              !/(meta|мета)/i.test(getFieldContext(el))
-          );
+      const kwListRu = (Array.isArray(card.keywords_ru)
+        ? card.keywords_ru
+        : String(card.keywords_ru || '').split(/[,;\n]+/)
+      )
+        .map((k) => String(k || '').trim())
+        .filter(Boolean)
+        .slice(0, 30);
 
-        if (kwEl) {
-          const kwPh = String(kwEl.getAttribute('placeholder') || '');
-          const inTagContainer = Boolean(
-            kwEl.closest && kwEl.closest('[class*="tag" i], [class*="chip" i], [class*="token" i]')
-          );
-          const looksLikeChipInput =
-            kwEl.tagName === 'INPUT' &&
-            (marketplace === 'shafa' ||
-              inTagContainer ||
-              /(enter|тег|ключ|хештег|hashtag|додайте\s*тег|введіть\s*тег)/i.test(kwPh));
-
-          highlightEl(kwEl);
-          if (looksLikeChipInput) {
-            const win = (kwEl.ownerDocument && kwEl.ownerDocument.defaultView) || window;
-            const dispatchEnter = (el) => {
-              const evOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
-              el.dispatchEvent(new win.KeyboardEvent('keydown', evOpts));
-              el.dispatchEvent(new win.KeyboardEvent('keypress', evOpts));
-              el.dispatchEvent(new win.KeyboardEvent('keyup', evOpts));
-            };
-
-            // Probe first keyword to confirm chip mode (input clears after Enter!)
-            setSearchInputValue(kwEl, kwList[0]);
-            await sleep(90);
-            dispatchEnter(kwEl);
-            await sleep(180);
-
-            if (String(kwEl.value || '').trim() === '') {
-              // Confirmed chip mode -> enter remaining keywords up to 30
-              let chipsAdded = 1;
-              for (const kw of kwList.slice(1)) {
-                setSearchInputValue(kwEl, kw);
-                await sleep(70);
-                dispatchEnter(kwEl);
-                await sleep(110);
-                chipsAdded++;
-              }
-              coreElements.add(kwEl);
-              filled.push('keywords');
-              filled.push(`keywords_chips:${chipsAdded}`);
-            } else {
-              // Input did NOT clear -> fallback to comma-separated string
-              setNativeValue(kwEl, kwList.join(', '));
-              coreElements.add(kwEl);
-              filled.push('keywords');
-            }
-          } else {
-            setNativeValue(kwEl, kwList.join(', '));
-            coreElements.add(kwEl);
-            filled.push('keywords');
-          }
-          await sleep(stepDelay);
+      const kwMatchRx = /(keyword|пошуков|поисков|ключ|тег|\btags?\b|хештег|hashtag|для\s*пошуку|додайте\s*не\s*менше\s*8\s*запит|добавьте\s*не\s*менее\s*8\s*запрос)/i;
+      const kwCandidates = queryAllDeep('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]), textarea').filter(
+        (el) => {
+          if (!isVisible(el) || el.disabled || el.readOnly || isOutsideMainForm(el) || coreElements.has(el)) return false;
+          const blob = `${getFieldContext(el)} ${el.placeholder || ''}`;
+          if (/(meta|мета)/i.test(blob)) return false;
+          return kwMatchRx.test(blob);
         }
+      );
+
+      async function enterKeywordsIntoField(el, list, tagName) {
+        if (!el || !list.length) return;
+        const kwPh = String(el.getAttribute('placeholder') || '');
+        const inTagContainer = Boolean(
+          el.closest && el.closest('[class*="tag" i], [class*="chip" i], [class*="token" i], [class*="keyword" i]')
+        );
+        const looksLikeChipInput =
+          el.tagName === 'INPUT' &&
+          (marketplace === 'shafa' ||
+            marketplace === 'prom' ||
+            marketplace === 'bigl' ||
+            inTagContainer ||
+            /(enter|тег|ключ|хештег|hashtag|додайте\s*не\s*менше|додайте\s*тег|введіть\s*тег)/i.test(kwPh));
+
+        highlightEl(el);
+        if (looksLikeChipInput) {
+          const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+          const dispatchEnter = (target) => {
+            const evOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+            target.dispatchEvent(new win.KeyboardEvent('keydown', evOpts));
+            target.dispatchEvent(new win.KeyboardEvent('keypress', evOpts));
+            target.dispatchEvent(new win.KeyboardEvent('keyup', evOpts));
+          };
+
+          setSearchInputValue(el, list[0]);
+          await sleep(80);
+          dispatchEnter(el);
+          await sleep(160);
+
+          if (String(el.value || '').trim() === '') {
+            let chipsAdded = 1;
+            for (const kw of list.slice(1)) {
+              setSearchInputValue(el, kw);
+              await sleep(55);
+              dispatchEnter(el);
+              await sleep(90);
+              chipsAdded++;
+            }
+            coreElements.add(el);
+            filled.push(tagName);
+            filled.push(`${tagName}_chips:${chipsAdded}`);
+          } else {
+            setNativeValue(el, list.join(', '));
+            coreElements.add(el);
+            filled.push(tagName);
+          }
+        } else {
+          setNativeValue(el, list.join(', '));
+          coreElements.add(el);
+          filled.push(tagName);
+        }
+      }
+
+      if (kwCandidates.length >= 2) {
+        const ruKwRx = /(російськ|русск|_ru\b|\[ru\]|\(\s*ru\s*\))/i;
+        const ruEl = kwCandidates.find((el) => ruKwRx.test(getFieldContext(el))) || kwCandidates[1];
+        const ukEl = kwCandidates.find((el) => el !== ruEl) || kwCandidates[0];
+        if (kwListUk.length > 0) await enterKeywordsIntoField(ukEl, kwListUk, 'keywords');
+        if (kwListRu.length > 0) await enterKeywordsIntoField(ruEl, kwListRu, 'keywords_ru');
+        await sleep(stepDelay);
+      } else if (kwCandidates.length === 1 && kwListUk.length > 0) {
+        await enterKeywordsIntoField(kwCandidates[0], kwListUk, 'keywords');
+        await sleep(stepDelay);
       }
     }
 
@@ -7475,6 +7761,8 @@
     }
 
     if (saveMode !== 'fill_only_no_submit') {
+      // Apply visibility radio (`Чернетка`/`Прихований` vs `Опублікований`) BEFORE clicking Save!
+      await applySaveVisibilityStatus(saveMode, coreElements, filled);
       const MAX_SAVE_ATTEMPTS = 5;
       for (let attempt = 1; attempt <= MAX_SAVE_ATTEMPTS; attempt++) {
         saveAttempts = attempt;
@@ -7622,6 +7910,29 @@
           preSavePassiveLessons = collectPassiveSuccessLessons(domain, card, filled);
           await sleep(250);
         }
+      }
+    } else {
+      // `fill_only_no_submit`: fill everything, pause and WAIT for user to click Save (or Продовжити)!
+      window.__cartoAppManualContinue = false;
+      showHud(
+        card.title_uk || 'Товар',
+        '✋ Заповнено без збереження! Перевірте картку і натисніть «Зберегти зміни» (після збереження перейдемо до наступного товару).',
+        'warn'
+      );
+      const waitDeadline = Date.now() + 25 * 60 * 1000;
+      while (Date.now() < waitDeadline) {
+        if (window.__cartoAppCancelled) throw new Error('CANCELLED_BY_USER');
+        if (window.__cartoAppManualContinue) {
+          saveConfirmed = true;
+          filled.push('manual_save_confirmed');
+          break;
+        }
+        if (checkSaveSuccess(initialUrl) || getNetworkSaveEvidence() === 'ok') {
+          saveConfirmed = true;
+          filled.push('user_clicked_save');
+          break;
+        }
+        await sleep(500);
       }
     }
 

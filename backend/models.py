@@ -80,6 +80,8 @@ class FieldFillSettings(BaseModel):
     default_in_stock: bool = True
     availability_mode: Literal["in_stock", "out_of_stock", "on_order"] = "in_stock"
     preorder_days: int = Field(default=3, ge=1, le=90)
+    sale_type: Literal["retail", "wholesale_only", "wholesale_and_retail", "service"] = "retail"
+    price_from: bool = False
 
     # Photo pipeline controls
     max_photos: int = Field(default=4, ge=1, le=10)
@@ -175,6 +177,9 @@ class GeneratedCardData(BaseModel):
     gtin: str = ""
     packaging_type: str = ""
     folder_group: str = ""
+    location_region: str = ""
+    sale_type: str = "retail"
+    price_from: bool = False
     meta_title: str = ""
     meta_description: str = ""
     meta_keywords: str = ""

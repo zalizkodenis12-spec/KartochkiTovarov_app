@@ -326,14 +326,228 @@ class BatchOrchestrator:
                     self.db.update_batch_status(batch_id, "paused")
                     return
 
+            async def _prepare_card_pipeline(target_item: dict[str, Any]) -> tuple[RawProductInput, GeneratedCardData]:
+                """Fast parallel product research + image prep + Gemini generation (15-35s)."""
+                t_pid = int(target_item["id"])
+                t_seq = int(target_item["seq_num"])
+                t_label = target_item.get("raw_title") or target_item.get("donor_url") or f"Товар #{t_seq}"
+                raw_input = build_raw_product_from_db_item(target_item)
+                already_scraped_url = ""
+
+                # 0.5. Auto-discover real product page CONCURRENTLY (4x faster than sequential!)
+                if (
+                    not raw_input.donor_url
+                    and raw_input.raw_title
+                    and not raw_input.raw_title.startswith("http")
+                    and (not raw_input.raw_images or not raw_input.raw_specs or not raw_input.raw_price or float(raw_input.raw_price or 0) <= 0)
+                    and settings.auto_search_photos_if_missing
+                ):
+                    self.db.update_product_progress(t_pid, batch_id, "scraping")
+                    try:
+                        found_urls = await asyncio.wait_for(
+                            search_product_donor_urls(
+                                raw_input.raw_title,
+                                sku=raw_input.sku,
+                                research_source=settings.research_source,
+                                max_urls=5,
+                            ),
+                            timeout=18.0,
+                        )
+                        cand_urls = found_urls[:4]
+
+                        async def _scrape_one(u: str):
+                            try:
+                                return u, await asyncio.wait_for(
+                                    scrape_donor_url(u, allow_local_for_tests=False),
+                                    timeout=10.0,
+                                )
+                            except Exception:
+                                return u, None
+
+                        scraped_pairs = await asyncio.gather(*(_scrape_one(u) for u in cand_urls))
+                        best_scraped = None
+                        best_scraped_url = ""
+                        best_scraped_score = 0
+                        fallback_donor_price: float | None = None
+
+                        for cand_url, scraped_web in scraped_pairs:
+                            if scraped_web is None:
+                                continue
+                            if (
+                                fallback_donor_price is None
+                                and scraped_web.raw_price is not None
+                                and float(scraped_web.raw_price) > 0
+                            ):
+                                fallback_donor_price = float(scraped_web.raw_price)
+                            got_useful = bool(
+                                scraped_web.raw_images
+                                or scraped_web.raw_specs
+                                or scraped_web.raw_description
+                                or (scraped_web.raw_price and float(scraped_web.raw_price) > 0)
+                            )
+                            if not got_useful:
+                                continue
+                            sc_match = score_exact_product_match(
+                                raw_input.raw_title,
+                                f"{scraped_web.raw_title} {cand_url} {scraped_web.sku}",
+                                sku=raw_input.sku,
+                            )
+                            if sc_match == -50 and raw_input.sku:
+                                sc_fb = score_exact_product_match(
+                                    raw_input.raw_title,
+                                    f"{scraped_web.raw_title} {cand_url}",
+                                    sku="",
+                                )
+                                if sc_fb >= 6:
+                                    sc_match = min(sc_fb, 18)
+                            if sc_match > best_scraped_score:
+                                best_scraped_score = sc_match
+                                best_scraped = scraped_web
+                                best_scraped_url = cand_url
+
+                        if best_scraped is not None and best_scraped_score >= 4:
+                            raw_input.donor_url = best_scraped_url
+                            already_scraped_url = best_scraped_url
+                            raw_input.sku = raw_input.sku or best_scraped.sku
+                            # Take donor price whenever user didn't specify a positive price (> 0)
+                            if not raw_input.raw_price or float(raw_input.raw_price) <= 0:
+                                if best_scraped.raw_price is not None and float(best_scraped.raw_price) > 0:
+                                    raw_input.raw_price = float(best_scraped.raw_price)
+                                elif fallback_donor_price is not None:
+                                    raw_input.raw_price = fallback_donor_price
+                            raw_input.raw_category = raw_input.raw_category or best_scraped.raw_category
+                            raw_input.raw_description = raw_input.raw_description or best_scraped.raw_description
+                            raw_input.brand = raw_input.brand or best_scraped.brand
+                            if best_scraped.raw_specs:
+                                merged_specs = dict(best_scraped.raw_specs)
+                                merged_specs.update(raw_input.raw_specs)
+                                raw_input.raw_specs = merged_specs
+                            if best_scraped.raw_images:
+                                raw_input.raw_images = list(
+                                    dict.fromkeys([*raw_input.raw_images, *best_scraped.raw_images])
+                                )
+                            price_note = f", ціна: {raw_input.raw_price:.0f} ₴" if raw_input.raw_price else ""
+                            self.db.add_batch_log(
+                                batch_id,
+                                f"[#{t_seq}] Знайдено товар ({settings.research_source}, збіг {best_scraped_score}): {best_scraped.raw_title[:60]} (фото: {len(raw_input.raw_images)}, характ.: {len(raw_input.raw_specs)}{price_note})",
+                                "info",
+                            )
+                    except Exception:
+                        pass
+
+                # 1. Scrape donor URL if provided by user and not already scraped above
+                if (
+                    raw_input.donor_url
+                    and raw_input.donor_url != already_scraped_url
+                    and (
+                        not raw_input.raw_specs
+                        or not raw_input.raw_images
+                        or raw_input.raw_title.startswith("http")
+                        or not raw_input.raw_price
+                        or float(raw_input.raw_price or 0) <= 0
+                    )
+                ):
+                    self.db.update_product_progress(t_pid, batch_id, "scraping")
+                    allow_local = "127.0.0.1" in raw_input.donor_url or "localhost" in raw_input.donor_url
+                    try:
+                        scraped = await asyncio.wait_for(
+                            scrape_donor_url(raw_input.donor_url, allow_local_for_tests=allow_local),
+                            timeout=12.0,
+                        )
+                        if not raw_input.raw_title or raw_input.raw_title.startswith("http"):
+                            raw_input.raw_title = scraped.raw_title or raw_input.raw_title
+                        raw_input.sku = raw_input.sku or scraped.sku
+                        if not raw_input.raw_price or float(raw_input.raw_price) <= 0:
+                            if scraped.raw_price is not None and float(scraped.raw_price) > 0:
+                                raw_input.raw_price = float(scraped.raw_price)
+                        raw_input.raw_category = raw_input.raw_category or scraped.raw_category
+                        raw_input.raw_description = raw_input.raw_description or scraped.raw_description
+                        raw_input.brand = raw_input.brand or scraped.brand
+                        if scraped.raw_specs:
+                            merged_specs = dict(scraped.raw_specs)
+                            merged_specs.update(raw_input.raw_specs)
+                            raw_input.raw_specs = merged_specs
+                        if scraped.raw_images:
+                            raw_input.raw_images = list(
+                                dict.fromkeys([*raw_input.raw_images, *scraped.raw_images])
+                            )
+                    except Exception as scrape_err:
+                        self.db.add_batch_log(
+                            batch_id,
+                            f"[#{t_seq}] Попередження парсингу URL: {scrape_err}",
+                            "warning",
+                        )
+
+                # 2 & 3. Run Photo Preparation + Gemini AI Generation IN PARALLEL!
+                self.db.update_product_progress(t_pid, batch_id, "generating")
+                self.db.add_batch_log(
+                    batch_id,
+                    f"[#{t_seq}/{batch['total_items']}] AI генерація SEO, ключів та фото: {t_label}...",
+                    "info",
+                )
+
+                async def _prep_photos():
+                    if not settings.fill_photos:
+                        return [], list(raw_input.raw_images)
+                    allow_local_img = any(
+                        ("127.0.0.1" in u or "localhost" in u) for u in raw_input.raw_images
+                    )
+                    is_sandbox = "/sandbox/" in (settings.target_admin_url or "")
+                    return await prepare_product_images(
+                        raw_images=raw_input.raw_images,
+                        search_query=f"{raw_input.raw_title} {raw_input.sku}".strip(),
+                        settings=settings,
+                        product_key=f"b{batch_id}_p{t_pid}",
+                        allow_local_for_tests=allow_local_img,
+                        search_enabled=not is_sandbox,
+                    )
+
+                (local_imgs, remote_imgs), card = await asyncio.gather(
+                    _prep_photos(),
+                    gemini_engine.generate_card(
+                        raw=raw_input,
+                        marketplace=marketplace,
+                        settings=settings,
+                    ),
+                )
+                card.local_images = local_imgs
+                card.remote_images = remote_imgs
+                return raw_input, card
+
+            # Background lookahead prefetch state: while Chrome fills #N, prepare #N+1 in background!
+            prefetch_pid: int | None = None
+            prefetch_task: asyncio.Task | None = None
+
+            def _cancel_prefetch() -> None:
+                nonlocal prefetch_pid, prefetch_task
+                if prefetch_task is not None and not prefetch_task.done():
+                    prefetch_task.cancel()
+                prefetch_task = None
+                prefetch_pid = None
+
+            def _start_prefetch_next(current_pid: int) -> None:
+                nonlocal prefetch_pid, prefetch_task
+                if not use_browser or prefetch_task is not None:
+                    return
+                try:
+                    upcoming = self.db.list_batch_products(batch_id, status="queued", limit=5)
+                    next_item = next((p for p in upcoming if int(p["id"]) != current_pid), None)
+                    if next_item:
+                        prefetch_pid = int(next_item["id"])
+                        prefetch_task = asyncio.create_task(_prepare_card_pipeline(next_item))
+                except Exception:
+                    pass
+
             consecutive_failures = 0
             while True:
                 flag = self._stop_flags.get(batch_id)
                 if flag == "pause":
+                    _cancel_prefetch()
                     self.db.update_batch_status(batch_id, "paused")
                     self.db.add_batch_log(batch_id, "Партію поставлено на паузу.", "warning")
                     return
                 if flag == "stop":
+                    _cancel_prefetch()
                     self.db.update_batch_status(batch_id, "stopped")
                     self.db.add_batch_log(batch_id, "Партію зупинено.", "warning")
                     return
@@ -341,12 +555,14 @@ class BatchOrchestrator:
                 # Verify license is still active (kill-switch enforcement)
                 lic = self.db.get_license_by_id(license_id)
                 if not lic or not lic.get("is_active"):
+                    _cancel_prefetch()
                     self.db.update_batch_status(batch_id, "stopped")
                     self.db.add_batch_log(batch_id, "Зупинено: ліцензія неактивна.", "error")
                     return
 
                 item = self.db.get_next_queued_product(batch_id)
                 if not item:
+                    _cancel_prefetch()
                     break
 
                 pid = int(item["id"])
@@ -354,147 +570,16 @@ class BatchOrchestrator:
                 raw_label = item.get("raw_title") or item.get("donor_url") or f"Товар #{seq}"
 
                 try:
-                    raw_input = build_raw_product_from_db_item(item)
+                    if prefetch_task is not None and prefetch_pid == pid:
+                        raw_input, card = await prefetch_task
+                        prefetch_task = None
+                        prefetch_pid = None
+                    else:
+                        _cancel_prefetch()
+                        raw_input, card = await _prepare_card_pipeline(item)
 
-                    # 0.5. Auto-discover real product page on Rozetka / Prom / Web when added by title/SKU without donor_url
-                    if (
-                        not raw_input.donor_url
-                        and raw_input.raw_title
-                        and not raw_input.raw_title.startswith("http")
-                        and (not raw_input.raw_images or not raw_input.raw_specs)
-                        and settings.auto_search_photos_if_missing
-                    ):
-                        self.db.update_product_progress(pid, batch_id, "scraping")
-                        try:
-                            found_urls = await search_product_donor_urls(
-                                raw_input.raw_title,
-                                sku=raw_input.sku,
-                                research_source=settings.research_source,
-                                max_urls=6,
-                            )
-                            best_scraped = None
-                            best_scraped_url = ""
-                            best_scraped_score = 0
-                            for cand_url in found_urls[:4]:
-                                try:
-                                    scraped_web = await scrape_donor_url(cand_url, allow_local_for_tests=False)
-                                    got_useful = bool(scraped_web.raw_images or scraped_web.raw_specs or scraped_web.raw_description)
-                                    if not got_useful:
-                                        continue
-                                    sc_match = score_exact_product_match(
-                                        raw_input.raw_title,
-                                        f"{scraped_web.raw_title} {cand_url} {scraped_web.sku}",
-                                        sku=raw_input.sku,
-                                    )
-                                    if sc_match == -50 and raw_input.sku:
-                                        # Last-resort fallback: score exact model without SKU (capped below exact SKU >=50)
-                                        sc_fb = score_exact_product_match(
-                                            raw_input.raw_title,
-                                            f"{scraped_web.raw_title} {cand_url}",
-                                            sku="",
-                                        )
-                                        if sc_fb >= 6:
-                                            sc_match = min(sc_fb, 18)
-                                    if sc_match > best_scraped_score:
-                                        best_scraped_score = sc_match
-                                        best_scraped = scraped_web
-                                        best_scraped_url = cand_url
-                                    # Stop early if we got an exact high-confidence model match with photos!
-                                    if sc_match >= 20 and len(scraped_web.raw_images) >= 2:
-                                        break
-                                except Exception:
-                                    continue
-
-                            if best_scraped is not None and best_scraped_score >= 4:
-                                raw_input.donor_url = best_scraped_url
-                                raw_input.sku = raw_input.sku or best_scraped.sku
-                                raw_input.raw_price = (
-                                    raw_input.raw_price if raw_input.raw_price is not None else best_scraped.raw_price
-                                )
-                                raw_input.raw_category = raw_input.raw_category or best_scraped.raw_category
-                                raw_input.raw_description = raw_input.raw_description or best_scraped.raw_description
-                                raw_input.brand = raw_input.brand or best_scraped.brand
-                                if best_scraped.raw_specs:
-                                    merged_specs = dict(best_scraped.raw_specs)
-                                    merged_specs.update(raw_input.raw_specs)
-                                    raw_input.raw_specs = merged_specs
-                                if best_scraped.raw_images:
-                                    raw_input.raw_images = list(
-                                        dict.fromkeys([*raw_input.raw_images, *best_scraped.raw_images])
-                                    )
-                                self.db.add_batch_log(
-                                    batch_id,
-                                    f"[#{seq}] Знайдено точний товар ({settings.research_source}, збіг {best_scraped_score}): {best_scraped.raw_title[:65]} (фото: {len(raw_input.raw_images)}, характ.: {len(raw_input.raw_specs)})",
-                                    "info",
-                                )
-                        except Exception:
-                            pass
-
-                    # 1. Scrape donor URL if provided and missing details
-                    if raw_input.donor_url and (
-                        not raw_input.raw_specs or not raw_input.raw_images or raw_input.raw_title.startswith("http")
-                    ):
-                        self.db.update_product_progress(pid, batch_id, "scraping")
-                        allow_local = "127.0.0.1" in raw_input.donor_url or "localhost" in raw_input.donor_url
-                        try:
-                            scraped = await scrape_donor_url(
-                                raw_input.donor_url, allow_local_for_tests=allow_local
-                            )
-                            if not raw_input.raw_title or raw_input.raw_title.startswith("http"):
-                                raw_input.raw_title = scraped.raw_title or raw_input.raw_title
-                            raw_input.sku = raw_input.sku or scraped.sku
-                            raw_input.raw_price = (
-                                raw_input.raw_price if raw_input.raw_price is not None else scraped.raw_price
-                            )
-                            raw_input.raw_category = raw_input.raw_category or scraped.raw_category
-                            raw_input.raw_description = raw_input.raw_description or scraped.raw_description
-                            raw_input.brand = raw_input.brand or scraped.brand
-                            if scraped.raw_specs:
-                                merged_specs = dict(scraped.raw_specs)
-                                merged_specs.update(raw_input.raw_specs)
-                                raw_input.raw_specs = merged_specs
-                            if scraped.raw_images:
-                                raw_input.raw_images = list(
-                                    dict.fromkeys([*raw_input.raw_images, *scraped.raw_images])
-                                )
-                        except Exception as scrape_err:
-                            self.db.add_batch_log(
-                                batch_id,
-                                f"[#{seq}] Попередження парсингу URL: {scrape_err}",
-                                "warning",
-                            )
-
-                    # 2. Prepare / filter / white-bg normalize photos (0 AI tokens)
-                    local_imgs: list[str] = []
-                    remote_imgs: list[str] = list(raw_input.raw_images)
-                    if settings.fill_photos:
-                        allow_local_img = any(
-                            ("127.0.0.1" in u or "localhost" in u) for u in raw_input.raw_images
-                        )
-                        is_sandbox = "/sandbox/" in (settings.target_admin_url or "")
-                        local_imgs, remote_imgs = await prepare_product_images(
-                            raw_images=raw_input.raw_images,
-                            search_query=f"{raw_input.raw_title} {raw_input.sku}".strip(),
-                            settings=settings,
-                            product_key=f"b{batch_id}_p{pid}",
-                            allow_local_for_tests=allow_local_img,
-                            search_enabled=not is_sandbox,
-                        )
-
-                    # 3. Generate SEO title, clean paragraphs, keywords & specs (1 frugal call)
-                    self.db.update_product_progress(pid, batch_id, "generating")
-                    self.db.add_batch_log(
-                        batch_id,
-                        f"[#{seq}/{batch['total_items']}] AI генерація SEO та характеристик: {raw_label}...",
-                        "info",
-                    )
-                    card: GeneratedCardData = await gemini_engine.generate_card(
-                        raw=raw_input,
-                        marketplace=marketplace,
-                        settings=settings,
-                    )
-                    card.local_images = local_imgs
-                    card.remote_images = remote_imgs
+                    # Kick off background generation of item #(N+1) right as Chrome starts filling #N!
+                    _start_prefetch_next(pid)
 
                     # 4. Execute Browser Autofill if enabled
                     autofill_dict: dict[str, Any] = {}
@@ -518,7 +603,11 @@ class BatchOrchestrator:
                                     f"{self.server_base_url}/api/runner/media?path={quote(p)}"
                                     for p in card.local_images
                                 ]
-                                af_timeout = 1800.0 if settings.specs_mode == "manual" else 180.0
+                                af_timeout = (
+                                    1800.0
+                                    if (settings.specs_mode == "manual" or settings.save_mode == "fill_only_no_submit")
+                                    else 180.0
+                                )
                                 autofill_dict = await runner_hub.dispatch_autofill(
                                     license_id=license_id,
                                     card_payload=card.model_dump(),
@@ -726,6 +815,10 @@ class BatchOrchestrator:
             self.db.update_batch_status(batch_id, "failed")
             self.db.add_batch_log(batch_id, f"Критична помилка потоку: {fatal_exc}", "error")
         finally:
+            try:
+                _cancel_prefetch()
+            except Exception:
+                pass
             if owned_browser and browser is not None:
                 try:
                     await browser.close()
