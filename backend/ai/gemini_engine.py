@@ -1337,7 +1337,14 @@ class GeminiCardEngine:
         )
         primary_model = (model_name or "gemini-3.8-flash").strip()
         fallback_models: list[str] = []
-        for m in (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"):
+        for m in (
+            primary_model,
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.0-flash",
+        ):
             if m and m not in fallback_models:
                 fallback_models.append(m)
 
@@ -1355,9 +1362,24 @@ class GeminiCardEngine:
                     last_exc = exc
                     err_l = str(exc).lower()
                     if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
-                        time.sleep(1.0)
+                        time.sleep(0.8)
                         continue
-                    if any(tok in err_l for tok in ("404", "not found", "no longer available", "not supported")):
+                    if any(
+                        tok in err_l
+                        for tok in (
+                            "404",
+                            "not found",
+                            "no longer available",
+                            "not supported",
+                            "429",
+                            "resource_exhausted",
+                            "quota",
+                            "503",
+                            "504",
+                            "deadline",
+                            "unavailable",
+                        )
+                    ):
                         # Try the next valid model in fallback_models for this API key!
                         break
                     raise

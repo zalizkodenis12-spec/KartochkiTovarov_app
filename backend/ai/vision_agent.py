@@ -215,9 +215,9 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
     # For interactive agent_goal / fix_errors, use the smarter primary_model (gemini-3.8-flash) FIRST
     # so it accurately sees empty fields and clicks the right controls instead of hallucinating "done"!
     order = (
-        (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite")
+        (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
         if prefer_smart
-        else ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite")
+        else ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
     )
     for m in order:
         if m and m not in fallback_chain:

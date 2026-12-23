@@ -1552,29 +1552,61 @@
     // Fill Russian description if already visible
     if (ruEditor && !coreElements.has(ruEditor) && !filled.includes('description_ru')) {
       const pureRu = await getPureRussianDesc();
-      if (pureRu.html || pureRu.plain) {
-        if (setRichEditorContent(ruEditor, pureRu.html, pureRu.plain)) {
-          coreElements.add(ruEditor);
-          if (!filled.includes('description_ru')) filled.push('description_ru');
-          await sleep(250);
-        }
-      }
-      // Prom.ua safety net: if Prom shows "Опис містить слова українською", click Prom's own "Перекласти російською" button!
-      const hasUkWarn = queryAllDeep('div, span, p').some((el) => {
-        if (!isVisible(el) || isOutsideMainForm(el)) return false;
-        const t = (el.innerText || el.textContent || '').trim();
-        return /опис\s*містить\s*слова\s*українською|описание\s*содержит\s*слова\s*на\s*украинском/i.test(t) && t.length < 90;
-      });
-      if (hasUkWarn && ukEditor) {
-        const ukBox = ukEditor.closest('.col, [class*="col" i], [class*="field" i], [class*="editor" i]') || ukEditor.parentElement?.parentElement;
-        const trBtn = ukBox && queryAllDeep('button, a, span', ukBox).find((el) => {
-          if (!isVisible(el)) return false;
+      const impureRuRx = /(?:[іїєґІЇЄҐ]|створен|кожного|охайн|вигляд|збірц|збирц|тарилка|тарілк|використан|властивост)/i;
+      const looksImpure =
+        !pureRu.plain ||
+        impureRuRx.test(pureRu.plain) ||
+        String(card.generation_source || '').toLowerCase() !== 'gemini';
+
+      // On Prom.ua, if RU text looks impure/surzhyk OR Prom shows "Опис містить слова українською",
+      // click Prom's own built-in `Перекласти російською` link right below the Ukrainian editor!
+      let usedPromNativeTranslate = false;
+      if (looksImpure && ukEditor) {
+        const ukBox =
+          ukEditor.closest('.col, [class*="col" i], [class*="field" i], [class*="editor" i]') ||
+          (ukEditor.parentElement && ukEditor.parentElement.parentElement && ukEditor.parentElement.parentElement.parentElement) ||
+          document;
+        const trBtn = queryAllDeep('button, a, span, div', ukBox).find((el) => {
+          if (!isVisible(el) || el.children.length > 2) return false;
           return /^перекласти\s*російською$/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
         });
         if (trBtn) {
+          highlightEl(trBtn);
           clickLikeHuman(trBtn);
-          await sleep(900);
+          await sleep(1100);
+          coreElements.add(ruEditor);
+          if (!filled.includes('description_ru')) filled.push('description_ru');
           filled.push('description_ru_prom_translate');
+          usedPromNativeTranslate = true;
+        }
+      }
+
+      if (!usedPromNativeTranslate && (pureRu.html || pureRu.plain)) {
+        if (setRichEditorContent(ruEditor, pureRu.html, pureRu.plain)) {
+          coreElements.add(ruEditor);
+          if (!filled.includes('description_ru')) filled.push('description_ru');
+          await sleep(750);
+        }
+        // Check again after 750ms in case Prom's validator flagged `Опис містить слова українською`
+        const hasUkWarn = queryAllDeep('div, span, p').some((el) => {
+          if (!isVisible(el) || isOutsideMainForm(el)) return false;
+          const t = (el.innerText || el.textContent || '').trim();
+          return /опис\s*містить\s*слова\s*українською|описание\s*содержит\s*слова\s*на\s*украинском/i.test(t) && t.length < 90;
+        });
+        if (hasUkWarn && ukEditor) {
+          const ukBox =
+            ukEditor.closest('.col, [class*="col" i], [class*="field" i], [class*="editor" i]') ||
+            (ukEditor.parentElement && ukEditor.parentElement.parentElement && ukEditor.parentElement.parentElement.parentElement) ||
+            document;
+          const trBtn = queryAllDeep('button, a, span, div', ukBox).find((el) => {
+            if (!isVisible(el) || el.children.length > 2) return false;
+            return /^перекласти\s*російською$/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+          });
+          if (trBtn) {
+            clickLikeHuman(trBtn);
+            await sleep(1000);
+            filled.push('description_ru_prom_translate');
+          }
         }
       }
     } else if (!ruEditor && !filled.includes('description_ru')) {
@@ -4399,35 +4431,47 @@
         filledCount++;
         await sleep(110);
       } else if (r.kind === 'dropdown') {
+        // Snapshot DOM BEFORE clicking so we catch Prom.ua React portals (plain <div>/<span> with data-qaid, NO role="option"!)
+        const beforePortalNodes = new Set(
+          Array.from(document.querySelectorAll('div, span, li, label, button, [role="option"], [role="menuitem"]')).filter(isVisible)
+        );
         highlightEl(r.el);
         clickLikeHuman(r.el);
-        await sleep(300);
+        await sleep(340);
 
-        // If a search input opened inside the dropdown/popover, type target value to filter!
+        // If a search input opened inside the dropdown/popover (even in a document.body portal!), type target value to filter!
         const searchInp = queryAllDeep('input[type="text"], input[type="search"], input:not([type])').find(
           (i) =>
             i !== r.el &&
             isVisible(i) &&
             !coreElements.has(i) &&
-            !isOutsideMainForm(i) &&
             !seenControls.has(i) &&
-            /пошук|поиск|search|введіть|введите|фільтр|фильтр/i.test(
-              `${i.placeholder || ''} ${i.getAttribute('aria-label') || ''} ${i.className || ''}`
-            )
+            (!beforePortalNodes.has(i) ||
+              (!isOutsideMainForm(i) &&
+                /пошук|поиск|search|введіть|введите|фільтр|фильтр/i.test(
+                  `${i.placeholder || ''} ${i.getAttribute('aria-label') || ''} ${i.className || ''}`
+                )))
         );
         if (searchInp) {
           setSearchInputValue(searchInp, valStr);
-          await sleep(420);
+          await sleep(450);
         }
 
-        // Collect visible options inside open listbox/dropdown menu/portal
-        const popupOpts = queryAllDeep(
-          '[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], [role="option"], [class*="dropdown" i] li, [class*="menu" i] li, [class*="select" i] li, [class*="option" i]'
-        ).filter((el) => {
-          if (el === r.el || el.contains(r.el) || !isVisible(el) || isOutsideMainForm(el)) return false;
+        // Collect BOTH semantic ARIA options AND newly mounted Prom.ua document.body portal leaf <div>/<span>/<label> items!
+        const semanticOpts = queryAllDeep(
+          '[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], [role="option"], [data-qaid*="option" i], [data-qaid*="item" i], [data-qaid*="attr" i], [class*="dropdown" i] li, [class*="menu" i] li, [class*="select" i] li, [class*="option" i]'
+        );
+        const newPortalOpts = Array.from(
+          document.querySelectorAll('div, span, li, label, button')
+        ).filter((el) => !beforePortalNodes.has(el) && isVisible(el) && el.children.length === 0);
+
+        const combinedSet = new Set([...newPortalOpts, ...semanticOpts]);
+        const popupOpts = Array.from(combinedSet).filter((el) => {
+          if (el === r.el || el.contains(r.el) || !isVisible(el)) return false;
+          if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header')) return false;
           if (el.children && el.children.length > 3) return false;
           const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-          return t.length >= 1 && t.length <= 90 && !/^(оберіть\s*значення|выберите\s*значение)$/i.test(t);
+          return t.length >= 1 && t.length <= 90 && !/^(оберіть\s*значення|выберите\s*значение|пошук|поиск)$/i.test(t);
         });
 
         const optHit = matchDropdownOption(popupOpts, valStr);
@@ -4436,7 +4480,7 @@
           coreElements.add(r.el);
           filled.push(`spec:${r.label}=${valStr}`);
           filledCount++;
-          await sleep(220);
+          await sleep(240);
         } else {
           // Close dropdown cleanly without hanging
           try {
@@ -8179,6 +8223,34 @@
 
     // Capture verified form selectors & rubric path BEFORE Save clicks (in case SPA unmounts form upon save redirect!)
     let preSavePassiveLessons = collectPassiveSuccessLessons(domain, card, filled);
+
+    // Prom.ua 80%+ Quality Gate: check right-side completion percentage pill (`40%`, `70%`, `85%`)
+    if (marketplace === 'prom' || marketplace === 'bigl') {
+      const readPromPct = () => {
+        const el = queryAllDeep('div, span').find((n) => {
+          if (!isVisible(n) || n.children.length > 1) return false;
+          const r = n.getBoundingClientRect();
+          if (r.left < window.innerWidth * 0.8) return false;
+          return /^\d{1,3}%$/.test((n.innerText || '').trim());
+        });
+        return el ? parseInt((el.innerText || '').trim(), 10) : null;
+      };
+      const pctBefore = readPromPct();
+      if (pctBefore !== null && pctBefore < 80) {
+        showHud(card.title_uk || 'Товар', `Заповненість Prom: ${pctBefore}% (< 80%) — доповнюю пропущені поля...`, 'warn');
+        if (settings.fill_specs !== false && specsMode !== 'manual') {
+          await fillPromCategoryCharacteristics(card, marketplace, coreElements, filled);
+        }
+        await fillMainFormDimensions(card, coreElements, filled);
+        const pctAfter = readPromPct();
+        if (pctAfter !== null) {
+          filled.push(`prom_completion:${pctAfter}%`);
+          showHud(card.title_uk || 'Товар', `Заповненість Prom: ${pctAfter}%`, pctAfter >= 80 ? 'ok' : 'info');
+        }
+      } else if (pctBefore !== null) {
+        filled.push(`prom_completion:${pctBefore}%`);
+      }
+    }
 
     // Layer D (Part 2): 3-Attempt Save → Diagnose → Repair → Learn Loop
     const saveMode = String(settings.save_mode || 'draft');

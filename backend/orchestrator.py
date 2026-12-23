@@ -491,16 +491,14 @@ class BatchOrchestrator:
                         ("127.0.0.1" in u or "localhost" in u) for u in raw_input.raw_images
                     )
                     is_sandbox = "/sandbox/" in (settings.target_admin_url or "")
-                    # STRICT SINGLE-PRODUCT PHOTOS: if exact product page already gave >= 2 real photos,
-                    # NEVER run loose web image search (which pulls other variants like a flat plate)!
-                    allow_loose_img_search = (not is_sandbox) and len(raw_input.raw_images) < 2
+                    # prepare_product_images ONLY runs DuckDuckGo fallback if <2 raw_images actually downloaded!
                     return await prepare_product_images(
                         raw_images=raw_input.raw_images,
                         search_query=f"{raw_input.raw_title} {raw_input.sku}".strip(),
                         settings=settings,
                         product_key=f"b{batch_id}_p{t_pid}",
                         allow_local_for_tests=allow_local_img,
-                        search_enabled=allow_loose_img_search,
+                        search_enabled=not is_sandbox,
                     )
 
                 (local_imgs, remote_imgs), card = await asyncio.gather(
