@@ -4478,27 +4478,25 @@
         filledCount++;
         await sleep(110);
       } else if (r.kind === 'dropdown') {
-        // Snapshot DOM BEFORE clicking so we catch Prom.ua React portals (plain <div>/<span> with data-qaid, NO role="option"!)
+        // Snapshot ALL visible elements INCLUDING <input> BEFORE clicking so we NEVER touch existing form inputs (like Назва позиції)!
         const beforePortalNodes = new Set(
-          Array.from(document.querySelectorAll('div, span, li, label, button, [role="option"], [role="menuitem"]')).filter(isVisible)
+          Array.from(document.querySelectorAll('input, textarea, div, span, li, label, button, [role="option"], [role="menuitem"]')).filter(isVisible)
         );
+        const trigRect = r.el.getBoundingClientRect();
         highlightEl(r.el);
         clickLikeHuman(r.el);
-        await sleep(340);
+        await sleep(360);
 
-        // If a search input opened inside the dropdown/popover (even in a document.body portal!), type target value to filter!
-        const searchInp = queryAllDeep('input[type="text"], input[type="search"], input:not([type])').find(
-          (i) =>
-            i !== r.el &&
-            isVisible(i) &&
-            !coreElements.has(i) &&
-            !seenControls.has(i) &&
-            (!beforePortalNodes.has(i) ||
-              (!isOutsideMainForm(i) &&
-                /пошук|поиск|search|введіть|введите|фільтр|фильтр/i.test(
-                  `${i.placeholder || ''} ${i.getAttribute('aria-label') || ''} ${i.className || ''}`
-                )))
-        );
+        // ONLY accept a search <input> that NEWLY APPEARED after clicking r.el (and is NOT an existing form field!)
+        const searchInp = Array.from(document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')).find((i) => {
+          if (i === r.el || !isVisible(i) || coreElements.has(i) || seenControls.has(i)) return false;
+          if (beforePortalNodes.has(i)) return false;
+          if (i.closest && i.closest('#__cartoapp_live_hud, aside, nav, header')) return false;
+          const ir = i.getBoundingClientRect();
+          // Must be visually near the opened dropdown (within 520px vertically)
+          if (Math.abs(ir.top - trigRect.top) > 520) return false;
+          return true;
+        });
         if (searchInp) {
           setSearchInputValue(searchInp, valStr);
           await sleep(450);
