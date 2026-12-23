@@ -8084,11 +8084,11 @@
       }
       await sleep(stepDelay);
 
-      // 8.1 👁 Vision check: on card #1, OR when script found 0 characteristics, OR when specs failed verification -> screenshot & fill via Vision!
-      // Once this domain+marketplace is verified in the session/memory AND script filled specs cleanly, skip redundant screenshots on cards #2+ for 10x speed!
+      // 8.1 👁 Vision check: skip if Prom/Rozetka Characteristics Engine already filled >= 3 specs cleanly!
       const domainKey = `${domain}|${marketplace}`;
       const alreadyVerifiedDomain = Boolean(
-        (window.__cartoAppDomainVerified && window.__cartoAppDomainVerified[domainKey]) ||
+        promSpecsCount >= 3 ||
+          (window.__cartoAppDomainVerified && window.__cartoAppDomainVerified[domainKey]) ||
           (lessonsApplied.length >= 2 && (window.__cartoAppUnverifiedSpecs || []).length === 0)
       );
       if (specsMode === 'auto_vision' && visionOn) {
@@ -8123,7 +8123,12 @@
       await sleep(stepDelay);
     }
 
-    // 11. Keywords / Пошукові запити (UK + RU, 20–30 tag chips via Enter + comma fallback)
+    // 10.5. Photos (upload BEFORE keywords so an Enter keypress in tag input can never skip photo upload!)
+    if (settings.fill_photos !== false && photos.length > 0 && !filled.includes('photos')) {
+      await uploadPhotosOnce(card, photos, jobId, filled, warnings);
+    }
+
+    // 11. Keywords / Пошукові запити (UK + RU, 20–30 tag chips via Enter + comma fallback, with form-submit guard!)
     if (settings.fill_keywords !== false && !filled.includes('keywords')) {
       const kwListUk = (Array.isArray(card.keywords_uk)
         ? card.keywords_uk
@@ -8142,7 +8147,7 @@
         .slice(0, 30);
 
       const kwMatchRx = /(keyword|пошуков|поисков|ключ|тег|\btags?\b|хештег|hashtag|для\s*пошуку|додайте\s*не\s*менше\s*8\s*запит|добавьте\s*не\s*менее\s*8\s*запрос)/i;
-      const kwCandidates = queryAllDeep('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]), textarea').filter(
+      let kwCandidates = queryAllDeep('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="submit"]):not([type="button"]), textarea').filter(
         (el) => {
           if (!isVisible(el) || el.disabled || el.readOnly || isOutsideMainForm(el) || coreElements.has(el)) return false;
           const blob = `${getFieldContext(el)} ${el.placeholder || ''}`;
@@ -8150,6 +8155,41 @@
           return kwMatchRx.test(blob);
         }
       );
+
+      // Prom.ua label-walker fallback: locate `Пошукові запити (Українська)` & `Пошукові запити (Російська)` even when <input> has no placeholder!
+      if (kwCandidates.length < 2) {
+        const kwHeadings = queryAllDeep('label, div, span, p, h4').filter((el) => {
+          if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 3) return false;
+          const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          return /^(пошукові\s*запити|поисковые\s*запросы)\s*(\(.*\))?\s*\??$/i.test(t);
+        });
+        for (const h of kwHeadings) {
+          let box = h.parentElement;
+          for (let up = 0; up < 3 && box && box !== document.body; up++) {
+            let inp = Array.from(
+              box.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea, [contenteditable="true"]')
+            ).find((el) => isVisible(el) && !el.disabled && !coreElements.has(el));
+            if (!inp) {
+              // Click Prom's tag wrapper box ("Додайте не менше 8 запитів...") to mount/focus its hidden <input>
+              const phBox = Array.from(box.querySelectorAll('div, span')).find(
+                (n) => isVisible(n) && /додайте\s*не\s*менше|добавьте\s*не\s*менее/i.test((n.innerText || '').trim())
+              );
+              if (phBox) {
+                clickLikeHuman(phBox);
+                await sleep(220);
+                inp = Array.from(
+                  box.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]), textarea, [contenteditable="true"]')
+                ).find((el) => isVisible(el) && !el.disabled && !coreElements.has(el));
+              }
+            }
+            if (inp && !kwCandidates.includes(inp)) {
+              kwCandidates.push(inp);
+              break;
+            }
+            box = box.parentElement;
+          }
+        }
+      }
 
       async function enterKeywordsIntoField(el, list, tagName) {
         if (!el || !list.length) return;
@@ -8165,42 +8205,54 @@
             inTagContainer ||
             /(enter|тег|ключ|хештег|hashtag|додайте\s*не\s*менше|додайте\s*тег|введіть\s*тег)/i.test(kwPh));
 
-        highlightEl(el);
-        if (looksLikeChipInput) {
-          const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
-          const dispatchEnter = (target) => {
-            const evOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
-            target.dispatchEvent(new win.KeyboardEvent('keydown', evOpts));
-            target.dispatchEvent(new win.KeyboardEvent('keypress', evOpts));
-            target.dispatchEvent(new win.KeyboardEvent('keyup', evOpts));
-          };
+        // Guard <form> submit during keyword entry so pressing Enter NEVER accidentally submits/exits the product page!
+        const parentForm = el.closest && el.closest('form');
+        const blockAccidentalSubmit = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+        };
+        if (parentForm) parentForm.addEventListener('submit', blockAccidentalSubmit, true);
 
-          setSearchInputValue(el, list[0]);
-          await sleep(80);
-          dispatchEnter(el);
-          await sleep(160);
+        try {
+          highlightEl(el);
+          if (looksLikeChipInput) {
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+            const dispatchEnter = (target) => {
+              const evOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+              target.dispatchEvent(new win.KeyboardEvent('keydown', evOpts));
+              target.dispatchEvent(new win.KeyboardEvent('keypress', evOpts));
+              target.dispatchEvent(new win.KeyboardEvent('keyup', evOpts));
+            };
 
-          if (String(el.value || '').trim() === '') {
-            let chipsAdded = 1;
-            for (const kw of list.slice(1)) {
-              setSearchInputValue(el, kw);
-              await sleep(55);
-              dispatchEnter(el);
-              await sleep(90);
-              chipsAdded++;
+            setSearchInputValue(el, list[0]);
+            await sleep(80);
+            dispatchEnter(el);
+            await sleep(160);
+
+            if (String(el.value || '').trim() === '') {
+              let chipsAdded = 1;
+              for (const kw of list.slice(1)) {
+                setSearchInputValue(el, kw);
+                await sleep(55);
+                dispatchEnter(el);
+                await sleep(90);
+                chipsAdded++;
+              }
+              coreElements.add(el);
+              filled.push(tagName);
+              filled.push(`${tagName}_chips:${chipsAdded}`);
+            } else {
+              setNativeValue(el, list.join(', '));
+              coreElements.add(el);
+              filled.push(tagName);
             }
-            coreElements.add(el);
-            filled.push(tagName);
-            filled.push(`${tagName}_chips:${chipsAdded}`);
           } else {
             setNativeValue(el, list.join(', '));
             coreElements.add(el);
             filled.push(tagName);
           }
-        } else {
-          setNativeValue(el, list.join(', '));
-          coreElements.add(el);
-          filled.push(tagName);
+        } finally {
+          if (parentForm) parentForm.removeEventListener('submit', blockAccidentalSubmit, true);
         }
       }
 
@@ -8217,8 +8269,8 @@
       }
     }
 
-    // 12. Photos (STRICTLY ONCE per card)
-    if (settings.fill_photos !== false && photos.length > 0) {
+    // 12. Photos fallback (if not already uploaded in Step 10.5)
+    if (settings.fill_photos !== false && photos.length > 0 && !filled.includes('photos')) {
       await uploadPhotosOnce(card, photos, jobId, filled, warnings);
     }
 
