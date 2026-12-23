@@ -2009,7 +2009,7 @@ class GeminiCardEngine:
         """
         if card.title_uk and (not card.title_ru.strip() or _looks_impure_russian(card.title_ru)):
             tr_title = await self.translate_text(
-                card.title_uk, "ru", is_html=False, prefer_gemini=False
+                card.title_uk, "ru", is_html=False, prefer_gemini=True
             )
             cleaned_ru_title = clean_title(tr_title, settings) or _translate_uk_to_ru(card.title_uk)
             if _has_ukrainian_letters(cleaned_ru_title):
@@ -2021,7 +2021,7 @@ class GeminiCardEngine:
                 not card.description_ru.strip() or _looks_impure_russian(card.description_ru)
             ):
                 tr_desc = await self.translate_text(
-                    card.description_uk, "ru", is_html=False, prefer_gemini=False
+                    card.description_uk, "ru", is_html=False, prefer_gemini=True
                 )
                 if _has_ukrainian_letters(tr_desc):
                     tr_desc = _translate_uk_to_ru(tr_desc)
@@ -2031,7 +2031,7 @@ class GeminiCardEngine:
                 not card.description_html_ru.strip() or _looks_impure_russian(card.description_html_ru)
             ):
                 tr_html = await self.translate_text(
-                    card.description_html_uk, "ru", is_html=True, prefer_gemini=False
+                    card.description_html_uk, "ru", is_html=True, prefer_gemini=True
                 )
                 if _has_ukrainian_letters(tr_html):
                     tr_html = _translate_html_uk_to_ru(tr_html)
@@ -3481,6 +3481,23 @@ class GeminiCardEngine:
         )
         for cfo, val in matched_pairs:
             if val and cfo.field_id:
+                if (
+                    cfo.field_type == "number"
+                    and re.search(r"(?:^|[\s(])(?:мм|mm)(?:$|[\s),])", cfo.label.lower())
+                ):
+                    m_cm = re.search(r"(-?\d+(?:[.,]\d+)?)", str(val))
+                    if m_cm:
+                        raw_f = float(m_cm.group(1).replace(",", "."))
+                        is_from_cm = bool(re.search(r"(?:см|cm)\b", str(val).lower())) or (
+                            isinstance(dims, dict)
+                            and any(
+                                dims.get(dk) is not None and abs(float(dims[dk]) - raw_f) < 0.01
+                                for dk in ("length_cm", "width_cm", "height_cm")
+                            )
+                        )
+                        if is_from_cm:
+                            mm_f = raw_f * 10.0
+                            val = str(int(round(mm_f))) if abs(mm_f - round(mm_f)) < 0.01 else str(round(mm_f, 2))
                 result[cfo.field_id] = val
 
         # Multi-color enhancement: when card has 2+ colors (e.g. Синій + Білий), return ALL matching options
@@ -3703,14 +3720,23 @@ class GeminiCardEngine:
                 if ("nfc" in lbl_low and "nfc" in low_blob) or ("qr" in lbl_low and "qr" in low_blob):
                     result[cfo.field_id] = "true"
             elif cfo.field_type in ("text", "number"):
-                # Numeric dimension direct hits
+                # Numeric dimension direct hits (convert cm -> mm automatically when field asks for мм!)
                 if isinstance(dims, dict):
-                    if ("довжин" in lbl_low or "длин" in lbl_low) and dims.get("length_cm") is not None:
-                        result[cfo.field_id] = str(dims["length_cm"])
+                    is_mm = bool(re.search(r"(?:^|[\s(])(?:мм|mm)(?:$|[\s),])", f"{cfo.label.lower()} {lbl_low}"))
+                    mult = 10.0 if is_mm else 1.0
+
+                    def _fmt_dim(val: Any) -> str:
+                        f = float(val) * mult
+                        return str(int(round(f))) if abs(f - round(f)) < 0.01 else str(round(f, 2))
+
+                    if ("діаметр" in lbl_low or "диаметр" in lbl_low) and dims.get("width_cm") is not None:
+                        result[cfo.field_id] = _fmt_dim(dims["width_cm"])
+                    elif ("довжин" in lbl_low or "длин" in lbl_low) and dims.get("length_cm") is not None:
+                        result[cfo.field_id] = _fmt_dim(dims["length_cm"])
                     elif "ширин" in lbl_low and dims.get("width_cm") is not None:
-                        result[cfo.field_id] = str(dims["width_cm"])
+                        result[cfo.field_id] = _fmt_dim(dims["width_cm"])
                     elif ("висот" in lbl_low or "высот" in lbl_low or "товщин" in lbl_low or "толщин" in lbl_low) and dims.get("height_cm") is not None:
-                        result[cfo.field_id] = str(dims["height_cm"])
+                        result[cfo.field_id] = _fmt_dim(dims["height_cm"])
                     elif ("ваг" in lbl_low or "вес" in lbl_low) and dims.get("weight_kg") is not None:
                         result[cfo.field_id] = str(dims["weight_kg"])
                 if cfo.field_id not in result:
@@ -3756,22 +3782,25 @@ class GeminiCardEngine:
             )
 
         if unfilled_descriptors:
+            sku_info = str(card.get("sku") or "").strip()
             prompt = (
-                f"Ти асистент заповнення характеристик товару на маркетплейсі {marketplace.upper()}.\n"
+                f"Ти експерт із заповнення характеристик товарів на маркетплейсах {marketplace.upper()} / Rozetka.\n"
                 f"Товар: {title_uk}\n"
+                f"Код/Артикул: {sku_info}\n"
                 f"Бренд: {brand}, Країна: {country}\n"
-                f"Опис: {desc_uk[:500]}\n"
-                f"Характеристики товару: {json.dumps(enriched_specs, ensure_ascii=False)}\n"
-                f"Габарити: {json.dumps(dims, ensure_ascii=False)}\n\n"
-                f"Незаповнені поля форми:\n{json.dumps(unfilled_descriptors[:30], ensure_ascii=False)}\n\n"
+                f"Опис: {desc_uk[:650]}\n"
+                f"Відомі характеристики товару: {json.dumps(enriched_specs, ensure_ascii=False)}\n"
+                f"Габарити (см/кг): {json.dumps(dims, ensure_ascii=False)}\n\n"
+                f"Незаповнені характеристики категорії на сторінці:\n{json.dumps(unfilled_descriptors[:45], ensure_ascii=False)}\n\n"
                 "Поверни JSON формату {\"<key поля>\": \"<значення>\"}.\n"
-                "СУВОРЕ ПРАВИЛО БЕЗ ВИГАДОК:\n"
-                "1) Заповнюй ТІЛЬКИ ті характеристики, для яких у назві, описі, габаритах чи характеристиках товару є реальне фактичне підтвердження.\n"
-                "2) НІКОЛИ не вигадуй значення (гарантію, вагу, бренд, матеріал, колір, штрихкод, MPN тощо), якщо цієї інформації немає в даних товару — просто ПРОПУСТИ (не включай у JSON) таке поле!\n"
-                "3) Якщо у поля є непорожній список options — обирай ТІЛЬКИ точне значення з options.\n"
-                "4) Для checkbox повертай \"true\" або \"false\" лише якщо це прямо підтверджено фактами товару."
+                "ПРАВИЛА:\n"
+                "1) Використовуй точні дані з назви, коду/артикулу, опису, габаритів та реальні технічні властивості САМЕ ЦЬОГО товару!\n"
+                "2) Заповни МАКСИМУМ реальних характеристик (Виробник, Тип, Форма, Матеріал, Колір, Діаметр/Довжина/Ширина/Висота в мм, Об'єм в мл, Кількість в наборі, Підходить для посудомийки/мікрохвильовки/холодильника/морозилки — «Так» або «Ні», Країна виробник тощо).\n"
+                "3) Для числових полів повертай ТІЛЬКИ число (у потрібній одиниці: мм = см*10, мл, шт) без тексту і в межах допустимого діапазону.\n"
+                "4) Якщо у поля є непорожній список options — обирай ТІЛЬКИ точне значення з options.\n"
+                "5) Пропускай поле (не включай у JSON) ТІЛЬКИ якщо воно зовсім не стосується цього товару (напр. тематика малюнка для однотонної тарілки) або про нього реально немає достовірної інформації."
             )
-            ai_vals = await self._request_json_with_rotation(prompt, timeout_sec=10.0)
+            ai_vals = await self._request_json_with_rotation(prompt, timeout_sec=22.0)
             if isinstance(ai_vals, dict):
                 label_to_key = {m["label"]: k for k, m in field_meta_by_key.items()}
                 for raw_k, raw_v in ai_vals.items():

@@ -354,7 +354,6 @@ class BatchOrchestrator:
                         best_scraped_url = ""
                         best_scraped_score = 0
                         fallback_donor_price: float | None = None
-                        extra_matched_images: list[str] = []
 
                         for cand_url in found_urls[:5]:
                             try:
@@ -388,18 +387,14 @@ class BatchOrchestrator:
                                     )
                                     if sc_fb >= 6:
                                         sc_match = min(sc_fb, 18)
-                                if sc_match >= 10 and scraped_web.raw_images:
-                                    for im_u in scraped_web.raw_images:
-                                        if im_u not in extra_matched_images:
-                                            extra_matched_images.append(im_u)
                                 if sc_match > best_scraped_score:
                                     best_scraped_score = sc_match
                                     best_scraped = scraped_web
                                     best_scraped_url = cand_url
-                                # Stop early ONLY when we have exact match + enough photos for max_photos + real price!
+                                # Stop early when we have an exact match with photos and real price
                                 if (
                                     sc_match >= 20
-                                    and len(scraped_web.raw_images) >= settings.max_photos
+                                    and len(scraped_web.raw_images) >= 2
                                     and scraped_web.raw_price is not None
                                     and float(scraped_web.raw_price) > 0
                                 ):
@@ -424,9 +419,11 @@ class BatchOrchestrator:
                                 merged_specs = dict(best_scraped.raw_specs)
                                 merged_specs.update(raw_input.raw_specs)
                                 raw_input.raw_specs = merged_specs
-                            merged_imgs = [*raw_input.raw_images, *(best_scraped.raw_images or []), *extra_matched_images]
-                            if merged_imgs:
-                                raw_input.raw_images = list(dict.fromkeys(merged_imgs))
+                            # STRICT SINGLE-PRODUCT PHOTOS: ONLY take photos from THIS exact best_scraped page!
+                            if best_scraped.raw_images:
+                                raw_input.raw_images = list(
+                                    dict.fromkeys([*raw_input.raw_images, *best_scraped.raw_images])
+                                )
                             price_note = f", ціна: {raw_input.raw_price:.0f} ₴" if raw_input.raw_price else ""
                             self.db.add_batch_log(
                                 batch_id,
@@ -494,13 +491,16 @@ class BatchOrchestrator:
                         ("127.0.0.1" in u or "localhost" in u) for u in raw_input.raw_images
                     )
                     is_sandbox = "/sandbox/" in (settings.target_admin_url or "")
+                    # STRICT SINGLE-PRODUCT PHOTOS: if exact product page already gave >= 2 real photos,
+                    # NEVER run loose web image search (which pulls other variants like a flat plate)!
+                    allow_loose_img_search = (not is_sandbox) and len(raw_input.raw_images) < 2
                     return await prepare_product_images(
                         raw_images=raw_input.raw_images,
                         search_query=f"{raw_input.raw_title} {raw_input.sku}".strip(),
                         settings=settings,
                         product_key=f"b{batch_id}_p{t_pid}",
                         allow_local_for_tests=allow_local_img,
-                        search_enabled=not is_sandbox,
+                        search_enabled=allow_loose_img_search,
                     )
 
                 (local_imgs, remote_imgs), card = await asyncio.gather(

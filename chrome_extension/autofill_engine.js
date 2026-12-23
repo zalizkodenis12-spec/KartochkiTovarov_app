@@ -4168,6 +4168,291 @@
     return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
   }
 
+  /**
+   * Prom.ua / Rozetka Category Characteristics Engine v4.4:
+   * 1. Expands collapsed `> Основні` accordion inside `Характеристики категорії` (strictly ignoring `Користувацькі характеристики`).
+   * 2. Scans ALL rows of the 2 Prom/Rozetka types:
+   *    - Type 1 (`Оберіть значення` dropdown, with optional live search input)
+   *    - Type 2 (`Вкажіть число` numeric input, with optional `від X до Y` range clamping)
+   * 3. Sends ALL row labels in 1 batch to `FILL_CHARACTERISTICS` (Gemini + deterministic specs/dimensions).
+   * 4. Fills EVERY matched row cleanly top-to-bottom!
+   */
+  async function fillPromCategoryCharacteristics(card, marketplace, coreElements, filled) {
+    // 1. Find the `Характеристики категорії` card (NOT `Користувацькі характеристики`!)
+    const headingEl = queryAllDeep('h1, h2, h3, h4, div, span').find((el) => {
+      if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 3) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return /^(характеристики\s*категорії|характеристики\s*категории|характеристики\s*товару|характеристики\s*товара)\s*\??$/i.test(t);
+    });
+    if (!headingEl) return 0;
+
+    let specCard = headingEl.parentElement;
+    for (let up = 0; up < 4 && specCard && specCard !== document.body; up++) {
+      const txt = (specCard.innerText || '').toLowerCase();
+      if (txt.includes('основні') || txt.includes('основные') || txt.includes('оберіть значення') || txt.includes('вкажіть число')) {
+        // Make sure we didn't walk too high into the whole form containing `Користувацькі характеристики` + `Габаритні розміри`
+        if (txt.includes('габаритні розміри') && up > 0) {
+          specCard = headingEl.parentElement;
+        }
+        break;
+      }
+      specCard = specCard.parentElement;
+    }
+    if (!specCard) return 0;
+
+    // 2. Expand collapsed `> Основні` accordion if characteristic controls aren't visible yet
+    const hasVisibleControls = () =>
+      Array.from(specCard.querySelectorAll('input, button, [role="combobox"], [role="button"], div, span')).some((el) => {
+        if (!isVisible(el)) return false;
+        const ph = String(el.getAttribute('placeholder') || '');
+        const tx = (el.innerText || '').trim();
+        return /вкажіть\s*число|укажите\s*число/i.test(ph) || /^(оберіть\s*значення|выберите\s*значение)$/i.test(tx);
+      });
+
+    if (!hasVisibleControls()) {
+      const toggleEl = Array.from(specCard.querySelectorAll('button, a, div, span')).find((el) => {
+        if (!isVisible(el) || el.children.length > 3) return false;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^(?:[>›▸▶⌄▾]?\s*)?(основні|основные)$/i.test(t);
+      });
+      if (toggleEl) {
+        highlightEl(toggleEl);
+        clickLikeHuman(toggleEl);
+        await sleep(600);
+      }
+    }
+
+    // 3. Collect ALL Type 1 (`Оберіть значення` dropdown) & Type 2 (`Вкажіть число` numeric) rows
+    const rows = [];
+    const seenControls = new Set();
+
+    function extractRowLabel(ctrlEl) {
+      let cur = ctrlEl.parentElement;
+      for (let up = 0; up < 5 && cur && cur !== specCard && cur !== document.body; up++) {
+        // Look for left-side sibling/label text inside the row
+        const cands = Array.from(cur.querySelectorAll('label, div, span, p')).filter((n) => {
+          if (n === ctrlEl || ctrlEl.contains(n) || n.contains(ctrlEl)) return false;
+          if (!isVisible(n) || n.children.length > 2) return false;
+          const t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!t || t.length < 2 || t.length > 85) return false;
+          if (/^(оберіть\s*значення|выберите\s*значение|вкажіть\s*число|укажите\s*число|введіть\s*число|введите\s*число|\+)$/i.test(t)) return false;
+          if (/^введіть\s*число\./i.test(t)) return false;
+          return true;
+        });
+        if (cands.length > 0) {
+          // Pick the leftmost visible text element (characteristic name is on the left column)
+          cands.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+          return (cands[0].innerText || cands[0].textContent || '').replace(/\s+/g, ' ').trim();
+        }
+        cur = cur.parentElement;
+      }
+      return '';
+    }
+
+    function extractNumericRange(ctrlEl) {
+      let cur = ctrlEl.parentElement;
+      for (let up = 0; up < 4 && cur && cur !== specCard; up++) {
+        const txt = (cur.innerText || cur.textContent || '').replace(/\s+/g, ' ');
+        const m = txt.match(/(?:від|от)\s*(-?\d+(?:[.,]\d+)?)\s*(?:до)\s*(-?\d+(?:[.,]\d+)?)/i);
+        if (m) {
+          return { min: parseFloat(m[1].replace(',', '.')), max: parseFloat(m[2].replace(',', '.')) };
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+
+    // Scan Type 2: Numeric inputs (`Вкажіть число`)
+    const numInputs = Array.from(
+      specCard.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])')
+    ).filter((el) => {
+      if (!isVisible(el) || el.disabled || el.readOnly || coreElements.has(el)) return false;
+      const ph = String(el.getAttribute('placeholder') || '');
+      return /вкажіть\s*число|укажите\s*число|введіть\s*число/i.test(ph) && !String(el.value || '').trim();
+    });
+    for (const inp of numInputs) {
+      const label = extractRowLabel(inp);
+      if (!label) continue;
+      seenControls.add(inp);
+      rows.push({
+        id: `prom_num_${rows.length}`,
+        kind: 'number',
+        el: inp,
+        label,
+        range: extractNumericRange(inp),
+      });
+    }
+
+    // Scan Type 1: Custom dropdown triggers (`Оберіть значення`)
+    const dropTriggers = Array.from(
+      specCard.querySelectorAll('button, [role="combobox"], [role="button"], input, div, span')
+    ).filter((el) => {
+      if (!isVisible(el) || coreElements.has(el) || seenControls.has(el)) return false;
+      if (el.tagName === 'INPUT') {
+        const ph = String(el.getAttribute('placeholder') || '');
+        return /^(оберіть\s*значення|выберите\s*значение)$/i.test(ph.trim()) && !String(el.value || '').trim();
+      }
+      if (el.children.length > 4) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return /^(оберіть\s*значення|выберите\s*значение)$/i.test(t);
+    });
+    // Keep only innermost trigger for each dropdown box
+    const cleanTriggers = dropTriggers.filter((el) => !dropTriggers.some((o) => o !== el && el.contains(o)));
+    for (const trig of cleanTriggers) {
+      const label = extractRowLabel(trig);
+      if (!label) continue;
+      seenControls.add(trig);
+      rows.push({
+        id: `prom_dd_${rows.length}`,
+        kind: 'dropdown',
+        el: trig,
+        label,
+        range: null,
+      });
+    }
+
+    if (rows.length === 0) return 0;
+
+    // Sort top-to-bottom visually
+    rows.sort((a, b) => a.el.getBoundingClientRect().top - b.el.getBoundingClientRect().top);
+
+    showHud(card.title_uk || 'Товар', `Аналізую ${rows.length} характеристик категорії через AI...`, 'info');
+
+    // 4. Ask Gemini ONCE for ALL discovered characteristics!
+    const fieldDescriptors = rows.map((r) => ({
+      id: r.id,
+      label: r.label,
+      type: r.kind === 'number' ? 'number' : 'combobox',
+      options: [],
+    }));
+    const aiResp = await askBackground({
+      type: 'FILL_CHARACTERISTICS',
+      card,
+      fields: fieldDescriptors,
+      marketplace,
+    });
+    const valuesMap = (aiResp && aiResp.values && typeof aiResp.values === 'object') ? aiResp.values : {};
+
+    const ukRuSynonyms = {
+      так: ['да', 'yes', 'є', 'есть'],
+      ні: ['нет', 'no', 'немає'],
+      кераміка: ['керамика', 'порцеляна', 'фарфор'],
+      бежевий: ['бежевый', 'кремовий', 'кремовый', 'пісочний'],
+      супова: ['суповая', 'глибока', 'глубокая', 'для супу', 'для супа'],
+      кругла: ['круглая', 'круглий'],
+      китай: ['china', 'кнр'],
+      україна: ['украина', 'ukraine'],
+      новий: ['новый', 'нове', 'новое'],
+    };
+
+    function matchDropdownOption(optEls, targetVal) {
+      const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const tv = norm(targetVal);
+      if (!tv) return null;
+      const alts = [tv, ...(ukRuSynonyms[tv] || [])];
+      // Exact match
+      for (const a of alts) {
+        const hit = optEls.find((el) => norm(el.innerText || el.textContent) === a);
+        if (hit) return hit;
+      }
+      // StartsWith match
+      for (const a of alts) {
+        if (a.length < 3) continue;
+        const hit = optEls.find((el) => norm(el.innerText || el.textContent).startsWith(a));
+        if (hit) return hit;
+      }
+      // Includes match
+      for (const a of alts) {
+        if (a.length < 3) continue;
+        const hit = optEls.find((el) => norm(el.innerText || el.textContent).includes(a));
+        if (hit) return hit;
+      }
+      return null;
+    }
+
+    let filledCount = 0;
+
+    // 5. Fill EVERY characteristic row cleanly top-to-bottom!
+    for (const r of rows) {
+      const rawVal = valuesMap[r.id] !== undefined ? valuesMap[r.id] : valuesMap[r.label];
+      if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
+      const valStr = String(rawVal).trim();
+
+      if (r.kind === 'number') {
+        const mNum = valStr.replace(',', '.').match(/-?\d+(?:\.\d+)?/);
+        if (!mNum) continue;
+        let num = parseFloat(mNum[0]);
+        if (Number.isNaN(num)) continue;
+        // Auto-convert cm -> mm when Prom/Rozetka field is in (мм) and value says см/cm
+        if (/(?:^|[\s(])(?:мм|mm)(?:$|[\s),])/i.test(r.label) && /(?:см|cm)\b/i.test(valStr)) {
+          num *= 10;
+        }
+        if (r.range) {
+          if (num < r.range.min) num = r.range.min;
+          if (num > r.range.max) num = r.range.max;
+        }
+        const finalNum = Number.isInteger(num) ? String(num) : String(Math.round(num * 100) / 100);
+        highlightEl(r.el);
+        setNativeValue(r.el, finalNum);
+        coreElements.add(r.el);
+        filled.push(`spec:${r.label}=${finalNum}`);
+        filledCount++;
+        await sleep(110);
+      } else if (r.kind === 'dropdown') {
+        highlightEl(r.el);
+        clickLikeHuman(r.el);
+        await sleep(300);
+
+        // If a search input opened inside the dropdown/popover, type target value to filter!
+        const searchInp = queryAllDeep('input[type="text"], input[type="search"], input:not([type])').find(
+          (i) =>
+            i !== r.el &&
+            isVisible(i) &&
+            !coreElements.has(i) &&
+            !isOutsideMainForm(i) &&
+            !seenControls.has(i) &&
+            /пошук|поиск|search|введіть|введите|фільтр|фильтр/i.test(
+              `${i.placeholder || ''} ${i.getAttribute('aria-label') || ''} ${i.className || ''}`
+            )
+        );
+        if (searchInp) {
+          setSearchInputValue(searchInp, valStr);
+          await sleep(420);
+        }
+
+        // Collect visible options inside open listbox/dropdown menu/portal
+        const popupOpts = queryAllDeep(
+          '[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], [role="option"], [class*="dropdown" i] li, [class*="menu" i] li, [class*="select" i] li, [class*="option" i]'
+        ).filter((el) => {
+          if (el === r.el || el.contains(r.el) || !isVisible(el) || isOutsideMainForm(el)) return false;
+          if (el.children && el.children.length > 3) return false;
+          const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          return t.length >= 1 && t.length <= 90 && !/^(оберіть\s*значення|выберите\s*значение)$/i.test(t);
+        });
+
+        const optHit = matchDropdownOption(popupOpts, valStr);
+        if (optHit) {
+          clickLikeHuman(optHit);
+          coreElements.add(r.el);
+          filled.push(`spec:${r.label}=${valStr}`);
+          filledCount++;
+          await sleep(220);
+        } else {
+          // Close dropdown cleanly without hanging
+          try {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+          } catch (_e) {}
+          await sleep(120);
+        }
+      }
+    }
+
+    if (filledCount > 0) {
+      showHud(card.title_uk || 'Товар', `✓ Заповнено ${filledCount} із ${rows.length} характеристик категорії`, 'info');
+    }
+    return filledCount;
+  }
+
   async function fillDynamicCharacteristics(card, marketplace, coreElements, filled, onlyEmpty = false, preRubricControls = null, warnings = null) {
     const entries = findCharacteristicControls(coreElements, preRubricControls);
     if (entries.length === 0) return 0;
@@ -7693,12 +7978,18 @@
       }
     }
 
-    // 8. ALL Dynamic Category Filters / Characteristics (AI FILL_CHARACTERISTICS + React dropdowns + strict no-fake-data)
+    // 8. ALL Dynamic Category Filters / Characteristics (Prom/Rozetka Accordion + AI FILL_CHARACTERISTICS + React dropdowns)
     if (settings.fill_specs !== false && specsMode !== 'manual') {
       await fillConditionButtons(card, coreElements, filled);
       await fillStandaloneBrandIfNeeded(card, marketplace, coreElements, filled);
       await fillShafaFastHelpers(card, filled, coreElements);
-      const filledSpecsCount = await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls, warnings);
+      let promSpecsCount = 0;
+      if (marketplace === 'prom' || marketplace === 'bigl' || marketplace === 'rozetka') {
+        promSpecsCount = await fillPromCategoryCharacteristics(card, marketplace, coreElements, filled);
+      }
+      const filledSpecsCount =
+        promSpecsCount +
+        (await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls, warnings));
       if (card.packaging_type && !filled.includes('packaging_type')) {
         await fillPackagingType(card, document, coreElements, filled);
       }
