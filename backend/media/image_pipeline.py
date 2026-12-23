@@ -711,8 +711,8 @@ async def prepare_product_images(
                 break
             await _try_candidate(item)
 
-        # Priority 2: DuckDuckGo Images fallback if fewer than min(2, settings.max_photos)
-        min_desired = min(2, settings.max_photos)
+        # Priority 2: DuckDuckGo Images fallback if fewer than min(3, settings.max_photos)
+        min_desired = min(3, settings.max_photos)
         clean_query = (search_query or "").strip()
         if (
             len(local_file_paths) < min_desired

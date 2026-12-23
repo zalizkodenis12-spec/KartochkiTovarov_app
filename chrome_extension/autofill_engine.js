@@ -4210,47 +4210,94 @@
    * 4. Fills EVERY matched row cleanly top-to-bottom!
    */
   async function fillPromCategoryCharacteristics(card, marketplace, coreElements, filled) {
-    // 1. Find the `Характеристики категорії` card (NOT `Користувацькі характеристики`!)
-    const headingEl = queryAllDeep('h1, h2, h3, h4, div, span').find((el) => {
-      if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 3) return false;
+    // Helper: checks if an element is an exact `Основні` accordion toggle (NOT the subtitle "Основні характеристики товару...")
+    const isExactOsnovniToggle = (el) => {
+      if (!el || !isVisible(el) || el.children.length > 3) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return /^(характеристики\s*категорії|характеристики\s*категории|характеристики\s*товару|характеристики\s*товара)\s*\??$/i.test(t);
-    });
-    if (!headingEl) return 0;
+      return /^(?:[>›▸▶⌄▾∨v]?\s*)?(основні|основные)$/i.test(t);
+    };
 
-    let specCard = headingEl.parentElement;
-    for (let up = 0; up < 4 && specCard && specCard !== document.body; up++) {
-      const txt = (specCard.innerText || '').toLowerCase();
-      if (txt.includes('основні') || txt.includes('основные') || txt.includes('оберіть значення') || txt.includes('вкажіть число')) {
-        // Make sure we didn't walk too high into the whole form containing `Користувацькі характеристики` + `Габаритні розміри`
-        if (txt.includes('габаритні розміри') && up > 0) {
-          specCard = headingEl.parentElement;
+    const hasPromSpecControlsIn = (root) => {
+      if (!root || !root.querySelectorAll) return false;
+      return Array.from(root.querySelectorAll('input, button, [role="combobox"], [role="button"], div, span')).some((el) => {
+        if (!isVisible(el)) return false;
+        if (el.tagName === 'INPUT') {
+          const ph = String(el.getAttribute('placeholder') || '');
+          return /вкажіть\s*число|укажите\s*число|оберіть\s*значення|выберите\s*значение/i.test(ph);
         }
-        break;
+        if (el.children.length > 4) return false;
+        const tx = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        return /^(оберіть\s*значення|выберите\s*значение)$/i.test(tx);
+      });
+    };
+
+    const findSpecCard = () => {
+      // 1. Find the `Характеристики категорії` heading
+      const headingEl = queryAllDeep('h1, h2, h3, h4, div, span').find((el) => {
+        if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 4) return false;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^(характеристики\s*категорії|характеристики\s*категории|характеристики\s*товару|характеристики\s*товара)\s*\??$/i.test(t);
+      });
+      if (headingEl) {
+        let cur = headingEl.parentElement;
+        for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
+          const txt = (cur.innerText || '').toLowerCase();
+          // NEVER stop at header/subtitle div; require ACTUAL controls OR exact `Основні` toggle inside cur!
+          const hasToggle = Array.from(cur.querySelectorAll('a, button, div, span')).some(isExactOsnovniToggle);
+          const hasCtrls = hasPromSpecControlsIn(cur);
+          if ((hasToggle || hasCtrls) && !txt.includes('опис позиції') && !txt.includes('назва позиції')) {
+            return cur;
+          }
+          cur = cur.parentElement;
+        }
       }
-      specCard = specCard.parentElement;
+      // 2. Fallback: find exact `Основні` toggle directly and walk up 1-3 levels
+      const directToggle = queryAllDeep('a, button, div, span').find((el) => !isOutsideMainForm(el) && isExactOsnovniToggle(el));
+      if (directToggle) {
+        let cur = directToggle.parentElement;
+        for (let up = 0; up < 4 && cur && cur !== document.body; up++) {
+          const txt = (cur.innerText || '').toLowerCase();
+          if (hasPromSpecControlsIn(cur) && !txt.includes('опис позиції')) return cur;
+          if ((txt.includes('характеристики категорії') || txt.includes('характеристики категории')) && !txt.includes('опис позиції')) {
+            return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return directToggle.parentElement;
+      }
+      return null;
+    };
+
+    // Wait up to 4.5s for Prom.ua AJAX to finish mounting `Характеристики категорії` after category click!
+    let specCard = null;
+    const waitMountEnd = Date.now() + 4500;
+    while (Date.now() < waitMountEnd) {
+      specCard = findSpecCard();
+      if (specCard) break;
+      await sleep(300);
     }
     if (!specCard) return 0;
 
-    // 2. Expand collapsed `> Основні` accordion if characteristic controls aren't visible yet
-    const hasVisibleControls = () =>
-      Array.from(specCard.querySelectorAll('input, button, [role="combobox"], [role="button"], div, span')).some((el) => {
-        if (!isVisible(el)) return false;
-        const ph = String(el.getAttribute('placeholder') || '');
-        const tx = (el.innerText || '').trim();
-        return /вкажіть\s*число|укажите\s*число/i.test(ph) || /^(оберіть\s*значення|выберите\s*значение)$/i.test(tx);
-      });
+    try {
+      specCard.scrollIntoView({ behavior: 'instant', block: 'start' });
+      await sleep(250);
+    } catch (_e) {}
 
-    if (!hasVisibleControls()) {
-      const toggleEl = Array.from(specCard.querySelectorAll('button, a, div, span')).find((el) => {
-        if (!isVisible(el) || el.children.length > 3) return false;
-        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-        return /^(?:[>›▸▶⌄▾]?\s*)?(основні|основные)$/i.test(t);
-      });
+    // 2. Expand collapsed `> Основні` accordion if characteristic controls aren't visible yet
+    if (!hasPromSpecControlsIn(specCard)) {
+      const toggleCands = Array.from(specCard.querySelectorAll('a, button, div, span')).filter(isExactOsnovniToggle);
+      // ALWAYS pick the innermost clickable element (<a>/<button>/<span>), NEVER an outer wrapper <div>!
+      const innerToggles = toggleCands.filter((el) => !toggleCands.some((o) => o !== el && el.contains(o)));
+      const toggleEl =
+        innerToggles.find((el) => el.tagName === 'A' || el.tagName === 'BUTTON') || innerToggles[0] || toggleCands[0];
       if (toggleEl) {
         highlightEl(toggleEl);
         clickLikeHuman(toggleEl);
-        await sleep(600);
+        const expandEnd = Date.now() + 2500;
+        while (Date.now() < expandEnd) {
+          await sleep(250);
+          if (hasPromSpecControlsIn(specCard)) break;
+        }
       }
     }
 
