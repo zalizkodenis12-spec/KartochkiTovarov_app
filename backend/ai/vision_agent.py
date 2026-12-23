@@ -215,9 +215,9 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
     # For interactive agent_goal / fix_errors, use the smarter primary_model (gemini-3.8-flash) FIRST
     # so it accurately sees empty fields and clicks the right controls instead of hallucinating "done"!
     order = (
-        (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite")
+        (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite")
         if prefer_smart
-        else ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash-lite")
+        else ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite")
     )
     for m in order:
         if m and m not in fallback_chain:
@@ -274,7 +274,7 @@ async def run_vision_step(
     goal: str = "",
     history: list[str] | None = None,
     viewport: dict[str, Any] | None = None,
-    timeout_sec: float = 28.0,
+    timeout_sec: float = 40.0,
 ) -> dict[str, Any]:
     b64 = (screenshot_b64 or "").split(",", 1)[-1]
     try:

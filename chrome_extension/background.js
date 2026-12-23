@@ -1397,17 +1397,31 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       try {
         const tab = _sender && _sender.tab;
         if (!tab || !tab.id) throw new Error('Невідома вкладка для скріншоту.');
-        if (!tab.active) {
-          await chrome.tabs.update(tab.id, { active: true });
-          await sleep(350);
-        }
+        try {
+          if (tab.windowId) {
+            await chrome.windows.update(tab.windowId, { focused: true });
+          }
+          if (!tab.active) {
+            await chrome.tabs.update(tab.id, { active: true });
+            await sleep(350);
+          }
+        } catch (_e) {}
         const wait = 650 - (Date.now() - lastVisionCaptureTs);
         if (wait > 0) await sleep(wait); // Chrome limit: max 2 captures / sec
         lastVisionCaptureTs = Date.now();
-        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
-          format: 'jpeg',
-          quality: Math.max(35, Math.min(85, Number(msg.quality) || 62)),
-        });
+        let dataUrl = '';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+              format: 'jpeg',
+              quality: Math.max(35, Math.min(85, Number(msg.quality) || 62)),
+            });
+            if (dataUrl) break;
+          } catch (capErr) {
+            if (attempt === 1) throw capErr;
+            await sleep(600);
+          }
+        }
         sendResponse({ ok: true, screenshot_b64: String(dataUrl || '').split(',')[1] || '' });
       } catch (err) {
         sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });

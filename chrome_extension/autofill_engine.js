@@ -1351,12 +1351,45 @@
     if (!editorEl) return false;
     if (editorEl.tagName === 'IFRAME') {
       try {
-        const doc = editorEl.contentDocument || (editorEl.contentWindow && editorEl.contentWindow.document);
+        const win = editorEl.contentWindow || window;
+        const doc = editorEl.contentDocument || (win && win.document);
         if (doc && doc.body) {
           highlightEl(editorEl);
-          doc.body.innerHTML = htmlContent;
-          doc.body.dispatchEvent(new Event('input', { bubbles: true }));
-          doc.body.dispatchEvent(new Event('change', { bubbles: true }));
+          try {
+            win.focus();
+            doc.body.focus();
+          } catch (_e) {}
+          // Trigger CKEditor 4 / TinyMCE native change observers via execCommand('insertHTML') first!
+          let usedExec = false;
+          try {
+            doc.execCommand('selectAll', false, null);
+            usedExec = Boolean(doc.execCommand('insertHTML', false, htmlContent));
+          } catch (_e) {}
+          if (!usedExec || !String(doc.body.innerText || '').trim()) {
+            doc.body.innerHTML = htmlContent;
+          }
+          try {
+            doc.body.dispatchEvent(new win.Event('focus', { bubbles: true }));
+            doc.body.dispatchEvent(new win.Event('input', { bubbles: true }));
+            doc.body.dispatchEvent(new win.KeyboardEvent('keyup', { key: ' ', bubbles: true }));
+            doc.body.dispatchEvent(new win.Event('change', { bubbles: true }));
+            doc.body.dispatchEvent(new win.Event('blur', { bubbles: true }));
+          } catch (_e) {
+            doc.body.dispatchEvent(new Event('input', { bubbles: true }));
+            doc.body.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          // Also sync hidden sibling <textarea> inside CKEditor / React wrapper so React validation clears!
+          try {
+            let wrap = editorEl.parentElement;
+            for (let up = 0; up < 5 && wrap && wrap !== document.body; up++) {
+              const hiddenTa = wrap.querySelector('textarea');
+              if (hiddenTa) {
+                setNativeValue(hiddenTa, htmlContent);
+                break;
+              }
+              wrap = wrap.parentElement;
+            }
+          } catch (_e) {}
           try {
             if (window.tinymce && typeof window.tinymce.triggerSave === 'function') {
               window.tinymce.triggerSave();
@@ -1370,8 +1403,16 @@
     if (editorEl.isContentEditable || editorEl.getAttribute('contenteditable') === 'true') {
       highlightEl(editorEl);
       editorEl.focus();
-      editorEl.innerHTML = htmlContent;
+      let usedExec = false;
+      try {
+        document.execCommand('selectAll', false, null);
+        usedExec = Boolean(document.execCommand('insertHTML', false, htmlContent));
+      } catch (_e) {}
+      if (!usedExec || !String(editorEl.innerText || '').trim()) {
+        editorEl.innerHTML = htmlContent;
+      }
       editorEl.dispatchEvent(new Event('input', { bubbles: true }));
+      editorEl.dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true }));
       editorEl.dispatchEvent(new Event('change', { bubbles: true }));
       editorEl.dispatchEvent(new Event('blur', { bubbles: true }));
       return true;
@@ -1700,6 +1741,27 @@
             ctx
           )
       );
+      if (!mainPriceEl) {
+        // Prom.ua label-walker fallback: find `Роздрібна ціна` / `Розничная цена` label -> nearest visible <input>
+        const priceLbl = queryAllDeep('label, div, span, p').find((el) => {
+          if (!isVisible(el) || isOutsideMainForm(el)) return false;
+          const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          return /^(роздрібна\s*ціна|розничная\s*цена|ціна|цена)\s*\??$/i.test(t) && el.children.length <= 2;
+        });
+        if (priceLbl) {
+          let pBox = priceLbl.parentElement;
+          for (let up = 0; up < 3 && pBox && pBox !== document.body; up++) {
+            const inp = Array.from(
+              pBox.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])')
+            ).find((el) => isVisible(el) && !el.disabled && !el.readOnly && !coreElements.has(el) && el !== markupEl);
+            if (inp) {
+              mainPriceEl = inp;
+              break;
+            }
+            pBox = pBox.parentElement;
+          }
+        }
+      }
       if (mainPriceEl) {
         highlightEl(mainPriceEl);
         setNativeValue(mainPriceEl, String(card.price));
