@@ -141,11 +141,30 @@ async function loadSavedConfig() {
   return null;
 }
 
+let ecoSleeping = false;
+
+async function hasOpenCartoAppTab() {
+  try {
+    const allTabs = await chrome.tabs.query({});
+    const targetUrl = (activeConfig && activeConfig.serverHttpUrl) || 'https://cartoapp.onrender.com';
+    return allTabs.some((t) => {
+      const u = String((t && t.url) || '');
+      if (!u) return false;
+      return /cartoapp\.onrender\.com/i.test(u) || sameOrigin(u, targetUrl);
+    });
+  } catch (_e) {
+    return false;
+  }
+}
+
 function updateBadge() {
   try {
     if (wsConnected) {
       chrome.action.setBadgeText({ text: 'ON' });
       chrome.action.setBadgeBackgroundColor({ color: '#0080ff' });
+    } else if (ecoSleeping && activeConfig && activeConfig.runnerToken) {
+      chrome.action.setBadgeText({ text: 'ZZZ' });
+      chrome.action.setBadgeBackgroundColor({ color: '#64748b' });
     } else if (activeConfig && activeConfig.runnerToken) {
       chrome.action.setBadgeText({ text: '...' });
       chrome.action.setBadgeBackgroundColor({ color: '#f59e0b' });
@@ -176,8 +195,13 @@ function cleanupSocket() {
 
 function scheduleReconnect(delayMs = 5000) {
   if (reconnectTimer) clearTimeout(reconnectTimer);
-  reconnectTimer = setTimeout(() => {
+  reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
+    if (activeJobInFlight <= 0 && !(await hasOpenCartoAppTab())) {
+      ecoSleeping = true;
+      cleanupSocket();
+      return;
+    }
     connectWebSocket();
   }, delayMs);
 }
@@ -187,9 +211,31 @@ async function connectWebSocket(forceReconnect = false) {
     await loadSavedConfig();
   }
   if (!activeConfig || !activeConfig.runnerToken) {
+    ecoSleeping = false;
     updateBadge();
     return;
   }
+
+  // ECO-MODE (Render Free 750h saver): Only keep WebSocket open while a CartoApp tab is open
+  // or a job is actively running. Otherwise sleep so Render spins down after 15m idle!
+  if (!forceReconnect && activeJobInFlight <= 0) {
+    const tabOpen = await hasOpenCartoAppTab();
+    if (!tabOpen) {
+      ecoSleeping = true;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws || wsConnected) {
+        cleanupSocket();
+      } else {
+        updateBadge();
+      }
+      return;
+    }
+  }
+
+  ecoSleeping = false;
   if (!forceReconnect && ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
     return;
   }
@@ -303,13 +349,18 @@ async function connectWebSocket(forceReconnect = false) {
     lastError = 'Помилка зʼєднання WebSocket';
   };
 
-  ws.onclose = (ev) => {
+  ws.onclose = async (ev) => {
     wsConnected = false;
     cleanupSocket();
     if (ev && ev.code !== 1000) {
       lastError = `Зʼєднання закрито (код ${ev.code})`;
     }
-    scheduleReconnect(5000);
+    if (activeJobInFlight > 0 || (await hasOpenCartoAppTab())) {
+      scheduleReconnect(5000);
+    } else {
+      ecoSleeping = true;
+      updateBadge();
+    }
   };
 }
 
@@ -1608,19 +1659,54 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   return false;
 });
 
-// Keepalive alarm so Chrome reconnects automatically after sleep or Render restart
+// Smart Eco-Keepalive: ONLY wake/reconnect if a CartoApp tab is open or a job is running.
+// When all CartoApp tabs are closed, disconnect immediately so Render Free sleeps and saves 750h/mo!
+async function syncEcoConnectionState() {
+  if (activeJobInFlight > 0) return;
+  const tabOpen = await hasOpenCartoAppTab();
+  if (tabOpen) {
+    if (!wsConnected) connectWebSocket(false);
+  } else {
+    ecoSleeping = true;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (ws || wsConnected) {
+      cleanupSocket();
+    } else {
+      updateBadge();
+    }
+  }
+}
+
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
+  if (changeInfo.url || changeInfo.status === 'complete') {
+    const u = String((tab && tab.url) || changeInfo.url || '');
+    if (/cartoapp\.onrender\.com/i.test(u) || (activeConfig && sameOrigin(u, activeConfig.serverHttpUrl))) {
+      connectWebSocket(false);
+    } else {
+      syncEcoConnectionState();
+    }
+  }
+});
+
+chrome.tabs.onRemoved.addListener(() => {
+  syncEcoConnectionState();
+});
+
 chrome.alarms.create('cartoapp_keepalive', { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'cartoapp_keepalive') {
-    connectWebSocket(false);
+    syncEcoConnectionState();
   }
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  connectWebSocket(false);
+  syncEcoConnectionState();
 });
 chrome.runtime.onStartup.addListener(() => {
-  connectWebSocket(false);
+  syncEcoConnectionState();
 });
 
-loadSavedConfig().then(() => connectWebSocket(false));
+loadSavedConfig().then(() => syncEcoConnectionState());
