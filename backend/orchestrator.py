@@ -334,7 +334,7 @@ class BatchOrchestrator:
                 raw_input = build_raw_product_from_db_item(target_item)
                 already_scraped_url = ""
 
-                # 0.5. Auto-discover real product page CONCURRENTLY (4x faster than sequential!)
+                # 0.5. Thorough product discovery (Rozetka / Prom / Web) — exact price + full photo count!
                 if (
                     not raw_input.donor_url
                     and raw_input.raw_title
@@ -344,66 +344,68 @@ class BatchOrchestrator:
                 ):
                     self.db.update_product_progress(t_pid, batch_id, "scraping")
                     try:
-                        found_urls = await asyncio.wait_for(
-                            search_product_donor_urls(
-                                raw_input.raw_title,
-                                sku=raw_input.sku,
-                                research_source=settings.research_source,
-                                max_urls=5,
-                            ),
-                            timeout=18.0,
+                        found_urls = await search_product_donor_urls(
+                            raw_input.raw_title,
+                            sku=raw_input.sku,
+                            research_source=settings.research_source,
+                            max_urls=6,
                         )
-                        cand_urls = found_urls[:4]
-
-                        async def _scrape_one(u: str):
-                            try:
-                                return u, await asyncio.wait_for(
-                                    scrape_donor_url(u, allow_local_for_tests=False),
-                                    timeout=10.0,
-                                )
-                            except Exception:
-                                return u, None
-
-                        scraped_pairs = await asyncio.gather(*(_scrape_one(u) for u in cand_urls))
                         best_scraped = None
                         best_scraped_url = ""
                         best_scraped_score = 0
                         fallback_donor_price: float | None = None
+                        extra_matched_images: list[str] = []
 
-                        for cand_url, scraped_web in scraped_pairs:
-                            if scraped_web is None:
-                                continue
-                            if (
-                                fallback_donor_price is None
-                                and scraped_web.raw_price is not None
-                                and float(scraped_web.raw_price) > 0
-                            ):
-                                fallback_donor_price = float(scraped_web.raw_price)
-                            got_useful = bool(
-                                scraped_web.raw_images
-                                or scraped_web.raw_specs
-                                or scraped_web.raw_description
-                                or (scraped_web.raw_price and float(scraped_web.raw_price) > 0)
-                            )
-                            if not got_useful:
-                                continue
-                            sc_match = score_exact_product_match(
-                                raw_input.raw_title,
-                                f"{scraped_web.raw_title} {cand_url} {scraped_web.sku}",
-                                sku=raw_input.sku,
-                            )
-                            if sc_match == -50 and raw_input.sku:
-                                sc_fb = score_exact_product_match(
-                                    raw_input.raw_title,
-                                    f"{scraped_web.raw_title} {cand_url}",
-                                    sku="",
+                        for cand_url in found_urls[:5]:
+                            try:
+                                scraped_web = await scrape_donor_url(
+                                    cand_url, allow_local_for_tests=False, timeout=16.0
                                 )
-                                if sc_fb >= 6:
-                                    sc_match = min(sc_fb, 18)
-                            if sc_match > best_scraped_score:
-                                best_scraped_score = sc_match
-                                best_scraped = scraped_web
-                                best_scraped_url = cand_url
+                                if (
+                                    fallback_donor_price is None
+                                    and scraped_web.raw_price is not None
+                                    and float(scraped_web.raw_price) > 0
+                                ):
+                                    fallback_donor_price = float(scraped_web.raw_price)
+                                got_useful = bool(
+                                    scraped_web.raw_images
+                                    or scraped_web.raw_specs
+                                    or scraped_web.raw_description
+                                    or (scraped_web.raw_price and float(scraped_web.raw_price) > 0)
+                                )
+                                if not got_useful:
+                                    continue
+                                sc_match = score_exact_product_match(
+                                    raw_input.raw_title,
+                                    f"{scraped_web.raw_title} {cand_url} {scraped_web.sku}",
+                                    sku=raw_input.sku,
+                                )
+                                if sc_match == -50 and raw_input.sku:
+                                    sc_fb = score_exact_product_match(
+                                        raw_input.raw_title,
+                                        f"{scraped_web.raw_title} {cand_url}",
+                                        sku="",
+                                    )
+                                    if sc_fb >= 6:
+                                        sc_match = min(sc_fb, 18)
+                                if sc_match >= 10 and scraped_web.raw_images:
+                                    for im_u in scraped_web.raw_images:
+                                        if im_u not in extra_matched_images:
+                                            extra_matched_images.append(im_u)
+                                if sc_match > best_scraped_score:
+                                    best_scraped_score = sc_match
+                                    best_scraped = scraped_web
+                                    best_scraped_url = cand_url
+                                # Stop early ONLY when we have exact match + enough photos for max_photos + real price!
+                                if (
+                                    sc_match >= 20
+                                    and len(scraped_web.raw_images) >= settings.max_photos
+                                    and scraped_web.raw_price is not None
+                                    and float(scraped_web.raw_price) > 0
+                                ):
+                                    break
+                            except Exception:
+                                continue
 
                         if best_scraped is not None and best_scraped_score >= 4:
                             raw_input.donor_url = best_scraped_url
@@ -422,14 +424,13 @@ class BatchOrchestrator:
                                 merged_specs = dict(best_scraped.raw_specs)
                                 merged_specs.update(raw_input.raw_specs)
                                 raw_input.raw_specs = merged_specs
-                            if best_scraped.raw_images:
-                                raw_input.raw_images = list(
-                                    dict.fromkeys([*raw_input.raw_images, *best_scraped.raw_images])
-                                )
+                            merged_imgs = [*raw_input.raw_images, *(best_scraped.raw_images or []), *extra_matched_images]
+                            if merged_imgs:
+                                raw_input.raw_images = list(dict.fromkeys(merged_imgs))
                             price_note = f", ціна: {raw_input.raw_price:.0f} ₴" if raw_input.raw_price else ""
                             self.db.add_batch_log(
                                 batch_id,
-                                f"[#{t_seq}] Знайдено товар ({settings.research_source}, збіг {best_scraped_score}): {best_scraped.raw_title[:60]} (фото: {len(raw_input.raw_images)}, характ.: {len(raw_input.raw_specs)}{price_note})",
+                                f"[#{t_seq}] Знайдено точний товар ({settings.research_source}, збіг {best_scraped_score}): {best_scraped.raw_title[:60]} (фото: {len(raw_input.raw_images)}, характ.: {len(raw_input.raw_specs)}{price_note})",
                                 "info",
                             )
                     except Exception:

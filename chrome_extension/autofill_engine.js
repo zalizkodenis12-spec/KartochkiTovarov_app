@@ -1556,7 +1556,25 @@
         if (setRichEditorContent(ruEditor, pureRu.html, pureRu.plain)) {
           coreElements.add(ruEditor);
           if (!filled.includes('description_ru')) filled.push('description_ru');
-          await sleep(200);
+          await sleep(250);
+        }
+      }
+      // Prom.ua safety net: if Prom shows "Опис містить слова українською", click Prom's own "Перекласти російською" button!
+      const hasUkWarn = queryAllDeep('div, span, p').some((el) => {
+        if (!isVisible(el) || isOutsideMainForm(el)) return false;
+        const t = (el.innerText || el.textContent || '').trim();
+        return /опис\s*містить\s*слова\s*українською|описание\s*содержит\s*слова\s*на\s*украинском/i.test(t) && t.length < 90;
+      });
+      if (hasUkWarn && ukEditor) {
+        const ukBox = ukEditor.closest('.col, [class*="col" i], [class*="field" i], [class*="editor" i]') || ukEditor.parentElement?.parentElement;
+        const trBtn = ukBox && queryAllDeep('button, a, span', ukBox).find((el) => {
+          if (!isVisible(el)) return false;
+          return /^перекласти\s*російською$/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim());
+        });
+        if (trBtn) {
+          clickLikeHuman(trBtn);
+          await sleep(900);
+          filled.push('description_ru_prom_translate');
         }
       }
     } else if (!ruEditor && !filled.includes('description_ru')) {
@@ -5157,6 +5175,56 @@
     return applied;
   }
 
+  async function fillMainFormDimensions(card, coreElements, filled) {
+    const dims = card.dimensions;
+    if (!dims || typeof dims !== 'object') return false;
+    const dimFields = [
+      { key: 'width_cm', rx: /(ширина|width)/i, val: dims.width_cm },
+      { key: 'height_cm', rx: /(висота|высота|height)/i, val: dims.height_cm },
+      { key: 'length_cm', rx: /(довжина|длина|глибина|глубина|length|depth)/i, val: dims.length_cm },
+      { key: 'weight_kg', rx: /(вага|вес|weight)/i, val: dims.weight_kg },
+    ];
+    let count = 0;
+    for (const df of dimFields) {
+      if (df.val === null || df.val === undefined || String(df.val).trim() === '') continue;
+      if (filled.includes(df.key)) continue;
+      let inp = findBestInput(
+        (ctx) => df.rx.test(ctx),
+        (ctx, el) => coreElements.has(el) || /(цін|цен|price|залиш|остат|stock|артикул|sku|код)/i.test(ctx)
+      );
+      if (!inp) {
+        // Prom.ua `Габаритні розміри` label-walker fallback (`Ширина, см`, `Висота, см`, `Довжина, см`, `Вага, кг`)
+        const lbl = queryAllDeep('label, div, span, p').find((el) => {
+          if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 2) return false;
+          const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          return df.rx.test(t) && t.length <= 24;
+        });
+        if (lbl && lbl.parentElement) {
+          let box = lbl.parentElement;
+          for (let up = 0; up < 3 && box && box !== document.body; up++) {
+            const cand = Array.from(
+              box.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])')
+            ).find((el) => isVisible(el) && !el.disabled && !el.readOnly && !coreElements.has(el));
+            if (cand) {
+              inp = cand;
+              break;
+            }
+            box = box.parentElement;
+          }
+        }
+      }
+      if (inp) {
+        highlightEl(inp);
+        setNativeValue(inp, String(df.val));
+        coreElements.add(inp);
+        filled.push(df.key);
+        count++;
+        await sleep(120);
+      }
+    }
+    return count > 0;
+  }
+
   async function fillLocationRegion(card, coreElements, filled) {
     const region = String(card.location_region || '').trim();
     if (!region || filled.includes('location_region')) return false;
@@ -7025,7 +7093,7 @@
   // ===========================================================================
   const VISION_BUDGET = { calls: 0, max: 14 };
   const VISION_PLACEHOLDER_RX = /^(оберіть|виберіть|выберите|не обрано|не выбрано|--|—)/i;
-  const VISION_DANGER_BTN_RX = /(зберегти|сохранить|опублікувати|опубликовать|видалити|удалить|delete|remove|скасувати|отмена|вийти|выйти|оплат|тариф|купити|купить)/i;
+  const VISION_DANGER_BTN_RX = /(зберегти|сохранить|опублікувати|опубликовать|видалити|удалить|delete|remove|скасувати|отмена|вийти|выйти|оплат|тариф|купити|купить|додати\s*групу\s*характеристик|добавить\s*группу\s*характеристик|додати\s*знижк|додати\s*подарунок|додати\s*ярлик|додати\s*супутні)/i;
 
   function visionBudgetLeft() {
     return VISION_BUDGET.calls < VISION_BUDGET.max;
@@ -7774,8 +7842,18 @@
       await uploadPhotosOnce(card, photos, jobId, filled, warnings);
     }
 
-    // 13. Tab «Додаткове» (MPN, conditional GTIN, Dimensions, Packaging)
-    await fillAdditionalTab(card, accountPlan, coreElements, filled);
+    // 12.5. Main-form Dimensions & Weight (`Габаритні розміри`: Ширина, Висота, Довжина, Вага)
+    await fillMainFormDimensions(card, coreElements, filled);
+
+    // 13. Tab «Додаткове» (MPN, conditional GTIN, Dimensions, Packaging) — on Prom.ua ONLY if explicitly provided!
+    const hasExplicitExtra = Boolean(
+      (card.gtin && String(card.gtin).trim()) ||
+        (card.mpn && String(card.mpn).trim()) ||
+        (card.packaging_type && String(card.packaging_type).trim())
+    );
+    if ((marketplace !== 'prom' && marketplace !== 'bigl') || hasExplicitExtra) {
+      await fillAdditionalTab(card, accountPlan, coreElements, filled);
+    }
 
     // 14. Paid-Plan Tabs («Мета-теги», «Інструкції», «Супутні товари»)
     await fillPaidTabs(card, accountPlan, coreElements, filled, warnings);

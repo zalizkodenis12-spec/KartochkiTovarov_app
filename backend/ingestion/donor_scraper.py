@@ -147,10 +147,81 @@ async def validate_url_ssrf(url: str, allow_local_for_tests: bool = False) -> No
 # Public Entry Point
 # ---------------------------------------------------------------------------
 
+_AGGREGATOR_BOILERPLATE_RE = re.compile(
+    r"(?:порівняй\s+пропозиції\s+всіх\s+інтернет-магазинів[^.!?\n]*[.!?]?|"
+    r"сравни\s+предложения\s+всех\s+интернет-магазинов[^.!?\n]*[.!?]?|"
+    r"hotline\s+зна[єе],?\s*де\s+дешевше[.!?]?|"
+    r"ekatalog[^.!?\n]*порівня[^.!?\n]*[.!?]?)",
+    re.IGNORECASE,
+)
+
+
+async def _try_rozetka_api_enrich(clean_url: str, timeout: float = 12.0) -> RawProductInput | None:
+    """Fast direct Rozetka JSON API extractor for /p<goodsId>/ URLs (exact price, full-res photos, brand)."""
+    m = re.search(r"rozetka\.com\.ua/.+?/p(\d{5,12})(?:/|\?|$)", clean_url, re.I)
+    if not m:
+        return None
+    goods_id = m.group(1)
+    api_urls = (
+        f"https://common-api.rozetka.com.ua/v2/goods/get-main?goodsId={goods_id}&lang=ua",
+        f"https://rozetka.com.ua/api/product-api/v4/goods/get-main?front-type=xl&country=UA&lang=ua&goodsId={goods_id}",
+    )
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=httpx.Timeout(min(timeout, 10.0)),
+            headers={**_BROWSER_HEADERS, "Accept": "application/json, text/plain, */*"},
+        ) as client:
+            for api_u in api_urls:
+                try:
+                    r = await client.get(api_u)
+                    if r.status_code != 200:
+                        continue
+                    payload = r.json()
+                    data = payload.get("data") if isinstance(payload, dict) else None
+                    if not isinstance(data, dict) or not data.get("title"):
+                        continue
+                    title = str(data.get("title") or "").strip()
+                    price_val = data.get("price")
+                    raw_price = float(price_val) if price_val is not None and float(price_val) > 0 else None
+                    brand = str(data.get("brand") or "").strip()
+                    imgs: list[str] = []
+                    for im in (data.get("images") or []):
+                        if isinstance(im, dict):
+                            u = (
+                                (im.get("original") or {}).get("url")
+                                or (im.get("big") or {}).get("url")
+                                or (im.get("large") or {}).get("url")
+                                or im.get("url")
+                                or ""
+                            )
+                            if u and u not in imgs:
+                                imgs.append(str(u))
+                    cat = ""
+                    if isinstance(data.get("category"), dict):
+                        cat = str(data["category"].get("title") or "").strip()
+                    return RawProductInput(
+                        raw_title=title,
+                        sku=goods_id,
+                        donor_url=clean_url,
+                        raw_price=raw_price,
+                        currency="UAH",
+                        raw_category=cat,
+                        brand=brand,
+                        raw_images=imgs[:10],
+                        in_stock=str(data.get("sell_status") or "").lower() != "unavailable",
+                    )
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return None
+
+
 async def scrape_donor_url(
     url: str,
     allow_local_for_tests: bool = False,
-    timeout: float = 12.0,
+    timeout: float = 16.0,
 ) -> RawProductInput:
     """
     Fetch and parse a supplier/donor product page into a normalized RawProductInput.
@@ -158,22 +229,47 @@ async def scrape_donor_url(
     clean_url = (url or "").strip()
     await validate_url_ssrf(clean_url, allow_local_for_tests=allow_local_for_tests)
 
+    # Rozetka direct API (gets exact live price like 135 UAH + all original photos even behind Angular SPA)
+    rozetka_api_item: RawProductInput | None = None
+    if not allow_local_for_tests and "rozetka.com.ua" in clean_url.lower():
+        rozetka_api_item = await _try_rozetka_api_enrich(clean_url, timeout=timeout)
+
     async def _on_request(request: httpx.Request) -> None:
         if not allow_local_for_tests:
             await validate_url_ssrf(str(request.url), allow_local_for_tests=False)
 
-    async with httpx.AsyncClient(
-        follow_redirects=True,
-        timeout=httpx.Timeout(timeout),
-        headers=_BROWSER_HEADERS,
-        event_hooks={"request": [_on_request]},
-    ) as client:
-        resp = await client.get(clean_url)
-        resp.raise_for_status()
-        final_url = str(resp.url)
-        html_text = resp.text
+    html_text = ""
+    final_url = clean_url
+    try:
+        async with httpx.AsyncClient(
+            follow_redirects=True,
+            timeout=httpx.Timeout(timeout),
+            headers=_BROWSER_HEADERS,
+            event_hooks={"request": [_on_request]},
+        ) as client:
+            resp = await client.get(clean_url)
+            resp.raise_for_status()
+            final_url = str(resp.url)
+            html_text = resp.text
+    except Exception:
+        if rozetka_api_item is not None:
+            return rozetka_api_item
+        raise
 
-    return parse_donor_html(html_text, base_url=final_url, source_url=clean_url)
+    parsed = parse_donor_html(html_text, base_url=final_url, source_url=clean_url)
+    # Strip Hotline / aggregator boilerplate from scraped descriptions
+    if parsed.raw_description:
+        parsed.raw_description = _AGGREGATOR_BOILERPLATE_RE.sub("", parsed.raw_description).strip()
+    if rozetka_api_item is not None:
+        if (not parsed.raw_price or float(parsed.raw_price) <= 0) and rozetka_api_item.raw_price:
+            parsed.raw_price = rozetka_api_item.raw_price
+        if rozetka_api_item.raw_images:
+            parsed.raw_images = list(dict.fromkeys([*rozetka_api_item.raw_images, *parsed.raw_images]))[:12]
+        if not parsed.brand and rozetka_api_item.brand:
+            parsed.brand = rozetka_api_item.brand
+        if not parsed.raw_category and rozetka_api_item.raw_category:
+            parsed.raw_category = rozetka_api_item.raw_category
+    return parsed
 
 
 # ---------------------------------------------------------------------------

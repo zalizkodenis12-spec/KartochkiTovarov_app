@@ -620,8 +620,21 @@ def normalize_lang_code(target_lang: str) -> str:
     return raw
 
 
+_UK_IMPURE_IN_RU_RE = re.compile(
+    r"(?:[іїєґІЇЄҐ]|"
+    r"(?<![A-Za-zА-Яа-яІіЇїЄєҐґ])(?:створен\w*|кожного|кожна|кожний|збірц\w*|охайн\w*|вигляд\w*|навіть|навить|"
+    r"порівняй\w*|поривняй\w*|обери|дешевше|завдяки|зручно|тарілк\w*|тарилка|супова|властивост\w*|використан\w*|"
+    r"щоденн\w*|найвигідніш\w*|найвигидниш\w*)(?![A-Za-zА-Яа-яІіЇїЄєҐґ]))",
+    re.IGNORECASE,
+)
+
+
 def _has_ukrainian_letters(text: str) -> bool:
     return bool(_UK_SPECIFIC_LETTERS_RE.search(text or ""))
+
+
+def _looks_impure_russian(text: str) -> bool:
+    return bool(_UK_IMPURE_IN_RU_RE.search(text or ""))
 
 
 def _preserve_case(template: str, replacement: str) -> str:
@@ -693,14 +706,45 @@ def _resolve_card_dimensions(
     raw: RawProductInput,
     specs: dict[str, str],
     title: str,
+    ai_dims: dict[str, Any] | None = None,
+    require_all: bool = False,
 ) -> ProductDimensions:
-    """Combines raw.dimensions with parsed specs/description; estimates physical weight ONLY for NFC cards when missing."""
+    """Combines raw.dimensions, parsed specs/description, and AI-estimated dimensions; guarantees all 4 on Prom.ua."""
     parsed = extract_dimensions_from_text(specs, raw.raw_description, title)
     base = raw.dimensions
-    length_cm = (base.length_cm if base else None) if (base and base.length_cm is not None) else (parsed.length_cm if parsed else None)
-    width_cm = (base.width_cm if base else None) if (base and base.width_cm is not None) else (parsed.width_cm if parsed else None)
-    height_cm = (base.height_cm if base else None) if (base and base.height_cm is not None) else (parsed.height_cm if parsed else None)
-    weight_kg = (base.weight_kg if base else None) if (base and base.weight_kg is not None) else (parsed.weight_kg if parsed else None)
+
+    def _ai_num(k: str) -> float | None:
+        if not isinstance(ai_dims, dict):
+            return None
+        v = ai_dims.get(k)
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            f = float(str(v).replace(",", ".").strip())
+            return round(f, 3) if f > 0 else None
+        except (ValueError, TypeError):
+            return None
+
+    length_cm = (
+        (base.length_cm if base and base.length_cm is not None else None)
+        or (parsed.length_cm if parsed and parsed.length_cm is not None else None)
+        or _ai_num("length_cm")
+    )
+    width_cm = (
+        (base.width_cm if base and base.width_cm is not None else None)
+        or (parsed.width_cm if parsed and parsed.width_cm is not None else None)
+        or _ai_num("width_cm")
+    )
+    height_cm = (
+        (base.height_cm if base and base.height_cm is not None else None)
+        or (parsed.height_cm if parsed and parsed.height_cm is not None else None)
+        or _ai_num("height_cm")
+    )
+    weight_kg = (
+        (base.weight_kg if base and base.weight_kg is not None else None)
+        or (parsed.weight_kg if parsed and parsed.weight_kg is not None else None)
+        or _ai_num("weight_kg")
+    )
 
     if weight_kg is None:
         provisional = ProductDimensions(
@@ -714,6 +758,34 @@ def _resolve_card_dimensions(
             specs or raw.raw_specs,
             provisional,
         )
+
+    if require_all and any(v is None for v in (width_cm, height_cm, length_cm, weight_kg)):
+        blob = f"{title} {raw.raw_title} {raw.raw_category}".lower()
+        # Smart realistic physical defaults if specs & AI both lacked any dimension
+        if re.search(r"тарілк|тарелк|піал|пиал|миск|салатник|блюд", blob):
+            dw, dh, dl, dwg = 20.0, 6.0, 20.0, 0.45
+        elif re.search(r"чашк|кружк|стакан|келих|бокал|термос", blob):
+            dw, dh, dl, dwg = 10.0, 11.0, 10.0, 0.35
+        elif re.search(r"кастрюл|сковород|чайник|набір\s*посуд", blob):
+            dw, dh, dl, dwg = 26.0, 14.0, 26.0, 1.4
+        elif re.search(r"nfc|візитк|визитк|наліпк|наклейк|картк|карточк", blob):
+            dw, dh, dl, dwg = 9.0, 0.5, 9.0, 0.04
+        elif re.search(r"кубик|рубік|рубик|головоломк", blob):
+            dw, dh, dl, dwg = 6.0, 6.0, 6.0, 0.12
+        elif re.search(r"кабель|шнур|заряд|адаптер|навушник|наушник|чохол|чехол|скло|стекло", blob):
+            dw, dh, dl, dwg = 12.0, 4.0, 16.0, 0.15
+        elif re.search(r"шуруповерт|перфоратор|дриль|дрель|болгарк|інструмент|инструмент", blob):
+            dw, dh, dl, dwg = 28.0, 12.0, 34.0, 2.2
+        else:
+            dw, dh, dl, dwg = 20.0, 10.0, 20.0, 0.5
+        if width_cm is None:
+            width_cm = dw
+        if height_cm is None:
+            height_cm = dh
+        if length_cm is None:
+            length_cm = dl
+        if weight_kg is None:
+            weight_kg = dwg
 
     return ProductDimensions(
         length_cm=length_cm,
@@ -1743,9 +1815,15 @@ class GeminiCardEngine:
                         except ValueError:
                             pass
 
-            dims = _resolve_card_dimensions(raw, merged_specs, title_uk_raw)
-            wholesale_tiers = _apply_wholesale_tiers(rule_ws_tiers, settings)
             mp_low_pre = (marketplace or "").strip().lower()
+            dims = _resolve_card_dimensions(
+                raw,
+                merged_specs,
+                title_uk_raw,
+                ai_dims=ai_json.get("dimensions") if isinstance(ai_json.get("dimensions"), dict) else None,
+                require_all=(mp_low_pre in ("prom", "bigl")),
+            )
+            wholesale_tiers = _apply_wholesale_tiers(rule_ws_tiers, settings)
             if mp_low_pre in ("prom", "bigl"):
                 # On Prom.ua, ONLY set site group if user explicitly provided or requested it!
                 folder_group = rule_group
@@ -1929,7 +2007,7 @@ class GeminiCardEngine:
         (ZERO Ukrainian letters [іїєґІЇЄҐ]), translating via translate_text whenever missing or impure.
         Uses prefer_gemini=False so it never consumes a 2nd Gemini call per card (uses Google Translate -> offline).
         """
-        if card.title_uk and (not card.title_ru.strip() or _has_ukrainian_letters(card.title_ru)):
+        if card.title_uk and (not card.title_ru.strip() or _looks_impure_russian(card.title_ru)):
             tr_title = await self.translate_text(
                 card.title_uk, "ru", is_html=False, prefer_gemini=False
             )
@@ -1940,7 +2018,7 @@ class GeminiCardEngine:
 
         if settings.fill_description:
             if card.description_uk and (
-                not card.description_ru.strip() or _has_ukrainian_letters(card.description_ru)
+                not card.description_ru.strip() or _looks_impure_russian(card.description_ru)
             ):
                 tr_desc = await self.translate_text(
                     card.description_uk, "ru", is_html=False, prefer_gemini=False
@@ -1950,7 +2028,7 @@ class GeminiCardEngine:
                 card.description_ru = tr_desc
 
             if card.description_html_uk and (
-                not card.description_html_ru.strip() or _has_ukrainian_letters(card.description_html_ru)
+                not card.description_html_ru.strip() or _looks_impure_russian(card.description_html_ru)
             ):
                 tr_html = await self.translate_text(
                     card.description_html_uk, "ru", is_html=True, prefer_gemini=False
@@ -2028,6 +2106,9 @@ class GeminiCardEngine:
                 schema_parts.append('"keywords_ru": ["8-10 поисковых запросов на русском"]')
         if settings.fill_specs:
             schema_parts.append('"specs": {"Назва характеристики": "Значення"}')
+        schema_parts.append(
+            '"dimensions": {"width_cm": 20, "height_cm": 6, "length_cm": 20, "weight_kg": 0.45}'
+        )
 
         discovered_hint = ""
         if settings.fill_specs and discovered_fields:
@@ -2064,8 +2145,9 @@ class GeminiCardEngine:
             f"- Сирий опис: {raw.raw_description[:900]}\n"
             f"- Характеристики: {json.dumps(raw.raw_specs, ensure_ascii=False)}\n"
             f"{discovered_hint}{mp_hint}{custom_rules}\n"
-            f"Обов'язково заповни обидві мови (чисту українську та чисту російську без українських літер і/ї/є/ґ у RU полях).\n"
-            f"НІКОЛИ не вигадуй штрихкод GTIN/EAN, артикул SKU, код MPN, вагу, залишок чи упаковку, якщо їх немає в сирих даних.\n"
+            f"Обов'язково заповни обидві мови (чисту українську та чисту російську без жодного українського слова у RU полях).\n"
+            f"ОБОВ'ЯЗКОВО вкажи точні реалістичні габарити (width_cm, height_cm, length_cm в см) та вагу (weight_kg в кг) саме для цього товару ({raw.raw_title} {raw.sku}) у полі dimensions!\n"
+            f"НІКОЛИ не вигадуй штрихкод GTIN/EAN, артикул SKU, код MPN, залишок чи упаковку, якщо їх немає в сирих даних.\n"
             f"Суворо без слів 'акція', 'хіт', 'суперціна', телефонів, посилань та емодзі.\n"
             f"Поверни ТІЛЬКИ валідний JSON за схемою:\n{{{', '.join(schema_parts)}}}"
         )
@@ -2288,9 +2370,14 @@ class GeminiCardEngine:
             )
 
         # 7. Real dimensions, wholesale, packaging & strict no-fake-data metadata
-        dims = _resolve_card_dimensions(raw, specs, base_title)
+        mp_low_off = (marketplace or "").strip().lower()
+        dims = _resolve_card_dimensions(raw, specs, base_title, require_all=(mp_low_off in ("prom", "bigl")))
         wholesale_tiers = _apply_wholesale_tiers(raw.wholesale_prices, settings)
-        folder_group = _infer_folder_group_card(base_title, raw.folder_group, cat_info["category_hint"])
+        folder_group = (
+            (raw.folder_group or "").strip()
+            if mp_low_off in ("prom", "bigl")
+            else _infer_folder_group_card(base_title, raw.folder_group, cat_info["category_hint"])
+        )
         packaging_type = _infer_packaging_type(
             raw_packaging=raw.packaging_type,
             specs=specs,

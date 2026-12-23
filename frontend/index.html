@@ -585,7 +585,7 @@
               <label class="field-label" for="sw_price_from">Формат ціни</label>
               <label class="switch-card" style="margin:0;padding:8px 12px;min-height:42px;">
                 <div class="switch-info">
-                  <span class="switch-title" style="font-size:13px;">Встановити «ціна від»</span>
+                  <span class="switch-title" style="font-size:13px;font-weight:500;">Встановити «ціна від»</span>
                 </div>
                 <input type="checkbox" id="sw_price_from" />
                 <span class="switch-track"></span>
@@ -615,25 +615,24 @@
             </div>
           </div>
 
-          <div class="form-grid-2 mt-2">
-            <div class="form-field">
-              <label class="field-label" for="setResearchSource">Джерело пошуку товару і фото</label>
-              <select id="setResearchSource" class="form-select">
-                <option value="auto" selected>Авто (Rozetka → Prom → Інтернет)</option>
-                <option value="rozetka">Rozetka (товари та фото)</option>
-                <option value="prom">Prom.ua (товари та фото)</option>
-                <option value="web">Пошук в інтернеті (сторонні сайти)</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <label class="field-label" for="setCustomPromptRules">Додаткові побажання / промпт (опційно)</label>
-              <textarea
-                id="setCustomPromptRules"
-                class="form-textarea"
-                rows="2"
-                placeholder="Наприклад: Вказувати гарантію 12 місяців, тон експертний, шукати оригінальні фото..."
-              ></textarea>
-            </div>
+          <div class="form-field mt-2">
+            <label class="field-label" for="setResearchSource">Джерело пошуку товару і фото</label>
+            <select id="setResearchSource" class="form-select">
+              <option value="auto" selected>Авто (Rozetka → Prom → Інтернет)</option>
+              <option value="rozetka">Rozetka (товари та фото)</option>
+              <option value="prom">Prom.ua (товари та фото)</option>
+              <option value="web">Пошук в інтернеті (сторонні сайти)</option>
+            </select>
+          </div>
+          <div class="form-field mt-2">
+            <label class="field-label" for="setCustomPromptRules">Додаткові побажання / промпт (опційно)</label>
+            <textarea
+              id="setCustomPromptRules"
+              class="form-textarea"
+              rows="3"
+              style="width:100%;resize:vertical;min-height:76px;"
+              placeholder="Наприклад: Залишок 15, де товар: Київ, група Посуд, опт від 5 шт 180 грн, гарантія 12 місяців..."
+            ></textarea>
           </div>
 
           <!-- Clean Sticky-Style Action Bar -->
@@ -1148,7 +1147,7 @@
               <label class="field-label" for="sw_price_from">Формат ціни</label>
               <label class="switch-card" style="margin:0;padding:8px 12px;min-height:42px;">
                 <div class="switch-info">
-                  <span class="switch-title" style="font-size:13px;">Встановити «ціна від»</span>
+                  <span class="switch-title" style="font-size:13px;font-weight:500;">Встановити «ціна від»</span>
                 </div>
                 <input type="checkbox" id="sw_price_from" />
                 <span class="switch-track"></span>
