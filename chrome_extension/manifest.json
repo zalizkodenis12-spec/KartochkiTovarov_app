@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CartoApp — Автозаповнення карток",
-  "version": "5.1.1",
-  "description": "CartoApp v5.0: універсальний автозаповнювач карток (Prom, Rozetka, Zakupka, OLX, Shafa) — усі секції характеристик, мультиселект [+], AI-підбір, фото, перевірка збереження.",
+  "version": "5.2.0",
+  "description": "CartoApp v5.2: універсальний автозаповнювач карток (Prom, Rozetka, Zakupka, OLX, Shafa, Horoshop) — надійне завантаження фото, усі секції характеристик, мультиселект [+], серійні партії, ізольована логіка маркетплейсів.",
   "permissions": [
     "tabs",
     "scripting",

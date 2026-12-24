@@ -519,17 +519,37 @@ class BatchOrchestrator:
 
             def _cancel_prefetch() -> None:
                 nonlocal prefetch_pid, prefetch_task
-                if prefetch_task is not None and not prefetch_task.done():
-                    prefetch_task.cancel()
+                old_pid = prefetch_pid
+                old_task = prefetch_task
                 prefetch_task = None
                 prefetch_pid = None
+                if old_task is not None:
+                    if not old_task.done():
+                        old_task.cancel()
+                    def _consume_exc(t: asyncio.Task) -> None:
+                        try:
+                            if not t.cancelled():
+                                t.exception()
+                        except Exception:
+                            pass
+                    old_task.add_done_callback(_consume_exc)
+                # Ensure cancelled prefetched product does NOT stay stuck in scraping/generating!
+                if old_pid is not None:
+                    try:
+                        with self.db._lock, self.db._connect() as conn:
+                            conn.execute(
+                                "UPDATE batch_products SET status = 'queued' WHERE id = ? AND batch_id = ? AND status IN ('scraping', 'generating')",
+                                (old_pid, batch_id),
+                            )
+                    except Exception:
+                        pass
 
             def _start_prefetch_next(current_pid: int) -> None:
                 nonlocal prefetch_pid, prefetch_task
                 if not use_browser or prefetch_task is not None:
                     return
                 try:
-                    upcoming = self.db.list_batch_products(batch_id, status="queued", limit=5)
+                    upcoming = self.db.list_batch_products(batch_id, status_filter="queued", limit=5)
                     next_item = next((p for p in upcoming if int(p["id"]) != current_pid), None)
                     if next_item:
                         prefetch_pid = int(next_item["id"])
@@ -588,20 +608,41 @@ class BatchOrchestrator:
                         )
                         try:
                             active_remote = runner_hub.get_runner(license_id)
+                            # Grace wait up to 20s for Chrome extension WebSocket reconnect between cards!
+                            if active_remote is None and page is None:
+                                for _wait_s in range(20):
+                                    if self._stop_flags.get(batch_id) in ("pause", "stop"):
+                                        break
+                                    await asyncio.sleep(1.0)
+                                    active_remote = runner_hub.get_runner(license_id)
+                                    if active_remote is not None:
+                                        break
                             if active_remote is not None and active_remote.kind != "extension":
                                 raise RuntimeError(
                                     "Замість Chrome-розширення підключився фоновий Python-конектор (він відкриває окремий порожній Chrome). Закрийте його і натисніть СТАРТ."
                                 )
                             if active_remote is not None:
-                                self.db.add_batch_log(
-                                    batch_id,
-                                    f"[#{seq}/{batch['total_items']}] Заповнюю картку в Chrome: {card.title_uk}...",
-                                    "info",
-                                )
+                                safe_base = self.server_base_url
+                                if safe_base.startswith("http://") and (".onrender.com" in safe_base or ".vercel.app" in safe_base):
+                                    safe_base = "https://" + safe_base[len("http://"):]
                                 img_dl_urls = [
-                                    f"{self.server_base_url}/api/runner/media?path={quote(p)}"
+                                    f"{safe_base}/api/runner/media?path={quote(p)}"
                                     for p in card.local_images
                                 ]
+                                photo_note = (
+                                    f" (фото: {len(img_dl_urls)} підготовлено)"
+                                    if img_dl_urls
+                                    else (
+                                        f" (фото: {len(card.remote_images)} віддалених)"
+                                        if card.remote_images
+                                        else " (⚠️ 0 фото знайдено)"
+                                    )
+                                )
+                                self.db.add_batch_log(
+                                    batch_id,
+                                    f"[#{seq}/{batch['total_items']}] Заповнюю картку в Chrome: {card.title_uk}{photo_note}...",
+                                    "info",
+                                )
                                 af_timeout = (
                                     1800.0
                                     if (settings.specs_mode == "manual" or settings.save_mode == "fill_only_no_submit")
@@ -738,6 +779,10 @@ class BatchOrchestrator:
                             f"[#{seq}/{batch['total_items']}] Готово: {card.title_uk}{fixed_note}",
                             "success",
                         )
+                        for warn_msg in (autofill_dict.get("warnings") or [])[:4]:
+                            w_str = str(warn_msg or "").strip()
+                            if w_str:
+                                self.db.add_batch_log(batch_id, f"[#{seq}] ⚠️ {w_str}", "warning")
 
                     if use_browser and settings.between_cards_delay_sec > 0:
                         jitter = random.uniform(0.75, 1.2)

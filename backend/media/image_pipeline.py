@@ -247,7 +247,13 @@ async def _fetch_remote_image_bytes(
 ) -> bytes | None:
     try:
         await validate_url_ssrf(url, allow_local_for_tests=allow_local_for_tests)
-        resp = await client.get(url)
+        parsed_u = urlparse(url)
+        ref_origin = f"{parsed_u.scheme}://{parsed_u.netloc}/" if parsed_u.scheme and parsed_u.netloc else ""
+        req_headers = {"Referer": ref_origin} if ref_origin else {}
+        resp = await client.get(url, headers=req_headers)
+        if resp.status_code != 200 and req_headers:
+            # Retry once without Referer for CDNs that dislike self-referer
+            resp = await client.get(url)
         if resp.status_code != 200:
             return None
         ctype = (resp.headers.get("content-type") or "").lower()
@@ -791,6 +797,32 @@ async def prepare_product_images(
                 if len(collected) >= max_pool:
                     break
                 await _try_candidate(ddg_url)
+
+            # Simplified fallback query if full title + MPN code yielded too few photos
+            if len(collected) < min_desired:
+                simplified = re.sub(
+                    r"^(?:мобільний\s+телефон|смартфон|ноутбук|планшет|телевізор|навушники|пилосос|холодильник)\s+",
+                    "",
+                    clean_query,
+                    flags=re.IGNORECASE,
+                )
+                simplified = re.sub(r"\([^)]{3,30}\)", " ", simplified)
+                simplified = re.sub(r"\b[A-Z0-9]{4,}[-/][A-Z0-9]{1,}\b", " ", simplified)
+                simplified = re.sub(r"\s+", " ", simplified).strip()
+                if simplified and simplified.lower() != clean_query.lower() and len(simplified) >= 4:
+                    try:
+                        ddg_urls_2 = await asyncio.to_thread(
+                            _search_ddgs_sync,
+                            simplified,
+                            settings.max_photos + 6,
+                            getattr(settings, "research_source", "auto"),
+                        )
+                    except Exception:
+                        ddg_urls_2 = []
+                    for ddg_url in ddg_urls_2:
+                        if len(collected) >= max_pool:
+                            break
+                        await _try_candidate(ddg_url)
 
         # Rank: pure studio white background (>=0.78) FIRST, then higher white_score, preserving original order for ties
         collected.sort(key=lambda c: (0 if c[0] else 1, -round(c[1], 1), c[2]))

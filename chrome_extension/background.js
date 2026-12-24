@@ -47,7 +47,13 @@ let lastMarketplace = '';
 let lastError = '';
 let lastJobSummary = '';
 let activeJobInFlight = 0;
+let lastJobFinishedTs = 0;
+const ECO_BATCH_GRACE_MS = 5 * 60 * 1000;
 let lastVisionCaptureTs = 0;
+
+function isWithinBatchGraceWindow() {
+  return activeJobInFlight > 0 || (lastJobFinishedTs > 0 && Date.now() - lastJobFinishedTs < ECO_BATCH_GRACE_MS);
+}
 
 function isCartoAppHostUrl(url) {
   return /(cartoapp|kartochkitovarov-app2)\.onrender\.com/i.test(String(url || ''));
@@ -205,15 +211,16 @@ function cleanupSocket() {
 
 function scheduleReconnect(delayMs = 5000) {
   if (reconnectTimer) clearTimeout(reconnectTimer);
+  const effDelay = isWithinBatchGraceWindow() ? Math.min(delayMs, 1500) : delayMs;
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    if (activeJobInFlight <= 0 && !(await hasOpenCartoAppTab())) {
+    if (!isWithinBatchGraceWindow() && !(await hasOpenCartoAppTab())) {
       ecoSleeping = true;
       cleanupSocket();
       return;
     }
     connectWebSocket();
-  }, delayMs);
+  }, effDelay);
 }
 
 async function connectWebSocket(forceReconnect = false) {
@@ -226,9 +233,9 @@ async function connectWebSocket(forceReconnect = false) {
     return;
   }
 
-  // ECO-MODE (Render Free 750h saver): Only keep WebSocket open while a CartoApp tab is open
-  // or a job is actively running. Otherwise sleep so Render spins down after 15m idle!
-  if (!forceReconnect && activeJobInFlight <= 0) {
+  // ECO-MODE (Render Free 750h saver): Only keep WebSocket open while a CartoApp tab is open,
+  // a job is actively running, OR within 5-min grace window between multi-card batch jobs!
+  if (!forceReconnect && !isWithinBatchGraceWindow()) {
     const tabOpen = await hasOpenCartoAppTab();
     if (!tabOpen) {
       ecoSleeping = true;
@@ -672,7 +679,7 @@ async function handleVisionTask(msg) {
   } else if (workingTabId !== null) {
     try {
       const cand = await chrome.tabs.get(workingTabId);
-      if (cand && !cand.incognito && cand.url && !/cartoapp\.onrender\.com|127\.0\.0\.1|localhost/i.test(cand.url)) {
+      if (cand && !cand.incognito && cand.url && !isCartoAppHostUrl(cand.url) && !/127\.0\.0\.1|localhost/i.test(cand.url)) {
         tab = cand;
       }
     } catch (_e) {}
@@ -686,7 +693,14 @@ async function handleVisionTask(msg) {
           t.url &&
           /(?:zakupka\.com|shafa\.ua|prom\.ua|rozetka\.com\.ua|olx\.ua|bigl\.ua|horoshop)/i.test(t.url)
       ) ||
-      allTabs.find((t) => !t.incognito && t.active && t.url && !/cartoapp\.onrender\.com|127\.0\.0\.1|localhost/i.test(t.url)) ||
+      allTabs.find(
+        (t) =>
+          !t.incognito &&
+          t.active &&
+          t.url &&
+          !isCartoAppHostUrl(t.url) &&
+          !/127\.0\.0\.1|localhost/i.test(t.url)
+      ) ||
       null;
   }
   if (!tab || !tab.id) {
@@ -803,6 +817,9 @@ function arrayBufferToBase64(buffer) {
 }
 
 async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
+  if (!activeConfig) {
+    await loadSavedConfig();
+  }
   const limit = Math.max(1, Math.min(10, Number(maxPhotos) || 4));
   // imageUrls = already deduplicated & normalized local photos from backend.
   // NEVER mix imageUrls + remoteImages for the same card, otherwise the exact same photos get uploaded twice!
@@ -821,29 +838,54 @@ async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
     if (out.length >= limit) return;
     if (seenUrls.has(item.url)) return;
     seenUrls.add(item.url);
-    try {
-      const headers = {};
-      if (item.withToken && activeConfig && activeConfig.runnerToken) {
-        headers['X-Runner-Token'] = activeConfig.runnerToken;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      try {
+        let fetchUrl = item.url;
+        // CRITICAL: Rewrite http:// -> activeConfig.serverHttpUrl (https://) for /api/runner/media
+        // so Render's 301 HTTP->HTTPS redirect NEVER strips the X-Runner-Token header!
+        if (item.withToken && activeConfig && activeConfig.serverHttpUrl && /\/api\/runner\/media\b/i.test(fetchUrl)) {
+          try {
+            const parsed = new URL(fetchUrl);
+            fetchUrl = `${activeConfig.serverHttpUrl.replace(/\/+$/, '')}${parsed.pathname}${parsed.search}`;
+          } catch (_ue) {}
+        }
+        const headers = {};
+        if (item.withToken && activeConfig && activeConfig.runnerToken) {
+          headers['X-Runner-Token'] = activeConfig.runnerToken;
+        }
+        const resp = await fetch(fetchUrl, { headers, signal: controller.signal });
+        clearTimeout(timer);
+        if (!resp.ok) {
+          if ((resp.status === 429 || resp.status >= 500) && attempt === 0) {
+            await sleep(700);
+            continue;
+          }
+          return;
+        }
+        const blob = await resp.blob();
+        if (!blob || blob.size < 400 || blob.size > 12 * 1024 * 1024) return;
+        const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+        const buf = await blob.arrayBuffer();
+        const digest = await crypto.subtle.digest('SHA-256', buf);
+        const hashHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+        if (seenHashes.has(hashHex)) return;
+        seenHashes.add(hashHex);
+        const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+        out.push({
+          name: `photo_${out.length + 1}.${ext}`,
+          mime,
+          b64: arrayBufferToBase64(buf),
+        });
+        return;
+      } catch (_e) {
+        clearTimeout(timer);
+        if (attempt === 0) {
+          await sleep(500);
+          continue;
+        }
       }
-      const resp = await fetch(item.url, { headers });
-      if (!resp.ok) return;
-      const blob = await resp.blob();
-      if (!blob || blob.size < 400 || blob.size > 12 * 1024 * 1024) return;
-      const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
-      const buf = await blob.arrayBuffer();
-      const digest = await crypto.subtle.digest('SHA-256', buf);
-      const hashHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-      if (seenHashes.has(hashHex)) return;
-      seenHashes.add(hashHex);
-      const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
-      out.push({
-        name: `photo_${out.length + 1}.${ext}`,
-        mime,
-        b64: arrayBufferToBase64(buf),
-      });
-    } catch (_e) {
-      // Try next image source
     }
   }
 
@@ -959,8 +1001,12 @@ async function installSaveNetworkHook(tabId) {
           if (/"__typename"\s*:\s*"[^"]*Error"/i.test(t)) return 'errors';
           if (/"(success|ok|status)"\s*:\s*(false|"error"|"fail)/i.test(t)) return 'errors';
           if (/"(product_id|productId|item_id|advert_id|createdProduct|savedProduct)"\s*:\s*("?\d+|\{)/i.test(t)) return 'id';
-          if (/"(id)"\s*:\s*"?\d{5,}/i.test(t) && !/"(products|items|edges|nodes)"\s*:\s*\[/i.test(t)) return 'id';
-          if (/"(success|ok)"\s*:\s*true/i.test(t) || /"status"\s*:\s*"(ok|success|saved)"/i.test(t)) return 'ok';
+          if (/"(id)"\s*:\s*"?\d{2,}/i.test(t) && !/"(products|items|edges|nodes)"\s*:\s*\[/i.test(t)) return 'id';
+          if (
+            /"(success|ok|result)"\s*:\s*true/i.test(t) ||
+            /"(status|result)"\s*:\s*"(ok|success|saved)"/i.test(t)
+          )
+            return 'ok';
           if (/"(redirect|redirect_url|location|url)"\s*:\s*"[^"]*\/(edit|product|tovar|item|goods)/i.test(t)) return 'redirect';
           return 'unknown';
         };
@@ -1065,6 +1111,7 @@ async function handleAutofillJob(job) {
     return await _runAutofillJobInner(job);
   } finally {
     activeJobInFlight = Math.max(0, activeJobInFlight - 1);
+    lastJobFinishedTs = Date.now();
   }
 }
 
@@ -1101,7 +1148,7 @@ async function _runAutofillJobInner(job) {
         }
       } catch (_e) {}
     }
-    const cacheFresh = cached && Date.now() - cached.ts < 5 * 60 * 1000;
+    const cacheFresh = cached && Date.now() - cached.ts < 25 * 60 * 1000;
     if (!cacheFresh) {
       try {
         let listTab = await ensureSellerTab(listUrl, { forceFresh: false });
@@ -1112,7 +1159,17 @@ async function _runAutofillJobInner(job) {
         }
         if (scanRes && !scanRes.needs_login && Array.isArray(scanRes.items)) {
           if (scanRes.items.length > 0 || scanRes.confirmed_empty === true) {
-            const cacheEntry = { ts: Date.now(), items: scanRes.items };
+            // Union-merge with previously cached items so multi-page batches never forget earlier created cards
+            const prevItems = (cached && Array.isArray(cached.items)) ? cached.items : [];
+            const merged = [];
+            const seenKeys = new Set();
+            for (const it of [...scanRes.items, ...prevItems]) {
+              const k = `${String(it.sku || '').trim().toLowerCase()}|${normalizeTitleForDup(it.title || '')}`;
+              if (!k || k === '|' || seenKeys.has(k)) continue;
+              seenKeys.add(k);
+              merged.push(it);
+            }
+            const cacheEntry = { ts: Date.now(), items: merged };
             existingCatalogCache.set(originKey, cacheEntry);
             chrome.storage.local.set({ [`catalog_cache_${originKey}`]: cacheEntry }).catch(() => {});
           }
@@ -1163,7 +1220,13 @@ async function _runAutofillJobInner(job) {
   if (!targetUrl) {
     const winId = await findPreferredWindowId();
     const tabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
-    tab = tabs.find((t) => !t.incognito && t.url && !/cartoapp\.onrender\.com|127\.0\.0\.1|localhost/i.test(t.url));
+    tab = tabs.find(
+      (t) =>
+        !t.incognito &&
+        t.url &&
+        !isCartoAppHostUrl(t.url) &&
+        !/127\.0\.0\.1|localhost/i.test(t.url)
+    );
     if (!tab) {
       throw new Error('Вкажіть URL адмінки магазину в налаштуваннях партії або відкрийте сторінку додавання товару у вкладці Chrome.');
     }
@@ -1264,27 +1327,55 @@ async function _runAutofillJobInner(job) {
     photos: photosB64,
   });
 
-  // Step 4.5: If marketplace redirected to a post-save promo/upsell page (e.g. Shafa /promotion-packages or OLX),
-  // click "Опубликовать без рекламы" / "Опублікувати без реклами" on the NEW page!
+  // Step 4.2: Prom.ua / Bigl clean exit to product list AFTER Step-1 "Зберегти зміни" succeeded!
+  // Executed from background.js so a hard page reload on "Зберегти, перейти до списку" NEVER aborts the engine result!
+  if (fillRes && fillRes.success && fillRes.needs_prom_list_exit && tab && tab.id) {
+    try {
+      await chrome.scripting
+        .executeScript({
+          target: { tabId: tab.id },
+          func: () => {
+            const rx = /(зберегти,?\s*перейти\s+до\s+списку|сохранить,?\s*перейти\s+к\s+списку)/i;
+            const els = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+            const hit = els.find((el) => {
+              const r = el.getBoundingClientRect();
+              if (r.width < 20 || r.height < 16) return false;
+              const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+              return rx.test(t) && t.length <= 50;
+            });
+            if (!hit) return false;
+            hit.scrollIntoView({ behavior: 'instant', block: 'center' });
+            hit.click();
+            return true;
+          },
+        })
+        .catch(() => null);
+      await waitForTabComplete(tab.id, 12000, false).catch(() => null);
+      await sleep(500);
+    } catch (_e) {}
+  }
+
+  // Step 4.5: If marketplace redirected to a post-save promo/upsell page (e.g. Shafa /promotion-packages or OLX /promotion /confirm),
+  // click "Опубликовать без рекламы" / "Опублікувати без реклами" / "Не рекламувати" on the NEW page!
   if (settings.save_mode !== 'fill_only_no_submit' && tab && tab.id) {
     try {
       await sleep(900);
       const afterTab = await waitForTabComplete(tab.id, 10000, false).catch(() => null);
       const afterUrl = (afterTab && afterTab.url) || '';
-      if (/promotion-packages|promote|upsell/i.test(afterUrl) || marketplace === 'shafa' || marketplace === 'olx') {
+      if (/promotion-packages|promotion|promote|upsell|adding\/confirm/i.test(afterUrl) || marketplace === 'shafa' || marketplace === 'olx') {
         const promoRes = await chrome.scripting
           .executeScript({
             target: { tabId: tab.id },
             func: () => {
               const promoRx =
-                /^(опублікувати|опубликовать|розмістити|разместить|продовжити|продолжить|зберегти|сохранить)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн)/i;
-              const shortRx = /^без\s+реклам[иы]$/i;
+                /^(опублікувати|опубликовать|розмістити|разместить|продовжити|продолжить|зберегти|сохранить|перейти)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн|до\s+оголош)/i;
+              const shortRx = /^(без\s+реклам[иы]|без\s+просуван|не\s+рекламувати|не\s+рекламировать|пропустити|пропустить)$/i;
               const els = Array.from(document.querySelectorAll('button, a, [role="button"]'));
               const hit = els.find((el) => {
                 const r = el.getBoundingClientRect();
                 if (r.width < 20 || r.height < 16) return false;
                 const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-                return t && t.length <= 45 && (promoRx.test(t) || shortRx.test(t));
+                return t && t.length <= 50 && (promoRx.test(t) || shortRx.test(t));
               });
               if (!hit) return false;
               hit.scrollIntoView({ behavior: 'instant', block: 'center' });
@@ -1310,6 +1401,8 @@ async function _runAutofillJobInner(job) {
     const entry = existingCatalogCache.get(originKey);
     if (entry && Array.isArray(entry.items)) {
       entry.items.push({ title: card.title_uk || card.raw_title || '', sku: card.sku || '' });
+      entry.ts = Date.now();
+      chrome.storage.local.set({ [`catalog_cache_${originKey}`]: entry }).catch(() => {});
     }
   }
   return fillRes;
@@ -1682,13 +1775,135 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'UPLOAD_PHOTOS_MAIN_WORLD') {
+    (async () => {
+      try {
+        const targetTabId = (_sender && _sender.tab && _sender.tab.id) || workingTabId;
+        if (!targetTabId) {
+          sendResponse({ ok: false, error: 'No target tab' });
+          return;
+        }
+        const photosArr = Array.isArray(msg.photos) ? msg.photos : [];
+        const res = await chrome.scripting.executeScript({
+          target: { tabId: targetTabId },
+          world: 'MAIN',
+          func: (photosList) => {
+            try {
+              const files = [];
+              for (const p of photosList || []) {
+                const bin = atob(p.b64 || '');
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                files.push(new File([bytes], p.name || 'photo.jpg', { type: p.mime || 'image/jpeg' }));
+              }
+              if (!files.length) return { ok: false, count: 0 };
+
+              // Locate the image/photo block FIRST (never touch chat or CKEditor file inputs!)
+              let scopeRoot = null;
+              const headings = Array.from(document.querySelectorAll('h1, h2, h3, h4, label, span, div, p'));
+              for (const el of headings) {
+                if (el.children.length > 3) continue;
+                const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                if (!t || t.length > 70) continue;
+                if (/^(зображення|фотографії|фото\s+товару|фото|изображения|фотографии)(\s*\(\d|\s*$)/i.test(t)) {
+                  let anc = el.parentElement;
+                  for (let d = 0; d < 6 && anc && anc !== document.body; d++) {
+                    if (
+                      anc.querySelector('input[type="file"]') ||
+                      /завантажте\s+файл|перетягніть\s+фото|додати\s+фото|загрузите\s+файл/i.test(anc.textContent || '')
+                    ) {
+                      scopeRoot = anc;
+                      break;
+                    }
+                    anc = anc.parentElement;
+                  }
+                  if (scopeRoot) break;
+                }
+              }
+
+              const isBadInput = (inp) => {
+                if (!inp || inp.disabled) return true;
+                const accept = (inp.getAttribute('accept') || '').toLowerCase();
+                if (accept && !accept.includes('image') && !accept.includes('*') && /\.(csv|xls|xml|pdf|zip|doc|txt)/i.test(accept)) return true;
+                if (inp.closest('.cke, .ck-editor, .tox-tinymce, .ql-container, [class*="chat" i], [id*="chat" i]')) return true;
+                return false;
+              };
+
+              let fileInputs = scopeRoot
+                ? Array.from(scopeRoot.querySelectorAll('input[type="file"]')).filter((i) => !isBadInput(i))
+                : [];
+              if (!fileInputs.length) {
+                fileInputs = Array.from(document.querySelectorAll('input[type="file"]')).filter((i) => !isBadInput(i));
+              }
+
+              // Method 1: Set files + invoke React onChange directly in MAIN world!
+              if (fileInputs.length > 0) {
+                const targetInput = fileInputs[0];
+                const dt = new DataTransfer();
+                for (const f of files) dt.items.add(f);
+                try {
+                  Object.defineProperty(targetInput, 'files', { value: dt.files, configurable: true });
+                } catch (_e) {
+                  try {
+                    targetInput.files = dt.files;
+                  } catch (_e2) {}
+                }
+                targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+                targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+                // Also fire React __reactProps$ onChange if React missed synthetic change
+                try {
+                  const pk = Object.keys(targetInput).find((k) => k.startsWith('__reactProps$'));
+                  if (pk && targetInput[pk] && typeof targetInput[pk].onChange === 'function') {
+                    targetInput[pk].onChange({
+                      target: targetInput,
+                      currentTarget: targetInput,
+                      nativeEvent: new Event('change'),
+                      preventDefault() {},
+                      stopPropagation() {},
+                    });
+                  }
+                } catch (_re) {}
+                return { ok: true, method: 'main_input', count: files.length };
+              }
+
+              // Method 2: MAIN-world drop onto dropzone
+              const zoneRoot = scopeRoot || document;
+              const dropZone = Array.from(zoneRoot.querySelectorAll('div, section, label')).find((el) => {
+                const r = el.getBoundingClientRect();
+                if (r.width < 80 || r.height < 60) return false;
+                return /завантажте\s+файл|перетягніть\s+фото|загрузите\s+файл|додайте\s+скопійоване/i.test(el.textContent || '');
+              });
+              if (dropZone) {
+                const dt = new DataTransfer();
+                for (const f of files) dt.items.add(f);
+                dropZone.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+                dropZone.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+                dropZone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+                return { ok: true, method: 'main_drop', count: files.length };
+              }
+              return { ok: false, count: 0 };
+            } catch (err) {
+              return { ok: false, error: String(err && err.message ? err.message : err) };
+            }
+          },
+          args: [photosArr],
+        });
+        sendResponse((res && res[0] && res[0].result) || { ok: false });
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+      }
+    })();
+    return true;
+  }
+
   return false;
 });
 
-// Smart Eco-Keepalive: ONLY wake/reconnect if a CartoApp tab is open or a job is running.
-// When all CartoApp tabs are closed, disconnect immediately so Render Free sleeps and saves 750h/mo!
+// Smart Eco-Keepalive: ONLY wake/reconnect if a CartoApp tab is open, a job is running,
+// or within the 5-minute batch grace window between sequential cards!
+// When all CartoApp tabs are closed and idle, disconnect so Render Free sleeps and saves 750h/mo!
 async function syncEcoConnectionState() {
-  if (activeJobInFlight > 0) return;
+  if (isWithinBatchGraceWindow()) return;
   const tabOpen = await hasOpenCartoAppTab();
   if (tabOpen) {
     if (!wsConnected) connectWebSocket(false);

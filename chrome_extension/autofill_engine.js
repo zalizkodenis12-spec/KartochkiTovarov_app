@@ -294,19 +294,28 @@
   // back arrows (←), Cancel/Exit buttons, or "Перейти до списку" while filling a product card!
   let __cartoAllowPageNavigation = false;
   const __CARTO_BLOCKED_NAV_BTN_RX =
-    /(відміна|скасувати|отмена|назад|повернутися|вийти|выйти|до\s*списку|перейти\s*до\s*списку|переглянути\s*на\s*маркетплейсі)/i;
+    /(відміна|скасувати|отмена|назад|повернутися|до\s*списку|перейти\s*до\s*списку|переглянути\s*на\s*маркетплейсі|вийти\s+без|выйти\s+без)/i;
+  const __CARTO_STANDALONE_EXIT_RX = /^(вийти|выйти|вихід|выход|exit)$/i;
 
   function isBlockedNavigationElement(el) {
     if (!el || __cartoAllowPageNavigation) return false;
     try {
       const anchor = el.closest && el.closest('a[href]');
       if (anchor) {
+        // Allow same-origin form tabs (Horoshop/Zakupka/OpenCart tab links)
+        const isFormTab = Boolean(
+          anchor.matches('[role="tab"], [data-toggle="tab"], [data-tab], .x-tab') ||
+            (anchor.closest && anchor.closest('.nav-tabs, .tabs, .b-tabs, [role="tablist"], .x-tab-bar'))
+        );
         const rawHref = String(anchor.getAttribute('href') || '').trim();
         if (rawHref && !rawHref.startsWith('#') && !rawHref.toLowerCase().startsWith('javascript:')) {
           const dest = new URL(anchor.href, window.location.href);
           const curPath = (window.location.pathname || '').replace(/\/+$/, '');
           const destPath = (dest.pathname || '').replace(/\/+$/, '');
-          if (dest.origin !== window.location.origin || destPath !== curPath) {
+          if (dest.origin !== window.location.origin) {
+            return true;
+          }
+          if (destPath !== curPath && !isFormTab) {
             return true;
           }
         }
@@ -314,8 +323,9 @@
       const btn = el.closest && el.closest('button, [role="button"], a');
       if (btn) {
         const txt = String(btn.innerText || btn.value || btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-        if (txt && txt.length <= 60 && __CARTO_BLOCKED_NAV_BTN_RX.test(txt)) {
-          return true;
+        if (txt && txt.length <= 60) {
+          if (__CARTO_BLOCKED_NAV_BTN_RX.test(txt)) return true;
+          if (__CARTO_STANDALONE_EXIT_RX.test(txt)) return true;
         }
       }
     } catch (_e) {}
@@ -551,6 +561,32 @@
       }
     }
 
+    return false;
+  }
+
+  // Safe sidebar detector: rejects <body class="has-sidebar"> / <main class="with-sidebar"> / form wrappers (Zakupka.com!)
+  function isInsideRealSidebar(el) {
+    if (!el || !el.closest) return false;
+    let cur = el;
+    for (let depth = 0; depth < 12 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+      const tag = cur.tagName || '';
+      const cls = String(cur.className && typeof cur.className === 'string' ? cur.className : cur.getAttribute('class') || '');
+      const qaid = String((cur.getAttribute && cur.getAttribute('data-qaid')) || '');
+      const looksSidebar =
+        tag === 'ASIDE' ||
+        tag === 'NAV' ||
+        (/sidebar|left-menu/i.test(cls) && !/^(BODY|HTML|MAIN|SECTION|FORM)$/.test(tag)) ||
+        /sidebar/i.test(qaid);
+      if (looksSidebar) {
+        const hasMainForm = Boolean(
+          cur.querySelector &&
+            (cur.querySelector('form, input[name="pp_uk"], input[name="price"]') ||
+              cur.querySelectorAll('input:not([type="hidden"]), textarea').length >= 4)
+        );
+        if (!hasMainForm) return true;
+      }
+      cur = cur.parentElement;
+    }
     return false;
   }
 
@@ -894,7 +930,7 @@
 
   function findTabElement(patterns) {
     const candidates = queryAllDeep(
-      '[role="tab"], .nav-tabs a, .nav-tabs button, .tabs a, .tabs button, .tab-btn, [data-tab], [data-toggle="tab"], .b-tabs a, .b-tabs button, .b-tabs li, nav button, nav a'
+      '[role="tab"], .nav-tabs a, .nav-tabs button, .tabs a, .tabs button, .tab-btn, .x-tab, [class*="tab-item" i], [data-tab], [data-toggle="tab"], .b-tabs a, .b-tabs button, .b-tabs li, nav button, nav a'
     ).filter(isVisible);
 
     for (const rx of patterns) {
@@ -1055,7 +1091,11 @@
           form
         ).filter((el) => isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el));
         if (formControls.length >= 2) {
-          const hasSubmit = Boolean(findSubmitButton('publish') || findSubmitButton('draft') || form.querySelector('button[type="submit"], input[type="submit"]'));
+          const hasSubmit = Boolean(
+            findSubmitButton('publish', { skipFormCheck: true }) ||
+              findSubmitButton('draft', { skipFormCheck: true }) ||
+              form.querySelector('button[type="submit"], input[type="submit"]')
+          );
           if (hasSubmit) return true;
         }
       }
@@ -1551,7 +1591,7 @@
       };
     }
 
-    const editors = findDescriptionEditors(null);
+    const editors = findDescriptionEditors(coreElements);
     const ruRx = /(_ru\b|\[ru\]|data-lang="ru"|\(\s*ru\s*\)|рос|рус|російськ|на русском)/i;
     const ukRx = /(_uk\b|_ua\b|\[uk\]|\[ua\]|data-lang="uk"|data-lang="ua"|\(\s*u[ka]\s*\)|українськ|украинск)/i;
     function getDeepEditorHeading(el) {
@@ -2385,7 +2425,7 @@
   function findRubricSection() {
     // 1. Prefer container directly holding real rubric action buttons (`Вибрати рубрику` / `Підібрати автоматично`)
     const rubricBtnRx =
-      /(вибрати\s*рубрик|выбрать\s*рубрик|обрати\s*рубрик|підібрати\s*автоматично|подобрать\s*автоматически|автопідбір|автоподбор|вибрати\s*вручн|обрати\s*категор|выбрать\s*категор)/i;
+      /(вибрати\s*рубрик|выбрать\s*рубрик|обрати\s*рубрик|підібрати\s*автоматично|подобрать\s*автоматически|автопідбір|автоподбор|вибрати\s*вручн|обрати\s*категор|оберіть\s*категор|выбрать\s*категор)/i;
     const rubricBtn = queryAllDeep('button, a, [role="button"]').find(
       (el) =>
         isVisible(el) &&
@@ -3092,7 +3132,7 @@
         (el) =>
           isVisible(el) &&
           !isOutsideMainForm(el) &&
-          /^(вибрати\s*рубрик|выбрать\s*рубрик|обрати\s*рубрик|обрати\s*категор|вибрати\s*категор|выбрать\s*категор|вибрати\s*вручн)/i.test(
+          /^(вибрати\s*рубрик|выбрать\s*рубрик|обрати\s*рубрик|обрати\s*категор|оберіть\s*категор|вибрати\s*категор|выбрать\s*категор|вибрати\s*вручн)/i.test(
             (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
           )
       )
@@ -3357,7 +3397,7 @@
           (el) =>
             isVisible(el) &&
             !isOutsideMainForm(el) &&
-            /(вибрати\s*рубрик|обрати\s*рубрик|выбрать\s*рубрик|вибрати\s*вручн|выбрать\s*вручн|вибрати\s*категор|обрати\s*категор|выбрать\s*категор|каталог\s*рубрик)/i.test(
+            /(вибрати\s*рубрик|обрати\s*рубрик|выбрать\s*рубрик|вибрати\s*вручн|выбрать\s*вручн|вибрати\s*категор|обрати\s*категор|оберіть\s*категор|выбрать\s*категор|каталог\s*рубрик)/i.test(
               (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()
             )
         )
@@ -3455,7 +3495,7 @@
     // -----------------------------------------------------------------------
     if (isRubricStillMissing(rubricSection, hadPickBtnInitially, initialHiddenSnapshot)) {
       const manualTriggerRx =
-        /(вибрати\s*рубрик|обрати\s*рубрик|выбрать\s*рубрик|вибрати\s*вручн|выбрать\s*вручн|вибрати\s*категор|обрати\s*категор|выбрать\s*категор|змінити\s*рубрик|изменить\s*рубрик|каталог\s*рубрик)/i;
+        /(вибрати\s*рубрик|обрати\s*рубрик|выбрать\s*рубрик|вибрати\s*вручн|выбрать\s*вручн|вибрати\s*категор|обрати\s*категор|оберіть\s*категор|выбрать\s*категор|змінити\s*рубрик|изменить\s*рубрик|каталог\s*рубрик)/i;
       const triggerEl =
         queryAllDeep('button, a, [role="button"]', rubricSection || document).find(
           (el) =>
@@ -3683,8 +3723,12 @@
       '[data-section="specs"], [data-characteristics], [id*="dynamic-spec"], [id*="specs-box"], [id*="specs-section"], [id*="params-section"], [id*="characteristics"], [id*="category-filters"], [id*="attribute"], [class*="characteristic"], [class*="specs-list"], [class*="category-filter"], [class*="attribute"], [class*="rubric-props"], [class*="filters-block"]'
     ).filter((el) => isVisible(el) && !isOutsideMainForm(el));
 
-    // v3.3 + v3.8 + v4.0: Locate hashed-class React `Характеристики` / `Параметри` / `Властивості` / `Атрибути` cards across ALL marketplaces
-    const specHeadingRx = /^((основн[іы]е?|додатков[іы]?|дополнительн[ые]?|технічн[іи]?|техническ[ие]?)\s+)?(характеристик[иа]?|параметр[иы]?|властивост[іи]|свойств[ао]?|атрибут[иы]?|специфікац[іїя]|спецификац[иия])(\s+(товар[уа]?|та\s+параметри|и\s+параметры))?$/i;
+    // v3.3 + v3.8 + v4.0 + v5.2: Locate hashed-class React `Характеристики` / `Параметри` / `Властивості` / `Атрибути` cards across ALL marketplaces
+    // On OLX, also recognize `Додаткова інформація` (where OLX renders category parameters; never on Prom.ua!)
+    const isOlxHost = /olx\.ua/i.test(window.location.hostname || '');
+    const specHeadingRx = isOlxHost
+      ? /^(((основн[іы]е?|додатков[іы]?|дополнительн[ые]?|технічн[іи]?|техническ[ие]?)\s+)?(характеристик[иа]?|параметр[иы]?|властивост[іи]|свойств[ао]?|атрибут[иы]?|специфікац[іїя]|спецификац[иия])(\s+(товар[уа]?|та\s+параметри|и\s+параметры))?|додаткова\s+інформація|дополнительная\s+информация)$/i
+      : /^((основн[іы]е?|додатков[іы]?|дополнительн[ые]?|технічн[іи]?|техническ[ие]?)\s+)?(характеристик[иа]?|параметр[иы]?|властивост[іи]|свойств[ао]?|атрибут[иы]?|специфікац[іїя]|спецификац[иия])(\s+(товар[уа]?|та\s+параметри|и\s+параметры))?$/i;
     const headings = queryAllDeep('h1, h2, h3, h4, h5, div, span, p, legend, header').filter((el) => {
       if (!isVisible(el) || isOutsideMainForm(el)) return false;
       if (el.querySelector && el.querySelector('input, select, textarea, button')) {
@@ -4148,8 +4192,10 @@
           btnGroups.get(p).push(b);
         }
         for (const [grpEl, btns] of btnGroups.entries()) {
-          if (btns.length < 2 || btns.length > 6) continue;
           const ctx = getFieldContext(grpEl);
+          const isSizeGrid = /(розмір|размер|\bsize\b)/i.test(ctx);
+          const maxBtns = isSizeGrid ? 30 : 6;
+          if (btns.length < 2 || btns.length > maxBtns) continue;
           if (alwaysExcludeCtxRx.test(ctx)) continue;
           btns.forEach((b) => seen.add(b));
           found.push({ kind: 'button-group', el: grpEl, elements: btns });
@@ -6708,7 +6754,7 @@
     return false;
   }
 
-  async function uploadPhotosOnce(card, photos, jobId, filled, warnings) {
+  async function uploadPhotosOnce(card, photos, jobId, filled, warnings, marketplace = 'universal') {
     if (!photos || photos.length === 0) {
       if (Array.isArray(warnings) && !warnings.some((w) => w.includes('Немає фото'))) {
         warnings.push('Немає фото для завантаження у цю картку.');
@@ -6720,94 +6766,203 @@
       return; // Strictly prevent duplicate upload for same card
     }
 
-    // Scroll photo block into view first (important on Prom/Rozetka so lazy dropzone mounts cleanly)
-    const photoHeading = queryAllDeep('h2, h3, h4, div, span, label').find((el) => {
+    // 1. Locate & scroll the dedicated `Зображення` / `Фото` block into view FIRST
+    // (never grab a stray <input type="file"> from CKEditor, chat, or import dialogs!)
+    const photoHeading = queryAllDeep('h1, h2, h3, h4, div, span, label, p').find((el) => {
       if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 3) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return /^(зображення|фото|фотографії|додати\s*фото|изображения|фотографии)/i.test(t) && t.length <= 40;
+      return /^(зображення|фото|фотографії|фото\s+товару|додати\s*фото|изображения|фотографии)(\s*\(\d|\s*$)/i.test(t) && t.length <= 50;
     });
+    let photoScopeBox = null;
     if (photoHeading) {
       try {
         photoHeading.scrollIntoView({ behavior: 'instant', block: 'center' });
-        await sleep(180);
+        await sleep(220);
       } catch (_e) {}
+      let cur = photoHeading.parentElement;
+      for (let d = 0; d < 6 && cur && cur !== document.body && cur !== document.documentElement; d++) {
+        if (/^(FORM|MAIN)$/.test(cur.tagName)) break;
+        if (cur.querySelector('input[name="pp_uk"], input[name="price"]')) break;
+        const hasUploadHint =
+          Boolean(cur.querySelector('input[type="file"]')) ||
+          /(завантажте\s+файл|перетягніть\s+фото|додати\s+фото|загрузите\s+файл|скопійоване\s+зображення)/i.test(cur.textContent || '');
+        if (hasUploadHint) {
+          photoScopeBox = cur;
+          break;
+        }
+        cur = cur.parentElement;
+      }
     }
 
-    // Exclude CKEditor / TinyMCE / rich-text / import / sidebar file inputs!
-    const fileInputs = queryAllDeep('input[type="file"]').filter((el) => {
-      if (el.disabled) return false;
-      if (el.closest && el.closest('.ck, .cke, .cke_dialog, .tox, .mce-tinymce, aside, nav')) return false;
+    const isValidPhotoFileInput = (el) => {
+      if (!el || el.disabled) return false;
+      if (
+        el.closest &&
+        el.closest('.ck, .cke, .cke_dialog, .ck-editor, .tox, .mce-tinymce, .ql-container, aside, nav, [class*="chat" i], [id*="chat" i]')
+      ) {
+        return false;
+      }
       const acc = String(el.accept || '').toLowerCase();
-      if (acc && /(csv|xlsx|xls|xml|pdf|zip|video|audio)/i.test(acc) && !/image/i.test(acc)) return false;
+      if (acc && /(csv|xlsx|xls|xml|pdf|zip|video|audio|doc|txt)/i.test(acc) && !/image/i.test(acc)) return false;
       return true;
-    });
+    };
+
+    let scopedInputs = photoScopeBox ? queryAllDeep('input[type="file"]', photoScopeBox).filter(isValidPhotoFileInput) : [];
+    const globalInputs = queryAllDeep('input[type="file"]').filter(isValidPhotoFileInput);
+    const fileInputs = scopedInputs.length > 0 ? scopedInputs : globalInputs;
     const photoInput =
       fileInputs.find((el) => /(image|photo|img|pic|foto|gallery|media|зображ)/i.test((el.accept || '') + ' ' + getFieldContext(el))) ||
       fileInputs[0];
 
-    if (!photoInput) {
-      if (Array.isArray(warnings)) warnings.push('Поле для завантаження фото (<input type="file">) не знайдено.');
-      return;
-    }
-    if (photoInput.files && photoInput.files.length > 0) {
-      window.__cartoAppPhotosUploadedSig = cardSig;
-      return;
-    }
+    const isReactSpaMp = marketplace === 'prom' || marketplace === 'bigl' || marketplace === 'rozetka';
+
+    const readPhotoCountBadge = () => {
+      if (!photoScopeBox && !photoHeading) return 0;
+      const txt = ((photoScopeBox && photoScopeBox.innerText) || (photoHeading && photoHeading.innerText) || '').trim();
+      const m = txt.match(/\((\d+)\s*(?:з|из|\/)\s*\d+\)/i);
+      return m ? parseInt(m[1], 10) : 0;
+    };
 
     const countPhotoPreviews = () => {
       const box =
+        photoScopeBox ||
         (photoHeading && photoHeading.parentElement && photoHeading.parentElement.parentElement) ||
-        photoInput.closest('section, [class*="photo" i], [class*="image" i], [class*="gallery" i], [class*="media" i]') ||
-        photoInput.parentElement;
+        (photoInput && photoInput.closest('section, [class*="photo" i], [class*="image" i], [class*="gallery" i], [class*="media" i]')) ||
+        (photoInput && photoInput.parentElement);
       if (!box) return 0;
       return Array.from(box.querySelectorAll('img[src], [style*="background-image"]')).filter((img) => {
         if (!isVisible(img)) return false;
+        const src = String(img.getAttribute('src') || '');
+        if (/placeholder|camera|empty|no-image/i.test(src)) return false;
         const r = img.getBoundingClientRect();
         return r.width >= 36 && r.height >= 36;
       }).length;
     };
 
-    try {
-      const beforePreviews = countPhotoPreviews();
-      const dt = new DataTransfer();
-      const maxFiles = photoInput.multiple ? photos.length : 1;
-      for (let i = 0; i < maxFiles; i++) {
-        dt.items.add(base64ToFile(photos[i]));
-      }
-      photoInput.files = dt.files;
-      photoInput.dispatchEvent(new Event('input', { bubbles: true }));
-      photoInput.dispatchEvent(new Event('change', { bubbles: true }));
+    const beforePreviews = countPhotoPreviews();
+    const beforeBadge = readPhotoCountBadge();
 
-      // Wait up to 3.2s for Prom.ua / React dropzone preview thumbnails to appear
+    // If no <input type="file"> found at all, try MAIN-world dropzone on React SPAs (Prom/Bigl/Rozetka)
+    if (!photoInput) {
+      if (isReactSpaMp) {
+        const mainRes = await askBackground({ type: 'UPLOAD_PHOTOS_MAIN_WORLD', photos });
+        if (mainRes && mainRes.ok) {
+          const waitEnd = Date.now() + 3000;
+          while (Date.now() < waitEnd) {
+            await sleep(300);
+            if (countPhotoPreviews() > beforePreviews || readPhotoCountBadge() > beforeBadge) {
+              window.__cartoAppPhotosUploadedSig = cardSig;
+              filled.push(`photos:${photos.length}`);
+              showHud(card.title_uk || 'Товар', `✓ Завантажено ${photos.length} фото`, 'info');
+              return;
+            }
+          }
+        }
+      }
+      if (Array.isArray(warnings) && !warnings.some((w) => w.includes('Поле для завантаження фото'))) {
+        warnings.push('Поле для завантаження фото (<input type="file">) не знайдено.');
+      }
+      return;
+    }
+
+    if (photoInput.files && photoInput.files.length > 0 && (beforePreviews > 0 || beforeBadge > 0)) {
+      window.__cartoAppPhotosUploadedSig = cardSig;
+      return;
+    }
+
+    try {
+      let uploadedCount = 0;
+
+      // Support multiple individual single-file <input type="file"> slots (OLX / Horoshop!)
+      if (!photoInput.multiple && fileInputs.length > 1 && photos.length > 1) {
+        const slotCount = Math.min(fileInputs.length, photos.length);
+        for (let i = 0; i < slotCount; i++) {
+          const slotInp = fileInputs[i];
+          const dtSlot = new DataTransfer();
+          dtSlot.items.add(base64ToFile(photos[i]));
+          slotInp.files = dtSlot.files;
+          slotInp.dispatchEvent(new Event('input', { bubbles: true }));
+          slotInp.dispatchEvent(new Event('change', { bubbles: true }));
+          uploadedCount++;
+          await sleep(160);
+        }
+      } else {
+        const dt = new DataTransfer();
+        const maxFiles = photoInput.multiple || isReactSpaMp ? photos.length : 1;
+        for (let i = 0; i < maxFiles; i++) {
+          dt.items.add(base64ToFile(photos[i]));
+        }
+        photoInput.files = dt.files;
+        photoInput.dispatchEvent(new Event('input', { bubbles: true }));
+        photoInput.dispatchEvent(new Event('change', { bubbles: true }));
+        uploadedCount = maxFiles;
+      }
+
+      // Wait up to 3.2s for preview thumbnails or `Зображення (N з 10)` badge to increment
       let previewsAppeared = false;
       const waitEnd = Date.now() + 3200;
       while (Date.now() < waitEnd) {
         await sleep(320);
-        if (countPhotoPreviews() > beforePreviews) {
+        if (countPhotoPreviews() > beforePreviews || readPhotoCountBadge() > beforeBadge) {
           previewsAppeared = true;
           break;
         }
       }
 
-      // Fallback: if React dropzone ignored input.change, dispatch a DragEvent('drop') on its dropzone wrapper!
-      if (!previewsAppeared) {
+      // Fallback 1 (Prom / Bigl / Rozetka): Execute MAIN-world file/React onChange + drop injector!
+      // Isolated-world synthetic events often do NOT pass FileList into React's MAIN-world handler.
+      if (!previewsAppeared && isReactSpaMp) {
+        const mainRes = await askBackground({ type: 'UPLOAD_PHOTOS_MAIN_WORLD', photos });
+        if (mainRes && mainRes.ok) {
+          const waitMain = Date.now() + 3000;
+          while (Date.now() < waitMain) {
+            await sleep(320);
+            if (countPhotoPreviews() > beforePreviews || readPhotoCountBadge() > beforeBadge) {
+              previewsAppeared = true;
+              uploadedCount = photos.length;
+              break;
+            }
+          }
+        }
+      }
+
+      // Fallback 2 (ONLY on React SPAs where previews STILL didn't appear — never double-drop on non-Prom sites!)
+      if (!previewsAppeared && isReactSpaMp) {
+        const dtDrop = new DataTransfer();
+        for (const p of photos) dtDrop.items.add(base64ToFile(p));
         const dropZone =
+          (photoScopeBox &&
+            Array.from(photoScopeBox.querySelectorAll('div, section, label')).find((el) =>
+              /завантажте\s+файл|перетягніть\s+фото|загрузите\s+файл/i.test(el.textContent || '')
+            )) ||
           photoInput.closest('[class*="drop" i], [class*="upload" i], [class*="photo" i], [class*="image" i]') ||
           photoInput.parentElement;
         if (dropZone && typeof DragEvent === 'function') {
           try {
-            dropZone.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
-            dropZone.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
-            dropZone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-            await sleep(800);
+            dropZone.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dtDrop }));
+            dropZone.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dtDrop }));
+            dropZone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dtDrop }));
+            await sleep(1000);
+            if (countPhotoPreviews() > beforePreviews || readPhotoCountBadge() > beforeBadge) {
+              previewsAppeared = true;
+            }
           } catch (_de) {}
         }
       }
 
-      window.__cartoAppPhotosUploadedSig = cardSig;
-      filled.push(`photos:${maxFiles}`);
-      showHud(card.title_uk || 'Товар', `✓ Завантажено ${maxFiles} фото`, 'info');
-      await sleep(350);
+      const filesAttachedOnInput = Boolean(photoInput.files && photoInput.files.length > 0);
+      // Only lock uploaded signature if thumbnails actually appeared OR (on non-Prom standard HTML forms) files are genuinely attached on the input!
+      if (previewsAppeared || (!isReactSpaMp && filesAttachedOnInput)) {
+        window.__cartoAppPhotosUploadedSig = cardSig;
+        filled.push(`photos:${uploadedCount}`);
+        showHud(card.title_uk || 'Товар', `✓ Завантажено ${uploadedCount} фото`, 'info');
+        await sleep(350);
+      } else {
+        // Leave unlocked so Step 10.5 / Step 12 retry can succeed once lazy upload widget finishes mounting!
+        if (Array.isArray(warnings) && !warnings.some((w) => w.includes('Прев\'ю фото не з\'явились'))) {
+          warnings.push('Прев\'ю фото не з\'явились після першої спроби — повторю завантаження пізніше.');
+        }
+      }
     } catch (err) {
       warnings.push('Фото не вдалось прикріпити автоматично: ' + String(err));
     }
@@ -7188,14 +7343,15 @@
     return verdict;
   }
 
-  // v3.9.8: Auto-click "Опубликовать без рекламы" / "Опублікувати без реклами" on Shafa / OLX post-save promo pages!
+  // v3.9.8 + v5.2: Auto-click "Опубликовать без рекламы" / "Опублікувати без реклами" / "Не рекламувати" on Shafa / OLX post-save promo pages!
   async function autoSkipPromoUpsell() {
-    const promoRx = /^(опублікувати|опубликовать|розмістити|разместить|продовжити|продолжить|зберегти|сохранить)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн)/i;
-    const shortRx = /^без\s+реклам[иы]$/i;
+    const promoRx =
+      /^(опублікувати|опубликовать|розмістити|разместить|продовжити|продолжить|зберегти|сохранить|перейти)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн|до\s+оголош)/i;
+    const shortRx = /^(без\s+реклам[иы]|без\s+просуван|не\s+рекламувати|не\s+рекламировать|пропустити|пропустить)$/i;
     const btns = queryAllDeep('button, a, [role="button"]').filter((el) => isVisible(el));
     const hit = btns.find((b) => {
       const t = (b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim();
-      return t && t.length <= 45 && (promoRx.test(t) || shortRx.test(t));
+      return t && t.length <= 50 && (promoRx.test(t) || shortRx.test(t));
     });
     if (!hit) return false;
     showHud('Публікація', `Натискаю «${(hit.innerText || '').trim()}»...`, 'ok');
@@ -7327,7 +7483,7 @@
     }
   }
 
-  function checkSaveSuccess(initialUrl) {
+  function checkSaveSuccess(initialUrl, marketplace = 'universal') {
     const errors = collectValidationErrors();
     if (errors.length > 0) return false;
 
@@ -7353,28 +7509,36 @@
       return true;
     }
 
-    // 0d. Shafa / OLX post-save promotion upsell page (product IS already created!)
-    if (/\/(promotion-packages|promote|upsell|success)(\/|\?|$)/i.test(currNoHash)) {
+    // 0d. Shafa / OLX post-save promotion upsell or confirmation page (product IS already created!)
+    if (/\/(promotion-packages|promotion|promote|upsell|adding\/confirm|success)(\/|\?|$)/i.test(currNoHash)) {
       return true;
     }
 
     // 1. Real navigation away from /new, /create, /add, /adding AFTER an actual Save click!
-    // STRICT GUARD: landing on a list page (e.g. /cms/product) WITHOUT strong network evidence or success toast is NOT a save!
+    // STRICT GUARD for Prom/Bigl: landing on /cms/product WITHOUT network evidence or success toast is NOT a save!
+    // For Zakupka/OLX classic full-page POST redirects, allow clean redirect when no network error occurred.
     if (
       __cartoSaveClickTs > 0 &&
       initNoHash !== currNoHash &&
       /\/(new|create|add|adding)(\/|\?|$)/i.test(initNoHash) &&
       !/\/(new|create|add|adding)(\/|\?|$)/i.test(currNoHash)
     ) {
-      const isListLanding = /\/(cms\/product|tovary-foto|main\/goods|myaccount)\/?(\?.*)?$/i.test(currNoHash);
-      if (!isListLanding) {
-        return true;
-      }
+      const isPromListLanding = /\/cms\/product\/?(\?.*)?$/i.test(currNoHash);
+      const isOtherListLanding = /\/(tovary-foto|main\/goods|myaccount)\/?(\?.*)?$/i.test(currNoHash);
       const netEv = getNetworkSaveEvidence();
-      if (netEv === 'strong' || netEv === 'weak' || __cartoToastSeen) {
+      if (isPromListLanding || marketplace === 'prom' || marketplace === 'bigl') {
+        if (isPromListLanding) {
+          return netEv === 'strong' || netEv === 'weak' || __cartoToastSeen;
+        }
         return true;
       }
-      return false;
+      if (isOtherListLanding) {
+        if (marketplace === 'zakupka' || marketplace === 'olx') {
+          return netEv !== 'error';
+        }
+        return netEv === 'strong' || netEv === 'weak' || __cartoToastSeen;
+      }
+      return true;
     }
 
     // 2. Hash transition to #saved / #success (used in SPAs and sandbox)
@@ -7396,20 +7560,26 @@
     return false;
   }
 
-  function findSubmitButton(saveMode) {
+  function findSubmitButton(saveMode, opts = {}) {
     // NEVER click buttons (like "Додати товар") if we are NOT on an open product form!
-    if (!hasProductFormOpen()) return null;
+    if (!opts.skipFormCheck && !hasProductFormOpen()) return null;
+    const mp = String(opts.marketplace || '').toLowerCase();
 
-    // Include sticky top-bar buttons (even if wrapped in <header>), while excluding sidebars/nav/HUD!
+    // Include sticky top-bar buttons (even if wrapped in <header>), while excluding real sidebars/nav/HUD!
+    // Uses safe isInsideRealSidebar() so Zakupka's <body class="has-sidebar"> NEVER hides the Save button!
     const buttons = queryAllDeep('button, input[type="submit"], a.btn, [role="button"]').filter((el) => {
       if (!isVisible(el) || !isButtonTrulyEnabled(el)) return false;
-      if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, [class*="sidebar" i]')) return false;
+      if (el.closest && el.closest('#__cartoapp_live_hud')) return false;
+      if (isInsideRealSidebar(el)) return false;
       return true;
     });
 
     // Explicitly EXCLUDE preview/navigation/copy/list buttons (Prom.ua sticky top bar has `Зберегти та переглянути` & `Зберегти, перейти до списку` to the LEFT of `Зберегти зміни`!)
+    // Allow `Зберегти та вийти` (Horoshop/OpenCart) while still blocking standalone `Вийти` / `Вийти без збереження`!
     const EXCLUDE_SAVE_BTN_RX =
-      /(переглянути\s+на\s+маркетплейсі|перейти\s+до\s+списку|перегляд\s+позиції|копіювати|папк|folder|оптов|wholesale|характер|скасувати|відміна|назад|вийти)/i;
+      /(переглянути\s+на\s+маркетплейсі|попередній\s+перегляд|предварительный\s+просмотр|перейти\s+до\s+списку|перегляд\s+позиції|копіювати|папк|folder|оптов|wholesale|характер|скасувати|відміна|назад|вийти\s+без|выйти\s+без)/i;
+    const isExcludedBtnText = (txt) =>
+      EXCLUDE_SAVE_BTN_RX.test(txt) || /^(вийти|выйти|вихід|выход)$/i.test(txt);
 
     const savePatterns =
       saveMode === 'draft'
@@ -7420,38 +7590,45 @@
             /^сохранить\s+изменения$/i,
             /^зберегти$/i,
             /^сохранить$/i,
-            /зберегти\s+та\s+закрити/i,
-            /сохранить\s+и\s+закрыть/i,
+            /зберегти\s+та\s+(закрити|вийти)/i,
+            /сохранить\s+и\s+(закрыть|выйти)/i,
             /зберегти/i,
             /сохранить/i,
+            /відправити\s+на\s+модерац/i,
+            /отправить\s+на\s+модерац/i,
+            ...(mp === 'olx' || mp === 'shafa'
+              ? [/опублікувати/i, /опубликовать/i, /^додати\s+(товар|оголошен)/i, /^добавить\s+(товар|объявлен)/i]
+              : []),
           ]
         : [
             /^зберегти\s+зміни$/i,
             /^сохранить\s+изменения$/i,
             /^опублікувати$/i,
             /^опубликовать$/i,
-            /зберегти\s+та\s+закрити/i,
-            /сохранить\s+и\s+закрыть/i,
+            /відправити\s+на\s+модерац/i,
+            /отправить\s+на\s+модерац/i,
+            /зберегти\s+та\s+(закрити|вийти)/i,
+            /сохранить\s+и\s+(закрыть|выйти)/i,
             /^зберегти$/i,
             /^сохранить$/i,
             /опублікувати/i,
             /опубликовать/i,
             /зберегти/i,
             /сохранить/i,
-            /^додати\s+товар$/i,
-            /^добавить\s+товар$/i,
+            /^додати\s+(товар|оголошен)/i,
+            /^добавить\s+(товар|объявлен)/i,
           ];
 
     for (const rx of savePatterns) {
       const hit = buttons.find((b) => {
         const txt = (b.innerText || b.value || '').replace(/\s+/g, ' ').trim();
         if (!txt || txt.length > 50) return false;
-        if (EXCLUDE_SAVE_BTN_RX.test(txt)) return false;
+        if (isExcludedBtnText(txt)) return false;
         return rx.test(txt);
       });
       if (hit) return hit;
     }
-    return buttons.find((b) => b.type === 'submit' && !EXCLUDE_SAVE_BTN_RX.test((b.innerText || b.value || '').trim())) || null;
+    return buttons.find((b) => b.type === 'submit' && !isExcludedBtnText((b.innerText || b.value || '').trim())) || null;
   }
 
   async function autoConfirmSaveModal() {
@@ -7488,7 +7665,12 @@
     );
     if (!btn) return false;
 
-    clickLikeHuman(btn);
+    try {
+      __cartoAllowPageNavigation = true;
+      clickLikeHuman(btn);
+    } finally {
+      __cartoAllowPageNavigation = false;
+    }
     await sleep(550);
     return true;
   }
@@ -8190,10 +8372,13 @@
     coreElements,
     filled,
     preRubricControls,
-    auditIssuesFixed
+    auditIssuesFixed,
+    warnings = []
   ) {
-    await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
-    await sleep(300);
+    if (marketplace !== 'prom' && marketplace !== 'bigl') {
+      await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
+      await sleep(300);
+    }
 
     showHud(card.title_uk || 'Товар', '🧠 Перевіряю всі поля картки перед збереженням...', 'info');
 
@@ -8338,7 +8523,11 @@
         const picked = await fillCategoryOrRubric(card, marketplace, coreElements, filled);
         if (picked) {
           if (settings.fill_specs !== false) {
-            await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls, warnings);
+            if (marketplace === 'prom' || marketplace === 'bigl') {
+              await fillPromCategoryCharacteristics(card, marketplace, coreElements, filled);
+            } else {
+              await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls, warnings);
+            }
           }
           auditIssuesFixed.push('Дообрано Рубрику та характеристики перед збереженням');
         }
@@ -8558,8 +8747,8 @@
     for (const el of raw) {
       if (!el || seen.has(el)) continue;
       seen.add(el);
-      if (el.closest && el.closest('#__cartoapp_live_hud, #__cartoapp_vision_overlay, #__cartoapp_manual_panel')) continue;
-      if (el.closest && el.closest('aside, nav, header, [class*="sidebar" i], [class*="left-menu" i], [data-qaid*="sidebar" i]')) continue;
+      if (el.closest && el.closest('#__cartoapp_live_hud, #__cartoapp_vision_overlay, #__cartoapp_manual_panel, header')) continue;
+      if (isInsideRealSidebar(el)) continue;
       if (!isVisible(el)) continue;
       if (el.tagName === 'LABEL') {
         const lblTxt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -9089,8 +9278,8 @@
 
     // 6.5. EARLY PHOTO UPLOAD (right after Title/Desc/Price, BEFORE Rubric & Characteristics!)
     // Gives Prom/Rozetka CDN 15-40s of natural runway to finish uploading photos while specs are filled!
-    if (settings.fill_photos !== false && photos.length > 0 && !filled.some((f) => f === 'photos' || f.startsWith('photos:'))) {
-      await uploadPhotosOnce(card, photos, jobId, filled, warnings);
+    if (settings.fill_photos !== false && !filled.some((f) => f === 'photos' || f.startsWith('photos:'))) {
+      await uploadPhotosOnce(card, photos, jobId, filled, warnings, marketplace);
     }
 
     // 7. Deep Universal Rubric Engine (`Підібрати автоматично` + `<select>`/Combobox + `Вибрати рубрику` Multi-Query Search + 8-Level ⊞ Tree)
@@ -9125,19 +9314,24 @@
       }
     }
 
-    // 8. ALL Dynamic Category Filters / Characteristics (Prom/Rozetka Accordion + AI FILL_CHARACTERISTICS + React dropdowns)
+    // 8. ALL Dynamic Category Filters / Characteristics (Prom Accordion + AI FILL_CHARACTERISTICS + React dropdowns)
     if (settings.fill_specs !== false && specsMode !== 'manual') {
+      // Horoshop isolated tab switch: characteristics live on dedicated `Характеристики` / `Параметри` tab!
+      if (marketplace === 'horoshop') {
+        await openTabIfAvailable([/^характеристик/i, /^параметр/i, /^атрибут/i], accountPlan, false);
+        await sleep(300);
+      }
       await fillConditionButtons(card, coreElements, filled);
       await fillStandaloneBrandIfNeeded(card, marketplace, coreElements, filled);
       await fillShafaFastHelpers(card, filled, coreElements);
       let promSpecsCount = 0;
       let promHandledSpecCard = false;
-      if (marketplace === 'prom' || marketplace === 'bigl' || marketplace === 'rozetka') {
+      // STRICT ISOLATION: fillPromCategoryCharacteristics is dedicated to Prom/Bigl ONLY!
+      // Rozetka uses fillDynamicCharacteristics cleanly without double-running.
+      if (marketplace === 'prom' || marketplace === 'bigl') {
         promSpecsCount = await fillPromCategoryCharacteristics(card, marketplace, coreElements, filled);
         promHandledSpecCard = Boolean(
-          (marketplace === 'prom' || marketplace === 'bigl') &&
-            window.__cartoLastPromSpecStats &&
-            window.__cartoLastPromSpecStats.specCard
+          window.__cartoLastPromSpecStats && window.__cartoLastPromSpecStats.specCard
         );
       }
       // On Prom/Bigl, once our dedicated engine owns `Характеристики категорії`, NEVER run generic
@@ -9193,9 +9387,13 @@
       await sleep(stepDelay);
     }
 
-    // 10.5. Photos retry (if Step 6.5 didn't attach yet, e.g. file input mounted after rubric)
+    // 10.5. Photos retry (if Step 6.5 didn't attach yet, e.g. file input mounted after rubric OR on Horoshop `Фото` tab)
     if (settings.fill_photos !== false && photos.length > 0 && !filled.some((f) => f === 'photos' || f.startsWith('photos:'))) {
-      await uploadPhotosOnce(card, photos, jobId, filled, warnings);
+      if (marketplace === 'horoshop') {
+        await openTabIfAvailable([/^фото/i, /^зображен/i, /^изображен/i, /^галере/i], accountPlan, false);
+        await sleep(300);
+      }
+      await uploadPhotosOnce(card, photos, jobId, filled, warnings, marketplace);
     }
 
     // 11. Keywords / Пошукові запити (UK + RU, 20–30 tag chips via Enter + comma fallback, with form-submit guard!)
@@ -9341,7 +9539,7 @@
 
     // 12. Photos final fallback (if not already uploaded in Step 6.5 / 10.5)
     if (settings.fill_photos !== false && photos.length > 0 && !filled.some((f) => f === 'photos' || f.startsWith('photos:'))) {
-      await uploadPhotosOnce(card, photos, jobId, filled, warnings);
+      await uploadPhotosOnce(card, photos, jobId, filled, warnings, marketplace);
     }
 
     // 12.5. Main-form Dimensions & Weight (`Габаритні розміри`: Ширина, Висота, Довжина, Вага)
@@ -9387,7 +9585,8 @@
       coreElements,
       filled,
       preRubricControls,
-      auditIssuesFixed
+      auditIssuesFixed,
+      warnings
     );
 
     // Capture verified form selectors & rubric path BEFORE Save clicks (in case SPA unmounts form upon save redirect!)
@@ -9424,6 +9623,7 @@
     // Layer D (Part 2): 3-Attempt Save → Diagnose → Repair → Learn Loop
     const saveMode = String(settings.save_mode || 'draft');
     let saveConfirmed = false;
+    let needsPromListExit = false;
     let saveAttempts = 0;
 
     // ✋ v3.9 Manual characteristics: everything else is filled -> wait for the user's «▶ Продовжити»
@@ -9470,7 +9670,7 @@
       const MAX_SAVE_ATTEMPTS = 5;
       for (let attempt = 1; attempt <= MAX_SAVE_ATTEMPTS; attempt++) {
         saveAttempts = attempt;
-        const submitBtn = findSubmitButton(saveMode);
+        const submitBtn = findSubmitButton(saveMode, { marketplace });
         if (!submitBtn) {
           warnings.push('Кнопку збереження не знайдено на сторінці.');
           break;
@@ -9507,7 +9707,7 @@
             break;
           }
           currentErrors = collectValidationErrors();
-          isSaved = checkSaveSuccess(urlBeforeSaveClick);
+          isSaved = checkSaveSuccess(urlBeforeSaveClick, marketplace);
           if (isSaved && currentErrors.length === 0) {
             await autoSkipPromoUpsell();
             break;
@@ -9538,35 +9738,16 @@
         if (isSaved && currentErrors.length === 0) {
           // Prom.ua / Bigl STRICT 2-STEP FINAL SAVE:
           // Step 1 (`Зберегти зміни`) ALREADY succeeded and saved the card ->
-          // Step 2: wait briefly for `/edit/<id>` to settle, then click `Зберегти, перейти до списку` to exit cleanly to the product list!
+          // Hand off Step 2 (`Зберегти, перейти до списку`) to background.js via `needsPromListExit = true`
+          // so a full-page navigation on that click NEVER aborts our executeScript promise!
           if (marketplace === 'prom' || marketplace === 'bigl') {
-            showHud(card.title_uk || 'Товар', '✓ Зміни збережено! Натискаю «Зберегти, перейти до списку»...', 'ok');
-            await sleep(900);
-            const saveAndListBtn = queryAllDeep('button, a, [role="button"]').find((el) => {
-              if (!isVisible(el) || !isButtonTrulyEnabled(el)) return false;
-              if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, [class*="sidebar" i]')) return false;
-              const t = (el.innerText || el.value || el.textContent || '').replace(/\s+/g, ' ').trim();
-              return /зберегти,?\s*перейти\s*до\s*списку|сохранить,?\s*перейти\s*к\s*списку/i.test(t);
-            });
-            if (saveAndListBtn) {
-              suppressBeforeUnload();
-              try {
-                __cartoAllowPageNavigation = true;
-                clickLikeHuman(saveAndListBtn);
-              } finally {
-                __cartoAllowPageNavigation = false;
-              }
-              const listWaitEnd = Date.now() + 3500;
-              while (Date.now() < listWaitEnd) {
-                await sleep(250);
-                await autoConfirmSaveModal();
-                if (/\/cms\/product\/?(\?.*)?$/i.test(window.location.href || '')) break;
-              }
-              filled.push('prom_save_and_list');
-            }
+            showHud(card.title_uk || 'Товар', '✓ Зміни збережено! Переходжу до списку товарів...', 'ok');
+            await sleep(700);
+            needsPromListExit = true;
+            filled.push('prom_save_and_list');
           } else if (/\/edit\/\d+/i.test(window.location.href || '') && /\/(new|create|add)/i.test(initialUrl)) {
             // Zakupka / other sites: if saved by redirecting from /new/ to /edit/12345/, click "Зберегти та закрити" if visible
-            const closeBtn = findSubmitButton('publish');
+            const closeBtn = findSubmitButton('publish', { marketplace });
             if (closeBtn && /закрити|закрыть|вийти|выйти/i.test((closeBtn.innerText || closeBtn.value || '').trim())) {
               suppressBeforeUnload();
               try {
@@ -9739,6 +9920,7 @@
     return {
       success: ok,
       saved_as: saveMode,
+      needs_prom_list_exit: Boolean(ok && needsPromListExit),
       account_plan: accountPlan,
       product_url: window.location.href,
       filled_fields: filled,
@@ -10741,10 +10923,15 @@
       if (pendingEntries.length === 0 && domApplied > 0) {
         const wantsSave = saveAfter || /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
         if (wantsSave) {
-          const saveBtn = findSubmitButton('publish') || findSubmitButton('draft');
+          const saveBtn = findSubmitButton('publish', { marketplace }) || findSubmitButton('draft', { marketplace });
           if (saveBtn) {
             suppressBeforeUnload();
-            clickLikeHuman(saveBtn);
+            try {
+              __cartoAllowPageNavigation = true;
+              clickLikeHuman(saveBtn);
+            } finally {
+              __cartoAllowPageNavigation = false;
+            }
             ctx.history.push(`script[save] «${(saveBtn.innerText || saveBtn.value || 'Зберегти').trim()}»`);
             await sleep(900);
             await autoConfirmSaveModal();
@@ -10834,10 +11021,15 @@
         const wantsSave = saveAfter || /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
         const alreadyClickedSave = ctx.history.some((h) => /(зберег|сохран|опублік|опублик)/i.test(h));
         if (wantsSave && !alreadyClickedSave) {
-          const saveBtn = findSubmitButton('publish') || findSubmitButton('draft');
+          const saveBtn = findSubmitButton('publish', { marketplace }) || findSubmitButton('draft', { marketplace });
           if (saveBtn) {
             suppressBeforeUnload();
-            clickLikeHuman(saveBtn);
+            try {
+              __cartoAllowPageNavigation = true;
+              clickLikeHuman(saveBtn);
+            } finally {
+              __cartoAllowPageNavigation = false;
+            }
             ctx.history.push(`click «${(saveBtn.innerText || saveBtn.value || 'Зберегти').trim()}»`);
             await sleep(900);
             await autoConfirmSaveModal();
@@ -10892,10 +11084,15 @@
       const wantsSave = saveAfter || /(зберег|сохран|опублік|опублик|закрит|закрыт|выйт|вийти)/i.test(goal);
       const alreadyClickedSave = ctx.history.some((h) => /(зберег|сохран|опублік|опублик)/i.test(h));
       if (wantsSave && !alreadyClickedSave) {
-        const saveBtn = findSubmitButton('publish') || findSubmitButton('draft');
+        const saveBtn = findSubmitButton('publish', { marketplace }) || findSubmitButton('draft', { marketplace });
         if (saveBtn) {
           suppressBeforeUnload();
-          clickLikeHuman(saveBtn);
+          try {
+            __cartoAllowPageNavigation = true;
+            clickLikeHuman(saveBtn);
+          } finally {
+            __cartoAllowPageNavigation = false;
+          }
           ctx.history.push(`click «${(saveBtn.innerText || saveBtn.value || 'Зберегти').trim()}»`);
           await sleep(900);
           await autoConfirmSaveModal();

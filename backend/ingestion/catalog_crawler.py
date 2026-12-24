@@ -24,7 +24,7 @@ from backend.ingestion.donor_scraper import (
     scrape_donor_url,
     validate_url_ssrf,
 )
-from backend.ingestion.file_parsers import parse_tabular_bytes
+from backend.ingestion.file_parsers import _parse_number_str, parse_tabular_bytes
 from backend.models import ProductDimensions, RawProductInput, WholesaleTier
 
 _BROWSER_HEADERS = {
@@ -55,15 +55,11 @@ def _parse_float(val: Any) -> float | None:
     if isinstance(val, (int, float)):
         return float(val) if val > 0 else None
     s = str(val).replace("\u00a0", " ").strip()
-    m = _PRICE_RE.search(s)
+    m = re.search(r"\d[\d\s\u00a0\u202f.,]*", s)
     if not m:
         return None
-    num_s = m.group(1).replace(" ", "").replace(",", ".")
-    try:
-        v = float(num_s)
-        return v if v > 0 else None
-    except ValueError:
-        return None
+    v = _parse_number_str(m.group(0).rstrip("., "))
+    return v if (v is not None and v > 0) else None
 
 
 def _resolve_images(raw_imgs: Any, base_url: str) -> list[str]:
@@ -415,8 +411,10 @@ def _resolve_availability(obj: dict[str, Any]) -> tuple[bool, str]:
             if mapped is not None:
                 return mapped
 
-    # Check schema.org offers.availability too
+    # Check schema.org offers.availability too (supports dict OR list of Offer dicts!)
     offers = obj.get("offers")
+    if isinstance(offers, list) and offers:
+        offers = next((o for o in offers if isinstance(o, dict)), None)
     if isinstance(offers, dict) and isinstance(offers.get("availability"), str):
         mapped = _normalize_availability_text(offers["availability"])
         if mapped is not None:
@@ -507,25 +505,26 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
             or ""
         )
     )
+    offers_obj = obj.get("offers")
+    if isinstance(offers_obj, list) and offers_obj:
+        offers_obj = next((o for o in offers_obj if isinstance(o, dict)), None)
+    offer_price = offers_obj.get("price") if isinstance(offers_obj, dict) else None
     price = _parse_float(
         obj.get("price")
         or obj.get("price_uah")
         or obj.get("retail_price")
-        or (obj.get("offers", {}) or {}).get("price")
-        if isinstance(obj.get("offers"), dict)
-        else obj.get("price") or obj.get("price_uah") or obj.get("retail_price")
+        or offer_price
     )
     desc = _clean_text(
         str(obj.get("description") or obj.get("desc") or obj.get("details") or obj.get("fullDescription") or "")
     )
     category = _clean_text(str(obj.get("category") or obj.get("category_name") or obj.get("type") or ""))
-    brand = _clean_text(
-        str(
-            obj.get("brand", {}).get("name")
-            if isinstance(obj.get("brand"), dict)
-            else obj.get("brand") or obj.get("vendor") or ""
-        )
-    )
+    raw_brand = obj.get("brand")
+    if isinstance(raw_brand, dict):
+        brand_val = raw_brand.get("name") or obj.get("vendor") or ""
+    else:
+        brand_val = raw_brand or obj.get("vendor") or ""
+    brand = _clean_text(str(brand_val))
     country = _clean_text(str(obj.get("country") or obj.get("country_of_origin") or ""))
     url = str(obj.get("url") or obj.get("href") or obj.get("link") or "").strip()
     if url:
@@ -558,7 +557,10 @@ def _dict_to_raw_product(obj: dict[str, Any], base_url: str) -> RawProductInput 
     if isinstance(dims_obj, ProductDimensions):
         dimensions: ProductDimensions | None = dims_obj
     elif isinstance(dims_obj, dict):
-        dimensions = ProductDimensions(**dims_obj)
+        try:
+            dimensions = ProductDimensions(**dims_obj)
+        except Exception:
+            dimensions = extract_dimensions_from_text(specs, desc, title)
     else:
         dimensions = extract_dimensions_from_text(specs, desc, title)
 

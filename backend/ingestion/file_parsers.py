@@ -8,12 +8,19 @@ from __future__ import annotations
 import csv
 import io
 import re
+import sys
 import zipfile
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import urljoin
 from lxml import etree
 
 from backend.models import RawProductInput
+
+try:
+    csv.field_size_limit(min(sys.maxsize, 10 * 1024 * 1024))
+except Exception:
+    pass
 
 # ---------------------------------------------------------------------------
 # Regex patterns
@@ -28,8 +35,8 @@ _INLINE_SKU_RE = re.compile(
 )
 
 _INLINE_PRICE_WITH_CURRENCY_RE = re.compile(
-    r"(?:(?P<sym_pre>[\$€₴])\s*(?P<val1>\d[\d\s\u00a0]*(?:[.,]\d{1,2})?))"
-    r"|(?:(?P<val2>\d[\d\s\u00a0]*(?:[.,]\d{1,2})?)\s*(?P<cur_post>грн\.?|uah|₴|usd|\$|eur|€|pln|zł)(?![A-Za-zА-Яа-яІіЇїЄєҐґ]))",
+    r"(?:(?P<sym_pre>[\$€₴])\s*(?P<val1>\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?))"
+    r"|(?:(?<![\d])(?P<val2>\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?P<cur_post>грн\.?|uah|₴|usd|\$|eur|€|pln|zł)(?![A-Za-zА-Яа-яІіЇїЄєҐґ]))",
     re.IGNORECASE,
 )
 
@@ -52,6 +59,7 @@ _IMAGE_SPLIT_RE = re.compile(r"[\n;|,]+")
 _TITLE_PRIMARY_HEADERS = {
     "назва",
     "назва_позиції_укр",
+    "название_позиции_укр",
     "назва_укр",
     "назва_(ua)",
     "назва_ua",
@@ -111,6 +119,7 @@ _CURRENCY_HEADERS = {
 _DESC_PRIMARY_HEADERS = {
     "опис",
     "опис_укр",
+    "описание_укр",
     "опис_(ua)",
     "опис_ua",
     "description",
@@ -131,6 +140,7 @@ _IMAGE_HEADERS = {
     "изображения",
     "изображение",
     "посилання_зображення",
+    "ссылка_изображения",
     "зображення",
     "image",
     "images",
@@ -143,7 +153,7 @@ _IMAGE_HEADERS = {
 }
 
 _IMAGE_NUMBERED_RE = re.compile(
-    r"^(?:фото|зображення|посилання_зображення|изображение|image|photo|picture|img)_?\d+$"
+    r"^(?:фото|зображення|посилання_зображення|ссылка_изображения|изображение|image|photo|picture|img)_?\d+$"
 )
 
 _CATEGORY_HEADERS = {
@@ -152,6 +162,7 @@ _CATEGORY_HEADERS = {
     "category",
     "група",
     "назва_групи",
+    "название_группы",
     "розділ",
     "category_name",
 }
@@ -191,19 +202,26 @@ _URL_HEADERS = {
     "посилання_на_товар",
 }
 
-_STOCK_HEADERS = {
+_AVAILABILITY_HEADERS = {
     "наявність",
     "наличие",
-    "stock",
     "in_stock",
     "available",
     "availability",
+}
+
+_QUANTITY_HEADERS = {
     "кількість",
+    "количество",
     "залишок",
     "остаток",
     "quantity",
     "stock_quantity",
+    "stock",
+    "qty",
 }
+
+_STOCK_HEADERS = _AVAILABILITY_HEADERS | _QUANTITY_HEADERS
 
 _IGNORED_META_HEADERS = {
     "пошукові_запити",
@@ -258,6 +276,20 @@ def _norm_header(raw: str) -> str:
     return cleaned
 
 
+def _norm_header_base(raw: str) -> str:
+    """Normalize header AND strip trailing currency/unit suffixes like 'Ціна, грн' or 'Price (UAH)'."""
+    nh = _norm_header(raw)
+    if nh in _ALL_RECOGNIZED_HEADERS:
+        return nh
+    stripped = re.sub(
+        r"(?:[,\s_\(]+(?:грн\.?|uah|usd|eur|pln|₴|\$|€|шт\.?|см|мм|кг|г)\)?)+$",
+        "",
+        raw.lstrip("\ufeff").strip().lower(),
+    )
+    cand = _norm_header(stripped)
+    return cand if cand in _ALL_RECOGNIZED_HEADERS else nh
+
+
 def _detect_currency(token: str, default: str = "UAH") -> str:
     t = token.strip().lower()
     if not t:
@@ -289,6 +321,9 @@ def _parse_number_str(num_str: str) -> float | None:
         parts = s.split(",")
         if len(parts) == 2 and len(parts[1]) in (1, 2):
             s = s.replace(",", ".")
+        elif len(parts) == 2 and len(parts[1]) == 3 and parts[0].isdigit() and parts[1].isdigit() and len(parts[0]) <= 3:
+            # English thousands separator e.g. "1,499" -> 1499.0
+            s = s.replace(",", "")
         elif len(parts) > 2:
             s = s.replace(",", "")
         else:
@@ -315,41 +350,53 @@ def parse_price_and_currency(raw: str, default_currency: str = "UAH") -> tuple[f
     return val, currency
 
 
-def _parse_stock_flag(raw: str) -> bool:
+def _parse_availability_and_stock(raw: str) -> tuple[bool, str]:
     s = str(raw).strip().lower()
     if not s:
-        return True
-    if s in {"-", "false", "0", "no", "ні", "нет", "немає", "немає в наявності", "нет в наличии", "out of stock", "out_of_stock", "під замовлення"}:
-        return False
+        return True, "in_stock"
+    if s in {"&", "під замовлення", "под заказ", "on_order", "on order", "preorder", "pre-order"} or "замовлен" in s or "под заказ" in s:
+        return True, "on_order"
+    if s in {"-", "false", "0", "no", "ні", "нет", "немає", "немає в наявності", "нет в наличии", "out of stock", "out_of_stock"}:
+        return False, "out_of_stock"
     if s in {"+", "true", "1", "yes", "так", "да", "є", "в наявності", "в наличии", "in stock", "in_stock", "available"}:
-        return True
+        return True, "in_stock"
     num = _parse_number_str(s)
     if num is not None:
-        return num > 0
-    return True
+        return (num > 0), ("in_stock" if num > 0 else "out_of_stock")
+    return True, "in_stock"
 
 
-def _split_image_list(raw: str) -> list[str]:
+def _parse_stock_flag(raw: str) -> bool:
+    in_stock, status = _parse_availability_and_stock(raw)
+    if status == "on_order":
+        return False
+    return in_stock
+
+
+def _split_image_list(raw: str, base_url: str = "") -> list[str]:
     if not raw or not raw.strip():
         return []
+    text = raw.strip()
     items: list[str] = []
-    for part in _IMAGE_SPLIT_RE.split(raw.strip()):
-        cleaned = part.strip()
+    # Split on newlines, semicolons, pipes, OR commas that separate URLs (never shred Cloudinary transforms like w_800,h_800!)
+    parts = re.split(r"[\n;|]+|,(?=\s*(?:https?://|//|/[A-Za-z0-9_]))", text)
+    for part in parts:
+        cleaned = part.strip().strip(",")
         if not cleaned:
             continue
-        # Handle space-separated multiple URLs inside one field
         urls_inside = _URL_RE.findall(cleaned)
         if len(urls_inside) > 1:
-            items.extend(urls_inside)
+            items.extend(u.rstrip(",") for u in urls_inside)
         else:
             items.append(cleaned)
-    # Deduplicate preserving order
+    # Deduplicate preserving order & resolve relative URLs when base_url is provided
     seen: set[str] = set()
     out: list[str] = []
     for it in items:
-        if it not in seen:
-            seen.add(it)
-            out.append(it)
+        resolved = urljoin(base_url, it) if (base_url and not it.lower().startswith(("http://", "https://", "data:"))) else it
+        if resolved and resolved not in seen:
+            seen.add(resolved)
+            out.append(resolved)
     return out
 
 
@@ -563,12 +610,30 @@ def parse_tabular_bytes(content: bytes, filename: str) -> list[RawProductInput]:
         return []
 
     ext = Path(filename or "").suffix.lower()
-    stripped_head = content.lstrip()[:64]
+    # Strip UTF-8 / UTF-16 BOM before sniffing magic bytes!
+    raw_no_bom = content
+    if raw_no_bom.startswith(b"\xef\xbb\xbf"):
+        raw_no_bom = raw_no_bom[3:]
+    elif raw_no_bom.startswith((b"\xff\xfe", b"\xfe\xff")):
+        raw_no_bom = _decode_bytes_smart(raw_no_bom).encode("utf-8", errors="ignore")
+    stripped_head = raw_no_bom.lstrip()[:128]
+
+    # Reject legacy binary OLE2 Excel 97-2003 (.xls) with a clear actionable message instead of garbage rows
+    if stripped_head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        raise ValueError(
+            "Файл у старому бінарному форматі Excel 97-2003 (.xls). Перезбережіть його в Excel/Google Sheets як .xlsx або .csv."
+        )
 
     if ext == ".xlsx" or stripped_head.startswith(b"PK\x03\x04"):
         return _parse_xlsx_bytes(content)
 
-    if ext in {".xml", ".yml"} or stripped_head.startswith((b"<?xml", b"<yml_catalog", b"<offers", b"<price")):
+    # Excel 2003 SpreadsheetML XML (<Workbook ...><Worksheet><Table><Row><Cell><Data>)
+    if b"<workbook" in stripped_head.lower() or (b"schemas-microsoft-com:office:spreadsheet" in raw_no_bom[:1024].lower()):
+        sm_rows = _parse_spreadsheetml_bytes(content)
+        if sm_rows:
+            return _rows_to_products(sm_rows)
+
+    if ext in {".xml", ".yml"} or stripped_head.startswith((b"<?xml", b"<yml_catalog", b"<offers", b"<price", b"<items", b"<products", b"<catalog")):
         return _parse_xml_yml_bytes(content)
 
     # Many supplier .xls exports are actually HTML tables
@@ -634,13 +699,8 @@ def _decode_bytes_smart(content: bytes) -> str:
 
 
 def _detect_csv_delimiter(text: str, preferred: str | None = None) -> str:
-    sample_lines: list[str] = []
-    for ln in text.splitlines():
-        if ln.strip():
-            sample_lines.append(ln)
-        if len(sample_lines) >= 5:
-            break
-    if not sample_lines:
+    cleaned = text.replace("\x00", "")
+    if not cleaned.strip():
         return preferred or ","
 
     candidates = [";", "\t", ","]
@@ -648,25 +708,45 @@ def _detect_csv_delimiter(text: str, preferred: str | None = None) -> str:
         candidates.remove(preferred)
         candidates.insert(0, preferred)
 
-    def count_unquoted(line: str, ch: str) -> int:
-        in_quotes = False
-        cnt = 0
-        for c in line:
-            if c == '"':
-                in_quotes = not in_quotes
-            elif c == ch and not in_quotes:
-                cnt += 1
-        return cnt
-
     best_delim = candidates[0]
-    best_score = -1
+    best_score = -1.0
     for delim in candidates:
-        counts = [count_unquoted(ln, delim) for ln in sample_lines]
-        if counts[0] == 0:
+        try:
+            sample_rows: list[list[str]] = []
+            reader = csv.reader(io.StringIO(cleaned), delimiter=delim)
+            for row in reader:
+                if any(c.strip() for c in row):
+                    sample_rows.append(row)
+                if len(sample_rows) >= 10:
+                    break
+        except Exception:
             continue
-        # Consistent positive count across sample lines gets a bonus
-        consistency_bonus = 10 if len(set(counts)) == 1 else 0
-        score = counts[0] * 5 + sum(counts) + consistency_bonus
+        if not sample_rows:
+            continue
+        widths = [len(r) for r in sample_rows]
+        max_w = max(widths)
+        if max_w <= 1:
+            continue
+        # Score by: recognized headers in any of the first 5 rows + column width consistency across non-banner rows
+        header_hits = 0
+        for r in sample_rows[:5]:
+            hits = sum(
+                1
+                for c in r
+                if _norm_header_base(c) in _ALL_RECOGNIZED_HEADERS
+                or _IMAGE_NUMBERED_RE.match(_norm_header(c))
+                or _is_prom_spec_col(_norm_header(c), _PROM_SPEC_NAME_PREFIXES)
+            )
+            if hits > header_hits:
+                header_hits = hits
+        multi_col_widths = [w for w in widths if w > 1]
+        if not multi_col_widths:
+            continue
+        most_common_w = max(set(multi_col_widths), key=multi_col_widths.count)
+        consistency = multi_col_widths.count(most_common_w) / max(1, len(multi_col_widths))
+        score = header_hits * 25.0 + most_common_w * 3.0 + consistency * 15.0
+        if delim == ";":
+            score += 0.5  # gentle tie-breaker for UA/EU semicolon CSVs
         if score > best_score:
             best_score = score
             best_delim = delim
@@ -675,8 +755,9 @@ def _detect_csv_delimiter(text: str, preferred: str | None = None) -> str:
 
 
 def _parse_csv_text(text: str, forced_delimiter: str | None = None) -> list[RawProductInput]:
-    delim = forced_delimiter or _detect_csv_delimiter(text)
-    reader = csv.reader(io.StringIO(text), delimiter=delim)
+    clean_text = text.replace("\x00", "")
+    delim = forced_delimiter or _detect_csv_delimiter(clean_text)
+    reader = csv.reader(io.StringIO(clean_text), delimiter=delim)
     rows = [row for row in reader if any(cell.strip() for cell in row)]
     if not rows:
         return []
@@ -724,21 +805,24 @@ def _format_numeric_cell(raw_val: str) -> str:
         return ""
     try:
         f = float(s)
-        if f.is_integer() and "e" not in s.lower() and abs(f) < 1e15:
-            return str(int(f))
+        if f.is_integer() and abs(f) < 1e18:
+            # Handle scientific-notation EAN/SKU integers like 4.820123456789E+12 cleanly!
+            return str(int(round(f)))
         return s
     except ValueError:
         return s
 
 
 def _safe_xml_parser() -> etree.XMLParser:
-    return etree.XMLParser(resolve_entities=False, no_network=True, recover=True, huge_tree=False)
+    return etree.XMLParser(resolve_entities=False, no_network=True, recover=True, huge_tree=True)
 
 
-def _discover_xlsx_sheet_paths(zf: zipfile.ZipFile) -> list[str]:
+def _discover_xlsx_sheets(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """Return list of (sheet_name, zip_entry_path) in workbook order."""
     names = set(zf.namelist())
     parser = _safe_xml_parser()
-    ordered: list[str] = []
+    ordered: list[tuple[str, str]] = []
+    seen_paths: set[str] = set()
 
     if "xl/workbook.xml" in names and "xl/_rels/workbook.xml.rels" in names:
         try:
@@ -756,28 +840,63 @@ def _discover_xlsx_sheet_paths(zf: zipfile.ZipFile) -> list[str]:
             wb_root = etree.fromstring(zf.read("xl/workbook.xml"), parser=parser)
             for el in wb_root.iter():
                 if _local_tag(el) == "sheet":
-                    # Find r:id attribute regardless of namespace URI
+                    sname = el.attrib.get("name", "")
                     r_id = ""
                     for attr_k, attr_v in el.attrib.items():
                         if attr_k.endswith("}id") or attr_k == "r:id":
                             r_id = attr_v
                             break
                     target = rel_map.get(r_id, "")
-                    if target in names and target not in ordered:
-                        ordered.append(target)
+                    if target in names and target not in seen_paths:
+                        seen_paths.add(target)
+                        ordered.append((sname, target))
         except Exception:
             ordered = []
+            seen_paths = set()
 
-    # Fallback / append any remaining worksheets
     sheet_candidates = sorted(
         (n for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml")),
         key=lambda p: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", p)],
     )
     for sc in sheet_candidates:
-        if sc not in ordered:
-            ordered.append(sc)
+        if sc not in seen_paths:
+            seen_paths.add(sc)
+            ordered.append((Path(sc).stem, sc))
 
     return ordered
+
+
+def _parse_spreadsheetml_bytes(content: bytes) -> list[list[str]]:
+    parser = _safe_xml_parser()
+    try:
+        root = etree.fromstring(content, parser=parser)
+    except Exception:
+        decoded = _decode_bytes_smart(content)
+        decoded = re.sub(r'encoding\s*=\s*["\'][^"\']+["\']', 'encoding="utf-8"', decoded, count=1, flags=re.I)
+        root = etree.fromstring(decoded.encode("utf-8"), parser=parser)
+    if root is None:
+        return []
+    rows: list[list[str]] = []
+    for row_el in root.iter():
+        if _local_tag(row_el) != "Row":
+            continue
+        cells: list[str] = []
+        col_idx = 0
+        for c_el in row_el:
+            if _local_tag(c_el) != "Cell":
+                continue
+            idx_attr = next((v for k, v in c_el.attrib.items() if k.endswith("}Index") or k == "Index"), "")
+            if idx_attr.isdigit():
+                target_idx = max(0, int(idx_attr) - 1)
+                while col_idx < target_idx:
+                    cells.append("")
+                    col_idx += 1
+            txt = "".join(c_el.itertext()).strip()
+            cells.append(txt)
+            col_idx += 1
+        if any(c.strip() for c in cells):
+            rows.append(cells)
+    return rows
 
 
 def _parse_html_table_bytes(content: bytes) -> list[list[str]]:
@@ -796,11 +915,22 @@ def _parse_html_table_bytes(content: bytes) -> list[list[str]]:
     return rows
 
 
+_SKIP_SHEET_NAME_RE = re.compile(
+    r"(export\s+groups|groups\s+sheet|^групи$|^группы$|^категор[іїяи]+$|^довідник|^справочник|^інструкц|^инструкц|^info$|^readme$)",
+    re.IGNORECASE,
+)
+
+
 def _parse_xlsx_bytes(content: bytes) -> list[RawProductInput]:
     parser = _safe_xml_parser()
     products: list[RawProductInput] = []
 
     with zipfile.ZipFile(io.BytesIO(content), "r") as zf:
+        # Zip-bomb guard (max 150 MB total uncompressed XML inside XLSX)
+        total_uncompressed = sum(info.file_size for info in zf.infolist())
+        if total_uncompressed > 150 * 1024 * 1024:
+            raise ValueError("Файл XLSX перевищує безпечний ліміт розпакованого розміру (150 МБ).")
+
         names = set(zf.namelist())
 
         # 1. Load sharedStrings.xml if present
@@ -811,9 +941,11 @@ def _parse_xlsx_bytes(content: bytes) -> list[RawProductInput]:
                 if _local_tag(el) == "si":
                     shared_strings.append(_extract_si_text(el))
 
-        # 2. Iterate over worksheets in workbook order
-        sheet_paths = _discover_xlsx_sheet_paths(zf)
-        for sheet_path in sheet_paths:
+        # 2. Iterate over worksheets in workbook order, skipping Prom.ua Groups/Reference sheets!
+        sheets = _discover_xlsx_sheets(zf)
+        for sheet_name, sheet_path in sheets:
+            if len(sheets) > 1 and _SKIP_SHEET_NAME_RE.search(sheet_name.strip()):
+                continue
             sheet_root = etree.fromstring(zf.read(sheet_path), parser=parser)
             rows: list[list[str]] = []
 
@@ -888,6 +1020,13 @@ def _parse_xlsx_bytes(content: bytes) -> list[RawProductInput]:
                     rows.append(dense_row)
 
             if rows:
+                # If workbook has multiple sheets, skip secondary sheets that lack any product-title/price/SKU header (e.g. Prom Groups Sheet)
+                if len(sheets) > 1 and products:
+                    h_idx = _select_header_row_index(rows)
+                    h_norms = {_norm_header_base(c) for c in rows[h_idx]}
+                    has_product_cols = bool(h_norms & (_TITLE_PRIMARY_HEADERS | _TITLE_FALLBACK_HEADERS | _PRICE_HEADERS | _SKU_HEADERS))
+                    if not has_product_cols:
+                        continue
                 products.extend(_rows_to_products(rows))
 
     return products
@@ -911,7 +1050,7 @@ def _select_header_row_index(rows: list[list[str]]) -> int:
     for idx in range(scan_limit):
         score = 0
         for cell in rows[idx]:
-            nh = _norm_header(cell)
+            nh = _norm_header_base(cell)
             if not nh:
                 continue
             if nh in _ALL_RECOGNIZED_HEADERS:
@@ -930,7 +1069,7 @@ def _rows_to_products(rows: list[list[str]]) -> list[RawProductInput]:
 
     header_row_idx = _select_header_row_index(rows)
     raw_headers = rows[header_row_idx]
-    norm_headers = [_norm_header(h) for h in raw_headers]
+    norm_headers = [_norm_header_base(h) for h in raw_headers]
 
     # Check if single-column or headerless raw list
     recognized_count = sum(
@@ -967,7 +1106,8 @@ def _rows_to_products(rows: list[list[str]]) -> list[RawProductInput]:
     brand_cols: list[int] = []
     country_cols: list[int] = []
     url_cols: list[int] = []
-    stock_cols: list[int] = []
+    avail_cols: list[int] = []
+    qty_cols: list[int] = []
 
     # Prom.ua characteristic triplets: (name_idx, unit_idx | None, val_idx)
     prom_triplets: list[tuple[int, int | None, int]] = []
@@ -1030,8 +1170,10 @@ def _rows_to_products(rows: list[list[str]]) -> list[RawProductInput]:
             country_cols.append(col_idx)
         elif nh in _URL_HEADERS:
             url_cols.append(col_idx)
-        elif nh in _STOCK_HEADERS:
-            stock_cols.append(col_idx)
+        elif nh in _AVAILABILITY_HEADERS:
+            avail_cols.append(col_idx)
+        elif nh in _QUANTITY_HEADERS:
+            qty_cols.append(col_idx)
         elif (
             nh in _IGNORED_META_HEADERS
             or _is_prom_spec_col(nh, _PROM_SPEC_UNIT_PREFIXES)
@@ -1076,13 +1218,31 @@ def _rows_to_products(rows: list[list[str]]) -> list[RawProductInput]:
         brand = first_non_empty(row, brand_cols)
         country = first_non_empty(row, country_cols)
 
-        stock_cell = first_non_empty(row, stock_cols)
-        in_stock = _parse_stock_flag(stock_cell) if stock_cell else True
+        avail_cell = first_non_empty(row, avail_cols)
+        qty_cell = first_non_empty(row, qty_cols)
+        stock_quantity: int | None = None
+        if qty_cell:
+            parsed_q = _parse_number_str(qty_cell)
+            if parsed_q is not None:
+                stock_quantity = max(0, int(round(parsed_q)))
+
+        if avail_cell:
+            in_stock, availability_status = _parse_availability_and_stock(avail_cell)
+            if in_stock and stock_quantity is not None and stock_quantity <= 0 and availability_status != "on_order":
+                in_stock = False
+                availability_status = "out_of_stock"
+        elif stock_quantity is not None:
+            in_stock = stock_quantity > 0
+            availability_status = "in_stock" if in_stock else "out_of_stock"
+        elif qty_cell:
+            in_stock, availability_status = _parse_availability_and_stock(qty_cell)
+        else:
+            in_stock, availability_status = True, "in_stock"
 
         raw_images: list[str] = []
         for img_idx in image_cols:
             if img_idx < len(row) and row[img_idx].strip():
-                for img_url in _split_image_list(row[img_idx]):
+                for img_url in _split_image_list(row[img_idx], base_url=donor_url):
                     if img_url not in raw_images:
                         raw_images.append(img_url)
 
@@ -1119,6 +1279,8 @@ def _rows_to_products(rows: list[list[str]]) -> list[RawProductInput]:
                 raw_specs=raw_specs,
                 raw_images=raw_images,
                 in_stock=in_stock,
+                availability_status=availability_status,
+                stock_quantity=stock_quantity,
             )
         )
 
@@ -1131,14 +1293,32 @@ def _rows_to_products(rows: list[list[str]]) -> list[RawProductInput]:
 
 def _parse_xml_yml_bytes(content: bytes) -> list[RawProductInput]:
     parser = _safe_xml_parser()
+    # Strip UTF-8 BOM if present; rewrite XML declaration encoding when falling back to smart decode (fixes CP1251 mojibake!)
+    clean_bytes = content[3:] if content.startswith(b"\xef\xbb\xbf") else content
+    root = None
     try:
-        root = etree.fromstring(content, parser=parser)
+        root = etree.fromstring(clean_bytes, parser=parser)
     except Exception:
-        decoded = _decode_bytes_smart(content)
-        root = etree.fromstring(decoded.encode("utf-8"), parser=parser)
+        root = None
+
+    # Check if strict parse failed or produced empty/corrupted CP1251 text
+    if root is None or len(root) == 0:
+        decoded = _decode_bytes_smart(clean_bytes)
+        decoded = re.sub(r'encoding\s*=\s*["\'][^"\']+["\']', 'encoding="utf-8"', decoded, count=1, flags=re.I)
+        root = etree.fromstring(decoded.encode("utf-8", errors="ignore"), parser=parser)
 
     if root is None:
         return []
+
+    # Discover base shop URL for resolving relative <picture> URLs
+    shop_base_url = ""
+    for el in root.iter():
+        if _local_tag(el) == "shop":
+            for ch in el:
+                if _local_tag(ch) == "url" and (ch.text or "").strip():
+                    shop_base_url = (ch.text or "").strip()
+                    break
+            break
 
     # 1. Map <categories><category id="...">Name</category></categories>
     category_map: dict[str, str] = {}
@@ -1149,12 +1329,13 @@ def _parse_xml_yml_bytes(content: bytes) -> list[RawProductInput]:
             if cat_id and cat_name:
                 category_map[cat_id] = cat_name
 
-    # 2. Parse <offer> elements
-    results: list[RawProductInput] = []
-    for offer in root.iter():
-        if _local_tag(offer) != "offer":
-            continue
+    # 2. Parse <offer>, <item>, or <product> elements (YML / Prom / Rozetka / HotLine / Price.ua feeds)
+    offer_nodes = [el for el in root.iter() if _local_tag(el) == "offer"]
+    if not offer_nodes:
+        offer_nodes = [el for el in root.iter() if _local_tag(el) in {"item", "product"}]
 
+    results: list[RawProductInput] = []
+    for offer in offer_nodes:
         avail_attr = offer.attrib.get("available", "").strip()
         offer_id = offer.attrib.get("id", "").strip()
 
@@ -1172,18 +1353,20 @@ def _parse_xml_yml_bytes(content: bytes) -> list[RawProductInput]:
         desc_default = ""
         donor_url = ""
         stock_qty_text = ""
+        avail_text = ""
         pictures: list[str] = []
         raw_specs: dict[str, str] = {}
 
         for child in offer:
             tag = _local_tag(child).lower()
+            lang_attr = (child.attrib.get("lang") or "").strip().lower()
             text_val = "".join(child.itertext()).strip()
 
-            if tag in {"name_ua", "title_ua", "name_uk"}:
+            if tag in {"name_ua", "title_ua", "name_uk"} or (tag in {"name", "title"} and lang_attr in {"uk", "ua"}):
                 if text_val:
                     name_ua = text_val
             elif tag in {"name", "title"}:
-                if text_val:
+                if text_val and not name_default:
                     name_default = text_val
             elif tag == "typeprefix":
                 type_prefix = text_val
@@ -1192,9 +1375,11 @@ def _parse_xml_yml_bytes(content: bytes) -> list[RawProductInput]:
             elif tag in {"vendorcode", "vendor_code", "sku", "article", "code"}:
                 if text_val and not vendor_code:
                     vendor_code = text_val
-            elif tag == "price":
-                if text_val:
+            elif tag in {"price", "price_uah", "priceuah", "price_rrc"}:
+                if text_val and not price_text:
                     price_text = text_val
+                    if "uah" in tag and not currency_text:
+                        currency_text = "UAH"
             elif tag in {"currencyid", "currency"}:
                 if text_val:
                     currency_text = text_val
@@ -1202,23 +1387,28 @@ def _parse_xml_yml_bytes(content: bytes) -> list[RawProductInput]:
                 if text_val and not category_id:
                     category_id = text_val
             elif tag in {"picture", "image", "photo"}:
-                if text_val and text_val not in pictures:
-                    pictures.append(text_val)
+                if text_val:
+                    for pic in _split_image_list(text_val, base_url=donor_url or shop_base_url):
+                        if pic not in pictures:
+                            pictures.append(pic)
             elif tag in {"vendor", "brand", "manufacturer"}:
                 if text_val:
                     vendor = text_val
             elif tag in {"country_of_origin", "country"}:
                 if text_val:
                     country = text_val
-            elif tag in {"description_ua", "description_uk"}:
+            elif tag in {"description_ua", "description_uk"} or (tag == "description" and lang_attr in {"uk", "ua"}):
                 if text_val:
                     desc_ua = text_val
             elif tag == "description":
-                if text_val:
+                if text_val and not desc_default:
                     desc_default = text_val
             elif tag == "url":
                 if text_val:
                     donor_url = text_val
+            elif tag in {"available", "availability", "stock"}:
+                if text_val:
+                    avail_text = text_val
             elif tag in {"stock_quantity", "quantity_in_stock", "quantity"}:
                 if text_val:
                     stock_qty_text = text_val
@@ -1230,11 +1420,24 @@ def _parse_xml_yml_bytes(content: bytes) -> list[RawProductInput]:
                         full_val = f"{text_val} {param_unit}"
                     else:
                         full_val = text_val
-                    raw_specs[param_name] = full_val
-                    if not country and _norm_header(param_name) in _COUNTRY_HEADERS:
+                    # Join duplicate <param name="Колір"> values instead of overwriting!
+                    if param_name in raw_specs:
+                        if full_val not in raw_specs[param_name].split(", "):
+                            raw_specs[param_name] = f"{raw_specs[param_name]}, {full_val}"
+                    else:
+                        raw_specs[param_name] = full_val
+                    if not country and _norm_header_base(param_name) in _COUNTRY_HEADERS:
                         country = text_val
-                    if not vendor and _norm_header(param_name) in _BRAND_HEADERS:
+                    if not vendor and _norm_header_base(param_name) in _BRAND_HEADERS:
                         vendor = text_val
+
+        # Resolve any relative pictures using offer's donor_url if it came after <picture>
+        if donor_url or shop_base_url:
+            base_u = donor_url or shop_base_url
+            pictures = [
+                urljoin(base_u, p) if not p.lower().startswith(("http://", "https://", "data:")) else p
+                for p in pictures
+            ]
 
         raw_title = name_ua or name_default
         if not raw_title:
@@ -1249,16 +1452,23 @@ def _parse_xml_yml_bytes(content: bytes) -> list[RawProductInput]:
         raw_category = category_map.get(category_id, category_id)
         raw_description = desc_ua or desc_default
 
-        if avail_attr:
-            in_stock = _parse_stock_flag(avail_attr)
-            if in_stock and stock_qty_text:
-                qty = _parse_number_str(stock_qty_text)
-                if qty is not None and qty <= 0:
-                    in_stock = False
-        elif stock_qty_text:
-            in_stock = _parse_stock_flag(stock_qty_text)
+        stock_quantity: int | None = None
+        if stock_qty_text:
+            parsed_q = _parse_number_str(stock_qty_text)
+            if parsed_q is not None:
+                stock_quantity = max(0, int(round(parsed_q)))
+
+        raw_avail = avail_attr or avail_text
+        if raw_avail:
+            in_stock, availability_status = _parse_availability_and_stock(raw_avail)
+            if in_stock and stock_quantity is not None and stock_quantity <= 0 and availability_status != "on_order":
+                in_stock = False
+                availability_status = "out_of_stock"
+        elif stock_quantity is not None:
+            in_stock = stock_quantity > 0
+            availability_status = "in_stock" if in_stock else "out_of_stock"
         else:
-            in_stock = True
+            in_stock, availability_status = True, "in_stock"
 
         results.append(
             RawProductInput(
@@ -1274,6 +1484,8 @@ def _parse_xml_yml_bytes(content: bytes) -> list[RawProductInput]:
                 raw_specs=raw_specs,
                 raw_images=pictures,
                 in_stock=in_stock,
+                availability_status=availability_status,
+                stock_quantity=stock_quantity,
             )
         )
 

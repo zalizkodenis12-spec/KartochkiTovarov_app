@@ -173,6 +173,7 @@ async def _exec_tool(
     orchestrator: "BatchOrchestrator",
     runner_hub: "RunnerHub",
     user_message: str = "",
+    server_base_url: str = "",
 ) -> tuple[str, dict[str, Any]]:
     if name == "list_batches":
         rows = db.list_batches(license_id=None if is_owner else user_id)[:25]
@@ -226,7 +227,7 @@ async def _exec_tool(
         if not b or (not is_owner and int(b["license_id"]) != user_id):
             return f"Партію #{bid} не знайдено", {"error": "Партію не знайдено."}
         if act == "start":
-            await orchestrator.start_batch(bid)
+            await orchestrator.start_batch(bid, server_base_url=server_base_url)
             return f"Запускаю партію #{bid}", {"ok": True, "status": "running"}
         if act == "pause":
             await orchestrator.pause_batch(bid)
@@ -385,6 +386,7 @@ async def stream_agent_chat(
     engine: "GeminiCardEngine",
     orchestrator: "BatchOrchestrator",
     runner_hub: "RunnerHub",
+    server_base_url: str = "",
 ) -> AsyncIterator[str]:
     user_id = int(user["id"])
     _ACTIVE_CANCELS.discard(user_id)
@@ -534,7 +536,17 @@ async def stream_agent_chat(
                     for fc in fcalls:
                         fname = str(fc.name or "")
                         fargs = dict(fc.args or {})
-                        label, tool_res = await _exec_tool(fname, fargs, user_id, is_owner, db, orchestrator, runner_hub, user_message=message)
+                        label, tool_res = await _exec_tool(
+                            fname,
+                            fargs,
+                            user_id,
+                            is_owner,
+                            db,
+                            orchestrator,
+                            runner_hub,
+                            user_message=message,
+                            server_base_url=server_base_url,
+                        )
                         round_actions.append(label)
                         actions_log.append(label)
                         yield _sse({"type": "tool", "label": label})

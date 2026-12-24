@@ -3,6 +3,7 @@ DWS Cards — FastAPI Server, REST API, Runner WebSocket & Static SPA Host.
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 from pathlib import Path
@@ -207,10 +208,15 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next: Any) -> Response:
         path = request.url.path or ""
-        # Global API rate limiter against scanners, fuzzers, and DoS (150 req / 60s per IP)
+        # Global API rate limiter against scanners, fuzzers, and DoS.
+        # Runner endpoints (/api/runner/*) get a dedicated higher quota (600/60s) so 10-100 card
+        # multi-photo + AI-characteristics batches never hit 429 and silently drop images!
         if path.startswith("/api/") and path != "/api/health":
             ip = _get_real_client_ip(request)
-            allowed, retry_sec = rate_limiter.check(f"api_global:{ip}", max_hits=150, window_sec=60.0)
+            if path.startswith("/api/runner/"):
+                allowed, retry_sec = rate_limiter.check(f"api_runner:{ip}", max_hits=600, window_sec=60.0)
+            else:
+                allowed, retry_sec = rate_limiter.check(f"api_global:{ip}", max_hits=240, window_sec=60.0)
             if not allowed:
                 return JSONResponse(
                     status_code=429,
@@ -438,7 +444,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             raise HTTPException(status_code=413, detail="Файл перевищує ліміт 35 МБ.")
         fname = file.filename or "items.csv"
         try:
-            parsed = parse_tabular_bytes(content, fname)
+            parsed = await asyncio.to_thread(parse_tabular_bytes, content, fname)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Помилка читання файлу: {exc}") from exc
         return {
@@ -507,6 +513,20 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         batch["is_live_running"] = orchestrator.is_running(batch_id)
         return {"ok": True, "batch": batch, "logs": db.get_batch_logs(batch_id, limit=120)}
 
+    def _resolve_public_base_url(request: Request) -> str:
+        proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+        host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+        if host:
+            if not proto:
+                proto = "https" if (".onrender.com" in host or ".vercel.app" in host) else request.url.scheme
+            if ".onrender.com" in host or ".vercel.app" in host:
+                proto = "https"
+            return f"{proto}://{host}".rstrip("/")
+        raw = str(request.base_url).rstrip("/")
+        if raw.startswith("http://") and (".onrender.com" in raw or ".vercel.app" in raw):
+            raw = "https://" + raw[len("http://"):]
+        return raw
+
     @app.post("/api/batches/{batch_id}/start")
     async def api_start_batch(
         batch_id: int,
@@ -514,7 +534,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         batch = _check_batch_access(batch_id, user)
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _resolve_public_base_url(request)
         # Auto-rewrite relative /sandbox/... target URL to full local server URL
         settings = dict(batch.get("settings") or {})
         t_url = str(settings.get("target_admin_url") or "").strip()
@@ -539,6 +559,9 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                     break
             return {"ok": True, "batch": db.get_batch(batch_id), "step_mode": not done_all}
 
+        # Clear stale cached export file whenever batch starts/resumes so future exports include latest cards
+        if batch.get("export_file_path"):
+            db.update_batch_status(batch_id, batch["status"], export_file_path="")
         await orchestrator.start_batch(batch_id, server_base_url=base_url)
         return {"ok": True, "batch": db.get_batch(batch_id), "step_mode": False}
 
@@ -684,6 +707,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         _check_batch_access(batch_id, user)
         count = db.reset_failed_products(batch_id)
+        db.update_batch_status(batch_id, "queued", export_file_path="")
         db.add_batch_log(batch_id, f"Повернуто в чергу помилкових товарів: {count}.", "info")
         return {"ok": True, "reset_count": count}
 
@@ -712,13 +736,23 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     @app.get("/api/batches/{batch_id}/export")
     async def api_download_batch_export(
         batch_id: int,
+        format: str = Query(default=""),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> FileResponse:
         from .exporters.marketplace_exporters import export_batch_cards
 
         batch = _check_batch_access(batch_id, user)
+        req_fmt = (format or "").strip().lower().lstrip(".")
+        if req_fmt not in ("", "xlsx", "csv", "xml"):
+            raise HTTPException(status_code=400, detail="Непідтримуваний формат експорту. Доступні: xlsx, csv, xml.")
+
         existing = str(batch.get("export_file_path") or "").strip()
-        if existing and Path(existing).is_file():
+        use_cached = (
+            bool(existing)
+            and Path(existing).is_file()
+            and (not req_fmt or Path(existing).suffix.lower() == f".{req_fmt}")
+        )
+        if use_cached:
             exp_path = Path(existing)
         else:
             products = db.list_batch_products(batch_id, limit=10000)
@@ -732,18 +766,27 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
                     status_code=400,
                     detail="У цій партії ще немає згенерованих карток для експорту. Спочатку запустіть партію.",
                 )
-            exp_path = export_batch_cards(
+            exp_path = await asyncio.to_thread(
+                export_batch_cards,
                 cards=cards,
                 marketplace=str(batch["marketplace"]),
                 output_dir=EXPORTS_DIR,
                 batch_id=batch_id,
+                file_format=req_fmt or None,
             )
-            db.update_batch_status(batch_id, batch["status"], export_file_path=str(exp_path))
+            if not req_fmt:
+                db.update_batch_status(batch_id, batch["status"], export_file_path=str(exp_path))
 
+        ext = exp_path.suffix.lower()
+        mime_map = {
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".csv": "text/csv; charset=utf-8",
+            ".xml": "application/xml; charset=utf-8",
+        }
         return FileResponse(
             path=str(exp_path),
             filename=exp_path.name,
-            media_type="application/octet-stream",
+            media_type=mime_map.get(ext, "application/octet-stream"),
         )
 
     # ------------------------------------------------------------------
@@ -1047,27 +1090,25 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         file: UploadFile = File(...),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        from .ingestion.file_parsers import _decode_bytes_smart, parse_tabular_bytes
+
         raw = await file.read()
+        if len(raw) > 35 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Файл перевищує ліміт 35 МБ.")
         fname = str(file.filename or "file")
         ext = Path(fname).suffix.lower()
         text_out = ""
-        if ext in (".xlsx", ".xls", ".csv", ".tsv"):
-            from .ingestion.file_parsers import parse_tabular_bytes
-
-            items = parse_tabular_bytes(raw, fname)
+        if ext in (".xlsx", ".xls", ".csv", ".tsv", ".xml", ".yml"):
+            try:
+                items = await asyncio.to_thread(parse_tabular_bytes, raw, fname)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Помилка читання файлу: {exc}") from exc
             text_out = "\n".join(
                 f"- {it.raw_title} | SKU: {it.sku} | Ціна: {it.raw_price} | Категорія: {it.raw_category}"
                 for it in items[:200]
             )
-        elif ext == ".xml":
-            from .ingestion.file_parsers import parse_xml_yml_bytes
-
-            items = parse_xml_yml_bytes(raw)
-            text_out = "\n".join(
-                f"- {it.raw_title} | SKU: {it.sku} | Ціна: {it.raw_price}" for it in items[:200]
-            )
         else:
-            text_out = raw.decode("utf-8", errors="ignore")[:15000]
+            text_out = _decode_bytes_smart(raw)[:15000]
         return {"ok": True, "name": fname, "text": text_out}
 
     @app.post("/api/agent/chat/stop")
@@ -1084,6 +1125,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
     @app.post("/api/agent/chat/stream")
     async def api_agent_chat_stream(
         body: AgentChatRequest,
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> StreamingResponse:
         from .ai.chat_agent import stream_agent_chat
@@ -1099,6 +1141,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             engine=engine,
             orchestrator=orchestrator,
             runner_hub=runner_hub,
+            server_base_url=_resolve_public_base_url(request),
         )
         return StreamingResponse(
             gen,
@@ -1271,7 +1314,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> Response:
-        base_url = str(request.base_url).rstrip("/")
+        base_url = _resolve_public_base_url(request)
         zip_bytes = build_windows_runner_zip(
             server_base_url=base_url,
             runner_token=str(user["runner_token"]),
