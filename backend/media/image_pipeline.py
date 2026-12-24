@@ -746,12 +746,12 @@ async def prepare_product_images(
                 break
             await _try_candidate(item)
 
-        # Priority 2: DuckDuckGo Images fallback if fewer than min(3, max_photos) OR 0 pure-white studio photos found yet
+        # Priority 2: DuckDuckGo Images fallback ONLY if fewer than min(3, max_photos) real photos downloaded!
+        # (Never run loose DDG search when the exact product page already gave >=3 real photos!)
         min_desired = min(3, settings.max_photos)
-        pure_white_count = sum(1 for c in collected if c[0])
         clean_query = (search_query or "").strip()
         if (
-            (len(collected) < min_desired or (pure_white_count < min_desired and len(collected) < max_pool))
+            len(collected) < min_desired
             and settings.auto_search_photos_if_missing
             and search_enabled
             and clean_query

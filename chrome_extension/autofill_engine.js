@@ -4415,12 +4415,14 @@
       });
     }
 
-    // Scan Type 4: Free-text inputs inside `Характеристики категорії` (not numeric, not dropdown, not popover search)
+    // Scan Type 4: Free-text inputs inside `Характеристики категорії` (strictly excluding dropdown/combobox/numeric inputs)
     const textInputs = Array.from(
       specCard.querySelectorAll('input[type="text"], input:not([type])')
     ).filter((el) => {
       if (!isVisible(el) || el.disabled || el.readOnly || coreElements.has(el) || seenControls.has(el)) return false;
       if (String(el.value || '').trim()) return false;
+      if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete')) return false;
+      if (Array.from(seenControls).some((s) => s.contains(el) || el.contains(s))) return false;
       const ph = String(el.getAttribute('placeholder') || '');
       if (/вкажіть\s*число|укажите\s*число|оберіть\s*значення|выберите\s*значение|пошук|поиск|додати\s*ваше/i.test(ph)) return false;
       return true;
@@ -4438,19 +4440,22 @@
       });
     }
 
-    // Scan Type 3: Multi-Select `[+]` buttons (e.g. `Призначення форми [+]`, `Декоративне оформлення [+]`)
+    // Scan Type 3: Multi-Select `[+]` buttons ONLY (e.g. `Призначення форми [+]`)
+    // STRICT GUARD: NEVER match trash-can delete buttons (`🗑`) on the far right edge of every row!
+    const specCardRect = specCard.getBoundingClientRect();
     const plusBtnsRaw = Array.from(specCard.querySelectorAll('button, a, [role="button"], div, span')).filter((el) => {
       if (!isVisible(el) || coreElements.has(el) || seenControls.has(el)) return false;
       if (el.children.length > 2) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const r = el.getBoundingClientRect();
-      if (r.width < 16 || r.width > 56 || r.height < 16 || r.height > 48) return false;
+      if (r.width < 16 || r.width > 52 || r.height < 16 || r.height > 44) return false;
+      // NEVER touch anything in the far-right 95px delete/trash-can column!
+      if (specCardRect.width > 300 && r.left > specCardRect.right - 95) return false;
+      const aria = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('data-qaid') || ''}`;
+      if (/(видал|удал|delete|remove|trash|close|закр|clear|очист)/i.test(aria)) return false;
+      // Match ONLY literal `+` text OR explicit add/plus aria/data-qaid (NEVER arbitrary SVG icon buttons!)
       if (t === '+') return true;
-      // Also detect square icon-only `+` button (SVG inside small button with empty text)
-      if (t === '' && (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && el.querySelector('svg')) {
-        const aria = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('data-qaid') || ''}`;
-        if (!/(видал|удал|delete|remove|trash|close|закр|clear|очист)/i.test(aria)) return true;
-      }
+      if (t === '' && /(add_val|add-val|plus|додат|добав)/i.test(aria)) return true;
       return false;
     });
     const cleanPlusBtns = plusBtnsRaw.filter((el) => !plusBtnsRaw.some((o) => o !== el && el.contains(o)));
@@ -4628,6 +4633,7 @@
 
     // 6. Type 3 Multi-Select `[+]` Popovers (e.g. `Призначення форми [+]`: open -> read checkboxes -> AI picks ALL matching -> click purple `Зберегти`!)
     for (const pr of plusRows) {
+      try {
       const beforePop = new Set(
         Array.from(document.querySelectorAll('input, label, div, span, li, button, [role="checkbox"], [role="option"]')).filter(isVisible)
       );
@@ -4745,6 +4751,11 @@
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
         } catch (_e) {}
         await sleep(150);
+      }
+      } catch (_plusErr) {
+        try {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+        } catch (_e) {}
       }
     }
 
