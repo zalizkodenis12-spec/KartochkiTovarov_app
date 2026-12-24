@@ -136,9 +136,16 @@
     const borderColor =
       tone === 'ok' ? '#10b981' : tone === 'warn' ? '#f59e0b' : tone === 'err' ? '#ef4444' : '#0080ff';
     hud.style.borderColor = borderColor;
+    const _hudVer = (() => {
+      try {
+        return (chrome && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '5.0.0';
+      } catch (_e) {
+        return '5.0.0';
+      }
+    })();
     hud.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:4px;">
-        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v3.9 · Живе заповнення</div>
+        <div style="font-weight:700;font-size:13px;color:#38bdf8;">CartoApp v${escapeHtml(_hudVer)} · Живе заповнення</div>
         <button id="__cartoapp_hud_close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;padding:0 4px;">✕</button>
       </div>
       <div style="font-weight:600;color:#fff;margin-bottom:2px;">${escapeHtml(title)}</div>
@@ -275,8 +282,43 @@
     }
   }
 
+  // v5.0 Centralized Navigation-Safety Guard: prevents ANY accidental click on sidebar links,
+  // back arrows (←), Cancel/Exit buttons, or "Перейти до списку" while filling a product card!
+  let __cartoAllowPageNavigation = false;
+  const __CARTO_BLOCKED_NAV_BTN_RX =
+    /(відміна|скасувати|отмена|назад|повернутися|вийти|выйти|до\s*списку|перейти\s*до\s*списку|переглянути\s*на\s*маркетплейсі)/i;
+
+  function isBlockedNavigationElement(el) {
+    if (!el || __cartoAllowPageNavigation) return false;
+    try {
+      const anchor = el.closest && el.closest('a[href]');
+      if (anchor) {
+        const rawHref = String(anchor.getAttribute('href') || '').trim();
+        if (rawHref && !rawHref.startsWith('#') && !rawHref.toLowerCase().startsWith('javascript:')) {
+          const dest = new URL(anchor.href, window.location.href);
+          const curPath = (window.location.pathname || '').replace(/\/+$/, '');
+          const destPath = (dest.pathname || '').replace(/\/+$/, '');
+          if (dest.origin !== window.location.origin || destPath !== curPath) {
+            return true;
+          }
+        }
+      }
+      const btn = el.closest && el.closest('button, [role="button"], a');
+      if (btn) {
+        const txt = String(btn.innerText || btn.value || btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+        if (txt && txt.length <= 60 && __CARTO_BLOCKED_NAV_BTN_RX.test(txt)) {
+          return true;
+        }
+      }
+    } catch (_e) {}
+    return false;
+  }
+
   function clickLikeHuman(el) {
     if (!el) return;
+    if (isBlockedNavigationElement(el)) {
+      return;
+    }
     highlightEl(el);
     const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
     let cx = 0;
@@ -1088,7 +1130,12 @@
         if (/zakupka\.com$/i.test(window.location.hostname) && /\/cabinet\/tovary-foto\/?$/i.test(window.location.pathname)) {
           return { needs_login: false, add_button_href: `${window.location.origin}/cabinet/tovary-foto/new/` };
         }
-        clickLikeHuman(btn);
+        try {
+          __cartoAllowPageNavigation = true;
+          clickLikeHuman(btn);
+        } finally {
+          __cartoAllowPageNavigation = false;
+        }
         return { needs_login: false, clicked_add_button: true, clicked_label: labelTxt };
       }
     }
@@ -3651,8 +3698,9 @@
       let bestCard = null;
       for (let depth = 1; depth <= 7 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
         if (/^(FORM|MAIN|BODY|HTML)$/.test(cur.tagName)) break;
-        if (cur.querySelector('input[name="pp_uk"], input[name="price"]')) break;
+        if (cur.querySelector('input[name="pp_uk"], input[name="price"], input[type="file"]')) break;
         const txtL = (cur.innerText || '').toLowerCase();
+        if (txtL.includes('назва позиції') || txtL.includes('опис позиції') || txtL.includes('роздрібна ціна') || txtL.includes('зберегти зміни')) break;
         const hasAnyControl = Boolean(
           cur.querySelector('input:not([type="hidden"]), select, button, [role="button"], [role="combobox"], [aria-haspopup], svg')
         );
@@ -3679,8 +3727,9 @@
       let bestCard = null;
       for (let depth = 1; depth <= 7 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
         if (/^(FORM|MAIN|BODY|HTML)$/.test(cur.tagName)) break;
-        if (cur.querySelector('input[name="pp_uk"], input[name="price"]')) break;
+        if (cur.querySelector('input[name="pp_uk"], input[name="price"], input[type="file"]')) break;
         const txtL = (cur.innerText || '').toLowerCase();
+        if (txtL.includes('назва позиції') || txtL.includes('опис позиції') || txtL.includes('роздрібна ціна') || txtL.includes('зберегти зміни')) break;
         if (/(характеристик|країн|гарант|колір|стан|власне\s*виробництв)/i.test(txtL)) {
           bestCard = cur;
         }
@@ -4157,25 +4206,35 @@
       return '';
     }
     if (/(колір|цвет|color)/i.test(labelL)) {
-      const textBlob = `${card.title_uk || ''} ${card.title_ru || ''} ${card.description_uk || ''}`.toLowerCase();
+      const titleBlob = `${card.title_uk || ''} ${card.title_ru || ''}`.toLowerCase();
+      const descBlob = `${card.description_uk || ''}`.toLowerCase();
       const colors = [
+        ['Помаранчевий', 'помаранч', 'оранж', 'orange', 'мідн', 'медн'],
         ['Чорний', 'чорн', 'черн', 'black'],
         ['Білий', 'біл', 'бел', 'white'],
-        ['Синій', 'син', 'сине', 'blue'],
-        ['Сірий', 'сір', 'сер', 'gray', 'grey'],
+        ['Синій', 'сині', 'синя', 'синий', 'голуб', 'блакит', 'blue', 'navy'],
+        ['Сірий', 'сіри', 'сіра', 'серый', 'графіт', 'графит', 'gray', 'grey'],
         ['Червоний', 'червон', 'красн', 'red'],
         ['Зелений', 'зелен', 'green'],
         ['Рожевий', 'рожев', 'розов', 'pink'],
         ['Фіолетовий', 'фіолет', 'фиолет', 'purple'],
         ['Золотий', 'золот', 'gold'],
-        ['Сріблястий', 'срібл', 'серебр', 'silver'],
+        ['Жовтий', 'жовт', 'желт', 'yellow'],
+        ['Сріблястий', 'срібл', 'серебр', 'silver', 'титан', 'titanium'],
+        ['Коричневий', 'коричн', 'бронз', 'brown'],
         ['Бежевий', 'бежев', 'beige'],
+        ['Прозорий', 'прозор', 'прозрач', 'transparent'],
       ];
-      const matched = [];
-      for (const [canon, ...stems] of colors) {
-        if (stems.some((st) => textBlob.includes(st))) matched.push(canon);
-      }
-      if (matched.length > 0) return matched.slice(0, 2).join(', ');
+      const matchIn = (blob) => {
+        const res = [];
+        for (const [canon, ...stems] of colors) {
+          if (stems.some((st) => blob.includes(st))) res.push(canon);
+        }
+        return res;
+      };
+      const matched = matchIn(titleBlob);
+      const finalColors = matched.length > 0 ? matched : matchIn(descBlob);
+      if (finalColors.length > 0) return finalColors.slice(0, 2).join(', ');
     }
     return '';
   }
@@ -4201,36 +4260,106 @@
   }
 
   /**
-   * Prom.ua / Rozetka Category Characteristics Engine v4.4:
-   * 1. Expands collapsed `> Основні` accordion inside `Характеристики категорії` (strictly ignoring `Користувацькі характеристики`).
-   * 2. Scans ALL rows of the 2 Prom/Rozetka types:
-   *    - Type 1 (`Оберіть значення` dropdown, with optional live search input)
-   *    - Type 2 (`Вкажіть число` numeric input, with optional `від X до Y` range clamping)
-   * 3. Sends ALL row labels in 1 batch to `FILL_CHARACTERISTICS` (Gemini + deterministic specs/dimensions).
-   * 4. Fills EVERY matched row cleanly top-to-bottom!
+   * Prom.ua / Bigl / Rozetka Universal Category Characteristics Engine v5.0:
+   * 1. Finds the FULL `Характеристики категорії` card (strictly excluding `Користувацькі характеристики`).
+   * 2. Structurally expands ALL collapsed accordion groups for ANY niche (Основні, Екран, Пам'ять,
+   *    Процесор, Камера, Зв'язок, Живлення, Корпус, Габаритні розміри, Додаткові характеристики, etc.).
+   * 3. Scans ALL 5 control types with clean left/above labels + unit + numeric range:
+   *    - Type 1 (`dropdown` / `<select>` / empty chevron box)
+   *    - Type 2 (`number` / `Вкажіть число`)
+   *    - Type 3 (`multiselect_plus` `[+]` text OR SVG-only button, with strict trash-can `🗑` & `?` guard)
+   *    - Type 4 (`text` free-text inputs)
+   *    - Type 5 (`checkbox` / `switch` toggles)
+   * 4. Smart 2-Stage Dropdown Engine: reads visible options FIRST -> scored unit/synonym/word-boundary match
+   *    -> progressive search -> Stage-2 batch AI with REAL dropdown options!
+   * 5. Bulletproof `[+]` Multi-Select Popover: reads visible AND CSS-hidden checkboxes, supports 1-char labels,
+   *    uses live popover search if needed, clicks visible `<label>`, re-queries `Зберегти` AFTER checking!
    */
   async function fillPromCategoryCharacteristics(card, marketplace, coreElements, filled) {
-    // Helper: checks if an element is an exact accordion toggle inside `Характеристики категорії`:
-    // `Основні` OR `Додаткові характеристики` (NOT the subtitle "Основні характеристики товару..." and NOT `Користувацькі характеристики`)
-    const isPromSpecGroupToggle = (el) => {
-      if (!el || !isVisible(el) || el.children.length > 3) return false;
+    window.__cartoLastPromSpecStats = { specCard: null, total: 0, filled: 0 };
+
+    const UNIT_ONLY_RX =
+      /^(мм|см|м|кг|г|гр|мл|л|шт|гб|мб|тб|мп|гц|вт|в|а|маг|mah|gb|tb|mb|mp|hz|w|v|a|mm|cm|kg|g|дюйм\w*|міс\.?|рік|рок\w*|год\.?|сек\.?|db|дб|лм|lm|ip\d{2})$/i;
+    const KNOWN_GROUP_RX =
+      /^(?:[>›▸▶⌄▾∨v]?\s*)?(основні|основные|додаткові\s*характеристики|дополнительные\s*характеристики|додаткові|дополнительные|екран|экран|дисплей|пам['’`ʼ]?ять|память|пам['’`ʼ]?ять\s*і\s*процесор|процесор|процессор|камера|мультимед|зв['’`ʼ]?язок|связь|живлення|питание|акумулятор|аккумулятор|батарея|корпус|габаритні\s*розміри|габаритные\s*размеры|розміри|размеры|загальні|общие|функції|функции|безпека|безопасность|комплектація|комплектация|комунікації|коммуникации|інтерфейси|интерфейсы|керування|управление|матеріали|материалы|особливості|особенности|технічні\s*характеристики|технические\s*характеристики|аудіо|аудио|відео|видео|датчики|сенсори|навігація|навигация|захист|защита|вага|вес|габарити|габариты|інше|прочее|система|операційна\s*система)(?:\s*\(\d+\))?$/i;
+    const TOGGLE_BLOCKLIST_RX =
+      /(додати|добавить|видалити|удалить|зберегти|сохранить|скасувати|отмена|оберіть\s*значення|выберите\s*значение|виберіть\s*значення|не\s*обрано|вкажіть\s*число|користувацьк|пользовательск|рекомендован|напишіть\s*нам|напишите\s*нам|переглянути|перейти|копіювати|опис\s*позиції|назва\s*позиції)/i;
+
+    const isInsideCustomUserSpecs = (el, root) => {
+      if (!el || !root) return false;
+      let cur = el;
+      while (cur && cur !== root && cur !== document.body) {
+        const directHeading = Array.from(cur.children || []).find((ch) => {
+          if (ch.contains(el)) return false;
+          const ht = (ch.innerText || ch.textContent || '').replace(/\s+/g, ' ').trim();
+          return /^(користувацькі\s*характеристики|пользовательские\s*характеристики)\s*\??$/i.test(ht);
+        });
+        if (directHeading) return true;
+        // Also check previous siblings at this level for a `Користувацькі характеристики` header inside the same parent
+        let prev = cur.previousElementSibling;
+        let hops = 0;
+        while (prev && hops < 4) {
+          const pt = (prev.innerText || prev.textContent || '').replace(/\s+/g, ' ').trim();
+          if (/^(користувацькі\s*характеристики|пользовательские\s*характеристики)\s*\??$/i.test(pt)) return true;
+          prev = prev.previousElementSibling;
+          hops++;
+        }
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const isPromSpecGroupToggle = (el, root) => {
+      if (!el || !isVisible(el) || el.children.length > 5) return false;
+      if (root && isInsideCustomUserSpecs(el, root)) return false;
+      if (el.closest && el.closest('a[href]')) return false;
+      if (el.querySelector && el.querySelector('input, select, textarea')) return false;
+      const r = el.getBoundingClientRect();
+      if (r.height < 16 || r.height > 68 || r.width < 36) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return /^(?:[>›▸▶⌄▾∨v]?\s*)?(основні|основные|додаткові\s*характеристики|дополнительные\s*характеристики|додаткові|дополнительные)(?:\s*\(\d+\))?$/i.test(t);
+      if (!t || t.length < 3 || t.length > 65) return false;
+      if (TOGGLE_BLOCKLIST_RX.test(t) || UNIT_ONLY_RX.test(t)) return false;
+      if (KNOWN_GROUP_RX.test(t)) return true;
+      // Structural detection for ANY niche accordion header (chevron glyph, aria-expanded, or clickable header with chevron SVG)
+      if (/^[>›▸▶⌄▾∨v]\s*\S/.test(t)) return true;
+      if (el.hasAttribute('aria-expanded')) return true;
+      const isClickable =
+        el.tagName === 'BUTTON' ||
+        el.getAttribute('role') === 'button' ||
+        (typeof window.getComputedStyle === 'function' && window.getComputedStyle(el).cursor === 'pointer');
+      if (isClickable && el.querySelector && el.querySelector('svg')) {
+        // Make sure it's NOT a single characteristic row (a row is < 85px tall and has an input/dropdown on the same band)
+        const parentRow = el.parentElement;
+        if (parentRow && parentRow !== root && parentRow.getBoundingClientRect().height < 85) {
+          if (parentRow.querySelector('input:not([type="hidden"]), select, [role="combobox"]')) return false;
+          if (/оберіть\s*значення|выберите\s*значение|вкажіть\s*число/i.test(parentRow.innerText || '')) return false;
+        }
+        return true;
+      }
+      return false;
     };
 
     const countPromSpecControlsIn = (root) => {
       if (!root || !root.querySelectorAll) return 0;
       let cnt = 0;
-      for (const el of root.querySelectorAll('input, button, [role="combobox"], [role="button"], div, span')) {
-        if (!isVisible(el)) continue;
+      for (const el of root.querySelectorAll('input, select, button, [role="combobox"], [role="button"], [role="switch"], [role="checkbox"], div, span')) {
+        if (!isVisible(el) || isInsideCustomUserSpecs(el, root)) continue;
+        if (el.tagName === 'SELECT') {
+          cnt++;
+          continue;
+        }
         if (el.tagName === 'INPUT') {
+          if (el.type === 'number' || el.type === 'checkbox') {
+            cnt++;
+            continue;
+          }
           const ph = String(el.getAttribute('placeholder') || '');
-          if (/вкажіть\s*число|укажите\s*число|оберіть\s*значення|выберите\s*значение|вкажіть\s*значення/i.test(ph)) cnt++;
+          if (/вкажіть\s*число|введіть\s*число|укажите\s*число|оберіть\s*значення|виберіть\s*значення|выберите\s*значение|вкажіть\s*значення/i.test(ph)) cnt++;
           continue;
         }
         if (el.children.length > 4) continue;
         const tx = (el.innerText || '').replace(/\s+/g, ' ').trim();
-        if (/^(оберіть\s*значення|выберите\s*значение|\+)$/i.test(tx)) cnt++;
+        if (/^(оберіть\s*значення|виберіть\s*значення|выберите\s*значение|не\s*обрано|\+|＋|\+\s*додати)$/i.test(tx)) cnt++;
       }
       return cnt;
     };
@@ -4247,19 +4376,25 @@
       if (headingEl) {
         let bestCard = null;
         let cur = headingEl.parentElement;
-        for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
+        for (let up = 0; up < 8 && cur && cur !== document.body && cur !== document.documentElement; up++) {
+          if (/^(FORM|MAIN|BODY|HTML)$/.test(cur.tagName)) break;
           const txt = (cur.innerText || '').toLowerCase();
+          // Stop ONLY at truly separate outer form cards — NEVER stop on bare `габаритні розміри` (smartphones have a `Габаритні розміри` spec group!)
           if (
             txt.includes('опис позиції') ||
             txt.includes('назва позиції') ||
-            txt.includes('габаритні розміри') ||
-            txt.includes('користувацькі характеристики') ||
-            txt.includes('пользовательские характеристики')
+            txt.includes('пошукові запити') ||
+            txt.includes('роздрібна ціна') ||
+            txt.includes('зображення') ||
+            txt.includes('габаритні розміри упаковки') ||
+            txt.includes('ширина, см') ||
+            txt.includes('довжина, см') ||
+            txt.includes('висота, см') ||
+            cur.querySelector('input[type="file"]')
           ) {
             break;
           }
-          // Walk up to the fullest card container that holds Рекомендовані + Основні + Додаткові without leaking into other cards!
-          const hasToggle = Array.from(cur.querySelectorAll('a, button, div, span')).some(isPromSpecGroupToggle);
+          const hasToggle = Array.from(cur.querySelectorAll('button, div, span')).some((n) => isPromSpecGroupToggle(n, cur));
           const hasCtrls = hasPromSpecControlsIn(cur);
           if (hasToggle || hasCtrls) {
             bestCard = cur;
@@ -4268,19 +4403,21 @@
         }
         if (bestCard) return bestCard;
       }
-      // 2. Fallback: find exact `Основні` / `Додаткові характеристики` toggle directly and walk up 1-3 levels
-      const directToggle = queryAllDeep('a, button, div, span').find((el) => !isOutsideMainForm(el) && isPromSpecGroupToggle(el));
+      // 2. Fallback: find exact `Основні` / `Додаткові характеристики` toggle directly and walk up
+      const directToggle = queryAllDeep('button, div, span').find((el) => !isOutsideMainForm(el) && isPromSpecGroupToggle(el, null));
       if (directToggle) {
+        let bestCard = directToggle.parentElement;
         let cur = directToggle.parentElement;
-        for (let up = 0; up < 4 && cur && cur !== document.body; up++) {
+        for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
+          if (/^(FORM|MAIN|BODY|HTML)$/.test(cur.tagName)) break;
           const txt = (cur.innerText || '').toLowerCase();
-          if (hasPromSpecControlsIn(cur) && !txt.includes('опис позиції')) return cur;
-          if ((txt.includes('характеристики категорії') || txt.includes('характеристики категории')) && !txt.includes('опис позиції')) {
-            return cur;
+          if (txt.includes('опис позиції') || txt.includes('назва позиції') || txt.includes('пошукові запити')) break;
+          if (hasPromSpecControlsIn(cur) || txt.includes('характеристики категорії') || txt.includes('характеристики категории')) {
+            bestCard = cur;
           }
           cur = cur.parentElement;
         }
-        return directToggle.parentElement;
+        return bestCard;
       }
       return null;
     };
@@ -4295,56 +4432,116 @@
     }
     if (!specCard) return 0;
 
+    window.__cartoLastPromSpecStats.specCard = specCard;
+
     try {
       specCard.scrollIntoView({ behavior: 'instant', block: 'start' });
       await sleep(250);
     } catch (_e) {}
 
-    // 2. ALWAYS expand ALL collapsed groups inside `Характеристики категорії`:
-    //    `> Основні` AND `> Додаткові характеристики` (even when `Рекомендовані характеристики` already has controls!)
-    const allGroupToggles = Array.from(specCard.querySelectorAll('a, button, div, span')).filter(isPromSpecGroupToggle);
-    const innerGroupToggles = allGroupToggles.filter((el) => !allGroupToggles.some((o) => o !== el && el.contains(o)));
-    const seenToggleTexts = new Set();
-    for (const toggleEl of innerGroupToggles) {
-      const rawT = (toggleEl.innerText || toggleEl.textContent || '').replace(/\s+/g, ' ').trim();
-      const normKey = rawT.replace(/^[>›▸▶⌄▾∨v]\s*/, '').toLowerCase();
-      if (seenToggleTexts.has(normKey)) continue;
-      seenToggleTexts.add(normKey);
-      // Skip if explicitly marked expanded (down-chevron or aria-expanded="true")
-      if (/^[⌄▾∨v]\s*/.test(rawT) || toggleEl.getAttribute('aria-expanded') === 'true') continue;
-      const beforeCnt = countPromSpecControlsIn(specCard);
-      highlightEl(toggleEl);
-      clickLikeHuman(toggleEl);
-      await sleep(520);
-      const afterCnt = countPromSpecControlsIn(specCard);
-      // Safety: if clicking REDUCED visible controls (meaning this section was already open!), click once more to re-open!
-      if (afterCnt < beforeCnt) {
-        clickLikeHuman(toggleEl);
+    // 2. UNIVERSALLY EXPAND ALL COLLAPSED ACCORDION GROUPS inside `Характеристики категорії` (2 sweeps for nested groups!)
+    const expandedKeys = new Set();
+    for (let sweep = 0; sweep < 2; sweep++) {
+      const allGroupToggles = Array.from(specCard.querySelectorAll('button, [role="button"], div, span')).filter((el) =>
+        isPromSpecGroupToggle(el, specCard)
+      );
+      const innerGroupToggles = allGroupToggles.filter((el) => !allGroupToggles.some((o) => o !== el && el.contains(o)));
+      let expandedThisSweep = 0;
+
+      for (const toggleEl of innerGroupToggles) {
+        const rawT = (toggleEl.innerText || toggleEl.textContent || '').replace(/\s+/g, ' ').trim();
+        const normKey = rawT.replace(/^[>›▸▶⌄▾∨v]\s*/, '').replace(/\s*\(\d+\)$/, '').toLowerCase();
+        if (!normKey || expandedKeys.has(normKey)) continue;
+        expandedKeys.add(normKey);
+
+        // Skip if already explicitly expanded (down-chevron glyph or aria-expanded="true")
+        if (/^[⌄▾∨v]\s*/.test(rawT) || toggleEl.getAttribute('aria-expanded') === 'true') continue;
+        const clickHost = toggleEl.closest('button, [role="button"]') || toggleEl;
+        if (clickHost.getAttribute('aria-expanded') === 'true') continue;
+
+        // Check if the immediate sibling panel below this header ALREADY has visible rows open
+        const hdrBlock = clickHost.parentElement && clickHost.parentElement.children.length <= 2 ? clickHost.parentElement : clickHost;
+        const sibPanel = hdrBlock.nextElementSibling;
+        if (sibPanel && isVisible(sibPanel) && sibPanel.getBoundingClientRect().height > 50 && countPromSpecControlsIn(sibPanel) > 0) {
+          continue;
+        }
+
+        const beforeCnt = countPromSpecControlsIn(specCard);
+        const beforeH = specCard.scrollHeight || 0;
+        try {
+          clickHost.scrollIntoView({ behavior: 'instant', block: 'center' });
+        } catch (_e) {}
+        highlightEl(clickHost);
+        clickLikeHuman(clickHost);
         await sleep(420);
+        const afterCnt = countPromSpecControlsIn(specCard);
+        const afterH = specCard.scrollHeight || 0;
+        // Safety: if clicking SHRANK height or REDUCED controls (meaning this section was already open!), click once more to restore!
+        if (afterCnt < beforeCnt || (afterCnt === beforeCnt && afterH < beforeH - 35)) {
+          clickLikeHuman(clickHost);
+          await sleep(340);
+        } else if (afterCnt > beforeCnt || afterH > beforeH + 25) {
+          expandedThisSweep++;
+        }
       }
+      if (expandedThisSweep === 0) break;
     }
 
-    // 3. Collect ALL Type 1 (`Оберіть значення` dropdown) & Type 2 (`Вкажіть число` numeric) rows
+    // 3. Collect ALL 5 Control Types inside `specCard` (strictly excluding `Користувацькі характеристики` & already-filled rows)
     const rows = [];
     const seenControls = new Set();
+    const rowContainersWithMainCtrl = new Set();
 
-    function extractRowLabel(ctrlEl) {
+    function findRowContainer(ctrlEl) {
       let cur = ctrlEl.parentElement;
       for (let up = 0; up < 5 && cur && cur !== specCard && cur !== document.body; up++) {
-        // Look for left-side sibling/label text inside the row
+        const r = cur.getBoundingClientRect();
+        if (r.height >= 26 && r.height <= 140 && r.width >= 260) {
+          // Check it doesn't wrap multiple distinct characteristic rows
+          const innerInputs = cur.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), select').length;
+          if (innerInputs <= 1) return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return ctrlEl.parentElement || ctrlEl;
+    }
+
+    function extractRowUnit(ctrlEl) {
+      const rowBox = findRowContainer(ctrlEl);
+      if (!rowBox) return '';
+      const ctrlR = ctrlEl.getBoundingClientRect();
+      for (const n of Array.from(rowBox.querySelectorAll('span, div, label'))) {
+        if (n === ctrlEl || n.contains(ctrlEl) || ctrlEl.contains(n) || !isVisible(n) || n.children.length > 1) continue;
+        const t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+        if (UNIT_ONLY_RX.test(t) && n.getBoundingClientRect().left >= ctrlR.right - 20) {
+          return t;
+        }
+      }
+      return '';
+    }
+
+    function extractRowLabel(ctrlEl) {
+      const ctrlR = ctrlEl.getBoundingClientRect();
+      let cur = ctrlEl.parentElement;
+      for (let up = 0; up < 6 && cur && cur !== specCard && cur !== document.body; up++) {
         const cands = Array.from(cur.querySelectorAll('label, div, span, p')).filter((n) => {
           if (n === ctrlEl || ctrlEl.contains(n) || n.contains(ctrlEl)) return false;
           if (!isVisible(n) || n.children.length > 2) return false;
+          if (n.closest && n.closest('button, a, [role="button"]')) return false;
           const t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!t || t.length < 2 || t.length > 85) return false;
-          if (/^(оберіть\s*значення|выберите\s*значение|вкажіть\s*число|укажите\s*число|введіть\s*число|введите\s*число|\+)$/i.test(t)) return false;
-          if (/^введіть\s*число\./i.test(t)) return false;
-          return true;
+          if (!t || t.length < 2 || t.length > 90) return false;
+          if (UNIT_ONLY_RX.test(t)) return false;
+          if (/^(оберіть\s*значення|виберіть\s*значення|выберите\s*значение|не\s*обрано|вкажіть\s*число|укажите\s*число|введіть\s*число|введите\s*число|\+|＋)$/i.test(t)) return false;
+          if (/^(введіть\s*число|введите\s*число|число\s*повинно|від\s*-?\d|от\s*-?\d)/i.test(t)) return false;
+          const nr = n.getBoundingClientRect();
+          // Label MUST sit to the LEFT of the control OR directly ABOVE it (never a right-side unit/hint!)
+          const isLeft = nr.right <= ctrlR.left + 24 && Math.abs(nr.top - ctrlR.top) < 60;
+          const isAbove = nr.bottom <= ctrlR.top + 12 && nr.top >= ctrlR.top - 55 && Math.abs(nr.left - ctrlR.left) < 160;
+          return isLeft || isAbove;
         });
         if (cands.length > 0) {
-          // Pick the leftmost visible text element (characteristic name is on the left column)
           cands.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
-          return (cands[0].innerText || cands[0].textContent || '').replace(/\s+/g, ' ').trim();
+          return (cands[0].innerText || cands[0].textContent || '').replace(/\s+/g, ' ').replace(/[\s*?]+$/, '').trim();
         }
         cur = cur.parentElement;
       }
@@ -4364,61 +4561,95 @@
       return null;
     }
 
-    // Scan Type 2: Numeric inputs (`Вкажіть число`)
+    // Scan Type 2: Numeric inputs (`Вкажіть число` OR `type="number"` / `inputmode="numeric"|"decimal"`)
     const numInputs = Array.from(
       specCard.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"])')
     ).filter((el) => {
-      if (!isVisible(el) || el.disabled || el.readOnly || coreElements.has(el)) return false;
+      if (!isVisible(el) || el.disabled || el.readOnly || coreElements.has(el) || isInsideCustomUserSpecs(el, specCard)) return false;
+      if (el.getAttribute('data-carto-spec-filled') === '1' || String(el.value || '').trim()) return false;
       const ph = String(el.getAttribute('placeholder') || '');
-      return /вкажіть\s*число|укажите\s*число|введіть\s*число/i.test(ph) && !String(el.value || '').trim();
+      const im = String(el.getAttribute('inputmode') || '').toLowerCase();
+      return el.type === 'number' || im === 'numeric' || im === 'decimal' || /вкажіть\s*число|укажите\s*число|введіть\s*число|введите\s*число/i.test(ph);
     });
     for (const inp of numInputs) {
       const label = extractRowLabel(inp);
       if (!label) continue;
       seenControls.add(inp);
+      rowContainersWithMainCtrl.add(findRowContainer(inp));
       rows.push({
         id: `prom_num_${rows.length}`,
         kind: 'number',
         el: inp,
         label,
+        unit: extractRowUnit(inp),
         range: extractNumericRange(inp),
       });
     }
 
-    // Scan Type 1: Custom dropdown triggers (`Оберіть значення`)
+    // Scan Type 1a: Native `<select>` inside `specCard`
+    const nativeSelects = Array.from(specCard.querySelectorAll('select')).filter((el) => {
+      if (!isVisible(el) || el.disabled || coreElements.has(el) || isInsideCustomUserSpecs(el, specCard)) return false;
+      if (el.getAttribute('data-carto-spec-filled') === '1') return false;
+      const curTxt = (el.options[el.selectedIndex] && el.options[el.selectedIndex].textContent) || '';
+      return !el.value || /^(оберіть|виберіть|выберите|не\s*обрано|--|—)/i.test(curTxt.trim());
+    });
+    for (const sel of nativeSelects) {
+      const label = extractRowLabel(sel);
+      if (!label) continue;
+      seenControls.add(sel);
+      rowContainersWithMainCtrl.add(findRowContainer(sel));
+      const opts = Array.from(sel.options)
+        .map((o) => (o.textContent || '').trim())
+        .filter((t) => t && !/^(оберіть|виберіть|выберите|не\s*обрано|--|—)/i.test(t));
+      rows.push({
+        id: `prom_sel_${rows.length}`,
+        kind: 'select',
+        el: sel,
+        label,
+        unit: '',
+        range: null,
+        options: opts.slice(0, 120),
+      });
+    }
+
+    // Scan Type 1b: Custom dropdown triggers (`Оберіть значення` / `Виберіть значення` / `Не обрано` / empty chevron boxes)
     const dropTriggers = Array.from(
       specCard.querySelectorAll('button, [role="combobox"], [role="button"], input, div, span')
     ).filter((el) => {
-      if (!isVisible(el) || coreElements.has(el) || seenControls.has(el)) return false;
+      if (!isVisible(el) || coreElements.has(el) || seenControls.has(el) || isInsideCustomUserSpecs(el, specCard)) return false;
+      if (el.getAttribute('data-carto-spec-filled') === '1') return false;
+      if (el.closest && el.closest('a[href]')) return false;
       if (el.tagName === 'INPUT') {
         const ph = String(el.getAttribute('placeholder') || '');
-        return /^(оберіть\s*значення|выберите\s*значение)$/i.test(ph.trim()) && !String(el.value || '').trim();
+        return /^(оберіть\s*значення|виберіть\s*значення|выберите\s*значение|не\s*обрано|почніть\s*вводити)/i.test(ph.trim()) && !String(el.value || '').trim();
       }
       if (el.children.length > 4) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return /^(оберіть\s*значення|выберите\s*значение)$/i.test(t);
+      if (/^(оберіть\s*значення|виберіть\s*значення|выберите\s*значение|не\s*обрано|не\s*выбрано)$/i.test(t)) return true;
+      return false;
     });
-    // Keep only innermost trigger for each dropdown box
     const cleanTriggers = dropTriggers.filter((el) => !dropTriggers.some((o) => o !== el && el.contains(o)));
     for (const trig of cleanTriggers) {
       const label = extractRowLabel(trig);
       if (!label) continue;
       seenControls.add(trig);
+      rowContainersWithMainCtrl.add(findRowContainer(trig));
       rows.push({
         id: `prom_dd_${rows.length}`,
         kind: 'dropdown',
         el: trig,
         label,
+        unit: extractRowUnit(trig),
         range: null,
       });
     }
 
-    // Scan Type 4: Free-text inputs inside `Характеристики категорії` (strictly excluding dropdown/combobox/numeric inputs)
+    // Scan Type 4: Free-text inputs inside `specCard`
     const textInputs = Array.from(
       specCard.querySelectorAll('input[type="text"], input:not([type])')
     ).filter((el) => {
-      if (!isVisible(el) || el.disabled || el.readOnly || coreElements.has(el) || seenControls.has(el)) return false;
-      if (String(el.value || '').trim()) return false;
+      if (!isVisible(el) || el.disabled || el.readOnly || coreElements.has(el) || seenControls.has(el) || isInsideCustomUserSpecs(el, specCard)) return false;
+      if (el.getAttribute('data-carto-spec-filled') === '1' || String(el.value || '').trim()) return false;
       if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete')) return false;
       if (Array.from(seenControls).some((s) => s.contains(el) || el.contains(s))) return false;
       const ph = String(el.getAttribute('placeholder') || '');
@@ -4429,38 +4660,104 @@
       const label = extractRowLabel(tinp);
       if (!label) continue;
       seenControls.add(tinp);
+      rowContainersWithMainCtrl.add(findRowContainer(tinp));
       rows.push({
         id: `prom_txt_${rows.length}`,
         kind: 'text',
         el: tinp,
         label,
+        unit: extractRowUnit(tinp),
         range: null,
       });
     }
 
-    // Scan Type 3: Multi-Select `[+]` buttons ONLY (e.g. `Призначення форми [+]`)
-    // STRICT GUARD: NEVER match trash-can delete buttons (`🗑`) on the far right edge of every row!
+    // Scan Type 5: Checkboxes & Toggle Switches inside `specCard` (supports hidden `<input type="checkbox">` inside visible `<label>`)
+    const cbCandidates = Array.from(
+      specCard.querySelectorAll('input[type="checkbox"], [role="switch"], [role="checkbox"]')
+    ).filter((el) => {
+      if (coreElements.has(el) || seenControls.has(el) || isInsideCustomUserSpecs(el, specCard)) return false;
+      if (el.disabled || el.getAttribute('data-carto-spec-filled') === '1') return false;
+      const host = el.closest('label') || el.parentElement;
+      if (!isVisible(el) && !(host && isVisible(host))) return false;
+      return true;
+    });
+    for (const cb of cbCandidates) {
+      const host = cb.closest('label') || cb;
+      const label = extractRowLabel(isVisible(cb) ? cb : host) || (host.innerText || '').replace(/\s+/g, ' ').trim();
+      if (!label || label.length > 85) continue;
+      seenControls.add(cb);
+      rowContainersWithMainCtrl.add(findRowContainer(host));
+      rows.push({
+        id: `prom_cb_${rows.length}`,
+        kind: 'checkbox',
+        el: cb,
+        clickTarget: isVisible(cb) ? cb : host,
+        label,
+        unit: '',
+        range: null,
+      });
+    }
+
+    // Scan Type 3: Multi-Select `[+]` buttons — supports BOTH literal `+` text AND SVG-only `[+]` buttons!
+    // STRICT TRASH-CAN (`🗑`) & HELP (`?`) GUARD:
+    //   1) NEVER in the far-right 95px delete column of specCard
+    //   2) NEVER inside `a[href]` or `Користувацькі характеристики`
+    //   3) NEVER in a row that already has a dropdown/numeric/text/checkbox main control
+    //   4) NEVER a `?` help/info/tooltip icon or delete/trash/close icon
+    //   5) Must sit in the value column (to the RIGHT of the row's label!)
     const specCardRect = specCard.getBoundingClientRect();
-    const plusBtnsRaw = Array.from(specCard.querySelectorAll('button, a, [role="button"], div, span')).filter((el) => {
-      if (!isVisible(el) || coreElements.has(el) || seenControls.has(el)) return false;
-      if (el.children.length > 2) return false;
+    const allCardButtons = Array.from(specCard.querySelectorAll('button, [role="button"], div, span')).filter((el) => {
+      if (!isVisible(el) || isInsideCustomUserSpecs(el, specCard)) return false;
+      if (el.closest && el.closest('a[href]')) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 16 && r.width <= 120 && r.height >= 16 && r.height <= 46;
+    });
+
+    const plusBtnsRaw = allCardButtons.filter((el) => {
+      if (coreElements.has(el) || seenControls.has(el) || el.getAttribute('data-carto-spec-filled') === '1') return false;
+      if (el.children.length > 3) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
       const r = el.getBoundingClientRect();
-      if (r.width < 16 || r.width > 52 || r.height < 16 || r.height > 44) return false;
-      // NEVER touch anything in the far-right 95px delete/trash-can column!
+      // 1) STRICT far-right 95px trash-can column guard!
       if (specCardRect.width > 300 && r.left > specCardRect.right - 95) return false;
-      const aria = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('data-qaid') || ''}`;
-      if (/(видал|удал|delete|remove|trash|close|закр|clear|очист)/i.test(aria)) return false;
-      // Match ONLY literal `+` text OR explicit add/plus aria/data-qaid (NEVER arbitrary SVG icon buttons!)
-      if (t === '+') return true;
-      if (t === '' && /(add_val|add-val|plus|додат|добав)/i.test(aria)) return true;
+      const aria = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('data-qaid') || ''} ${el.className || ''}`;
+      if (/(видал|удал|delete|remove|trash|close|закр|clear|очист|help|info|tooltip|question|підказ|подсказ|chevron|arrow|expand|collapse)/i.test(aria)) {
+        return false;
+      }
+      if (/^\?$/.test(t)) return false;
+      // 2) Skip any button inside a row that already has a main dropdown/number/text/checkbox control!
+      const rowBox = findRowContainer(el);
+      if (rowBox && rowContainersWithMainCtrl.has(rowBox)) return false;
+      if (rowBox && rowBox.querySelector('input:not([type="hidden"]), select')) return false;
+      if (rowBox && /оберіть\s*значення|виберіть\s*значення|выберите\s*значение|вкажіть\s*число/i.test(rowBox.innerText || '')) {
+        return false;
+      }
+      // 3) Check literal `+` / `＋` / `+ Додати` OR explicit add/plus attributes
+      if (/^(\+|＋|\+\s*додати|\+\s*добавить)$/i.test(t)) return true;
+      if (t === '' && /(add_val|add-val|plus|додат|добав|multi)/i.test(aria)) return true;
+      // 4) SVG-only `[+]` button inside value column of a row (Prom.ua renders `[+]` as a bordered 24–40px button with an SVG plus!)
+      if (
+        t === '' &&
+        (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') &&
+        r.width >= 18 &&
+        r.width <= 48 &&
+        r.height >= 18 &&
+        r.height <= 44 &&
+        el.querySelector &&
+        el.querySelector('svg')
+      ) {
+        // Extra safety: verify this button is NOT the rightmost button on its Y band when a trash button sits right of it
+        // OR sits clearly inside the middle value column (between 18% and 82% of specCard width!)
+        const relX = specCardRect.width > 0 ? (r.left - specCardRect.left) / specCardRect.width : 0.5;
+        if (relX >= 0.16 && relX <= 0.80) return true;
+      }
       return false;
     });
     const cleanPlusBtns = plusBtnsRaw.filter((el) => !plusBtnsRaw.some((o) => o !== el && el.contains(o)));
     const plusRows = [];
     for (const pbtn of cleanPlusBtns) {
       const label = extractRowLabel(pbtn);
-      if (!label || /додати\s*групу|користувацьк/i.test(label)) continue;
+      if (!label || /додати\s*групу|користувацьк|особисті\s*нотатки|нотатки|примітк/i.test(label)) continue;
       seenControls.add(pbtn);
       plusRows.push({
         id: `prom_plus_${plusRows.length}`,
@@ -4470,7 +4767,9 @@
       });
     }
 
-    if (rows.length === 0 && plusRows.length === 0) return 0;
+    const totalDetected = rows.length + plusRows.length;
+    window.__cartoLastPromSpecStats.total = totalDetected;
+    if (totalDetected === 0) return 0;
 
     // Sort top-to-bottom visually
     rows.sort((a, b) => a.el.getBoundingClientRect().top - b.el.getBoundingClientRect().top);
@@ -4482,12 +4781,14 @@
       showHud(card.title_uk || 'Товар', `Аналізую ${rows.length} характеристик категорії через AI...`, 'info');
     }
 
-    // 4. Ask Gemini ONCE for ALL Type 1 / Type 2 / Type 4 characteristics!
+    // 4. Ask Gemini ONCE (parallel backend chunks!) for ALL Type 1 / Type 2 / Type 4 / Type 5 characteristics
     const fieldDescriptors = rows.map((r) => ({
       id: r.id,
       label: r.label,
-      type: r.kind === 'number' ? 'number' : r.kind === 'text' ? 'text' : 'combobox',
-      options: [],
+      type: r.kind === 'number' ? 'number' : r.kind === 'text' ? 'text' : r.kind === 'checkbox' ? 'checkbox' : r.kind === 'select' ? 'select' : 'combobox',
+      options: r.options || [],
+      unit: r.unit || '',
+      range: r.range || null,
     }));
     const aiResp =
       fieldDescriptors.length > 0
@@ -4500,65 +4801,316 @@
         : { values: {} };
     const valuesMap = (aiResp && aiResp.values && typeof aiResp.values === 'object') ? aiResp.values : {};
 
+    // Rich universal UK/RU/EN synonym & unit normalizer (Unicode-safe boundaries — NO JS \b on Cyrillic!)
+    const normalizeSpecToken = (s) =>
+      String(s || '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .replace(/(\d)\s*(?:гб|gb)(?![a-zа-яіїєґ])/gi, '$1 gb')
+        .replace(/(\d)\s*(?:тб|tb)(?![a-zа-яіїєґ])/gi, '$1 tb')
+        .replace(/(\d)\s*(?:мб|mb)(?![a-zа-яіїєґ])/gi, '$1 mb')
+        .replace(/(\d)\s*(?:мп|mp)(?![a-zа-яіїєґ])/gi, '$1 mp')
+        .replace(/(\d)\s*(?:маг|ма\/год|mah)(?![a-zа-яіїєґ])/gi, '$1 mah')
+        .replace(/(\d)\s*(?:гц|hz)(?![a-zа-яіїєґ])/gi, '$1 hz')
+        .replace(/(\d)\s*(?:вт|w)(?![a-zа-яіїєґ])/gi, '$1 w')
+        .replace(/(\d)\s*(?:мм|mm)(?![a-zа-яіїєґ])/gi, '$1 mm')
+        .replace(/(\d)\s*(?:см|cm)(?![a-zа-яіїєґ])/gi, '$1 cm')
+        .replace(/["'«»“”]/g, '')
+        .trim();
+
     const ukRuSynonyms = {
       так: ['да', 'yes', 'є', 'есть'],
-      ні: ['нет', 'no', 'немає'],
+      ні: ['нет', 'no', 'немає', 'відсутній', 'отсутствует'],
       кераміка: ['керамика', 'порцеляна', 'фарфор'],
+      порцеляна: ['фарфор', 'кераміка', 'керамика'],
+      алюміній: ['алюминий', 'aluminum', 'aluminium'],
+      титан: ['титановий', 'титановый', 'titanium'],
+      скло: ['стекло', 'glass'],
+      сталь: ['нержавіюча сталь', 'нержавеющая сталь', 'steel'],
       бежевий: ['бежевый', 'кремовий', 'кремовый', 'пісочний'],
+      помаранчевий: ['оранжевий', 'оранжевый', 'orange', 'мідний', 'медный', 'теракотовий'],
+      оранжевий: ['помаранчевий', 'оранжевый', 'orange'],
+      чорний: ['черный', 'black', 'графіт', 'графит'],
+      білий: ['белый', 'white'],
+      сірий: ['серый', 'gray', 'grey', 'графіт', 'space gray'],
+      синій: ['синий', 'blue', 'голубий', 'блакитний'],
+      зелений: ['зеленый', 'green'],
+      червоний: ['красный', 'red'],
+      золотий: ['золотой', 'gold', 'золотистий'],
+      сріблястий: ['серебристый', 'silver', 'срібний'],
+      фіолетовий: ['фиолетовый', 'purple', 'бузковий'],
+      рожевий: ['розовый', 'pink'],
+      коричневий: ['коричневый', 'brown', 'бронзовий'],
       супова: ['суповая', 'глибока', 'глубокая', 'для супу', 'для супа'],
       кругла: ['круглая', 'круглий'],
+      овальна: ['овальная', 'овальний'],
       китай: ['china', 'кнр'],
       україна: ['украина', 'ukraine'],
-      новий: ['новый', 'нове', 'новое'],
+      франція: ['франция', 'france'],
+      німеччина: ['германия', 'germany'],
+      сша: ['usa', 'сполучені штати', 'соединенные штаты'],
+      новий: ['новый', 'нове', 'новое', 'new'],
+      ios: ['apple ios', 'ios'],
+      'usb type-c': ['type-c', 'usb-c', 'usb type c'],
+      oled: ['super retina xdr', 'amoled', 'oled'],
+      'li-ion': ['li-ion', 'літій-іонний', 'литий-ионный'],
+      'li-pol': ['li-pol', 'li-po', 'літій-полімерний', 'литий-полимерный'],
     };
 
-    function matchDropdownOption(optEls, targetVal) {
-      const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
-      const tv = norm(targetVal);
-      if (!tv) return null;
-      const alts = [tv, ...(ukRuSynonyms[tv] || [])];
-      // Exact match
-      for (const a of alts) {
-        const hit = optEls.find((el) => norm(el.innerText || el.textContent) === a);
-        if (hit) return hit;
+    const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const hasWordBoundaryMatch = (haystack, needle) => {
+      if (!haystack || !needle) return false;
+      const rx = new RegExp(`(?:^|[^a-zа-яіїєґ0-9])${escapeRx(needle)}(?:$|[^a-zа-яіїєґ0-9])`, 'i');
+      return rx.test(haystack);
+    };
+
+    function scoreDropdownOption(optText, targetVal) {
+      const opt = normalizeSpecToken(optText);
+      const tv = normalizeSpecToken(targetVal);
+      if (!opt || !tv) return 0;
+      const alts = [tv];
+      if (ukRuSynonyms[tv]) alts.push(...ukRuSynonyms[tv]);
+      // Also check individual synonym triggers inside multi-word values (e.g. "Cosmic Orange" -> "помаранчевий")
+      for (const [k, vals] of Object.entries(ukRuSynonyms)) {
+        if (tv === k || vals.includes(tv)) {
+          if (!alts.includes(k)) alts.push(k);
+          for (const v of vals) if (!alts.includes(v)) alts.push(v);
+        }
       }
-      // StartsWith match
+
+      let best = 0;
       for (const a of alts) {
-        if (a.length < 3) continue;
-        const hit = optEls.find((el) => norm(el.innerText || el.textContent).startsWith(a));
-        if (hit) return hit;
+        if (!a) continue;
+        if (opt === a) return 100;
+        // Exact numeric value + unit match (e.g. "256 gb" vs "256gb", or "6" vs "6 ядер")
+        const aNum = a.match(/^(\d+(?:\.\d+)?)$/);
+        if (aNum && new RegExp(`^${escapeRx(aNum[1])}(?:$|\\s+(?:яд|міс|мес|sim|сім|гб|gb|тб|tb|мп|mp|гц|hz|вт|w))`, 'i').test(opt)) {
+          best = Math.max(best, 92);
+        }
+        // Strict word-boundary match (prevents "так" matching "Контактний"!)
+        if (hasWordBoundaryMatch(opt, a)) {
+          best = Math.max(best, opt.startsWith(a) ? 88 : 80);
+        }
+        // Reverse word-boundary match (e.g. target="Super Retina XDR OLED", opt="OLED")
+        if (opt.length >= 2 && hasWordBoundaryMatch(a, opt)) {
+          best = Math.max(best, 74);
+        }
       }
-      // Includes match
-      for (const a of alts) {
-        if (a.length < 3) continue;
-        const hit = optEls.find((el) => norm(el.innerText || el.textContent).includes(a));
-        if (hit) return hit;
+      if (best >= 74) return best;
+      // Token overlap for multi-word options (min 2 tokens or 1 strong 4+ char token)
+      const tvToks = tv.split(/[\s,/()-]+/).filter((x) => x.length >= 2);
+      const optToks = opt.split(/[\s,/()-]+/).filter((x) => x.length >= 2);
+      if (tvToks.length > 0 && optToks.length > 0) {
+        const hits = tvToks.filter((t) => optToks.some((o) => o === t || (t.length >= 4 && o.startsWith(t.slice(0, 4))))).length;
+        const ratio = hits / Math.max(tvToks.length, optToks.length);
+        if (hits >= 1 && ratio >= 0.6) {
+          best = Math.max(best, Math.round(55 + ratio * 25));
+        }
       }
-      return null;
+      return best;
     }
 
-    // 5. Fill EVERY Type 1 / Type 2 / Type 4 characteristic row cleanly top-to-bottom!
-    for (const r of rows) {
-      const rawVal = valuesMap[r.id] !== undefined ? valuesMap[r.id] : valuesMap[r.label];
-      if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
-      const valStr = String(rawVal).trim();
+    function matchDropdownOption(optEls, targetVal, minScore = 65) {
+      let bestEl = null;
+      let bestScore = 0;
+      for (const el of optEls) {
+        const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        const sc = scoreDropdownOption(txt, targetVal);
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestEl = el;
+        }
+      }
+      return bestScore >= minScore ? bestEl : null;
+    }
 
-      if (r.kind === 'text') {
+    function collectStrictPortalOptions(triggerEl, beforeSet, trigRect) {
+      // ONLY newly mounted portal elements OR explicit [role="listbox"] [role="option"] near trigRect!
+      // NEVER touch sidebar/nav/header/a[href] — eliminates random SPA exit to /cms/product!
+      const newPortalOpts = Array.from(document.querySelectorAll('div, span, li, label, button, [role="option"]')).filter((el) => {
+        if (beforeSet.has(el) || !isVisible(el)) return false;
+        if (el.children.length > 2) return false;
+        return true;
+      });
+      const ariaOpts = queryAllDeep('[role="listbox"] [role="option"], [role="option"]').filter((el) => {
+        if (!isVisible(el)) return false;
+        const r = el.getBoundingClientRect();
+        return Math.abs(r.top - trigRect.top) < 620;
+      });
+      const combined = Array.from(new Set([...newPortalOpts, ...ariaOpts]));
+      const filtered = combined.filter((el) => {
+        if (el === triggerEl || el.contains(triggerEl) || triggerEl.contains(el)) return false;
+        if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, a[href], [class*="sidebar" i], [data-qaid*="sidebar" i]')) {
+          return false;
+        }
+        if (el.children && el.children.length > 2) return false;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!t || t.length > 95) return false;
+        if (/^(оберіть\s*значення|виберіть\s*значення|выберите\s*значение|не\s*обрано|пошук|поиск|нічого\s*не\s*знайдено|ничего\s*не\s*найдено)$/i.test(t)) {
+          return false;
+        }
+        return true;
+      });
+      // Keep innermost leaf nodes so wrapper divs don't duplicate option text
+      return filtered.filter((el) => !filtered.some((o) => o !== el && el.contains(o)));
+    }
+
+    function closeSpecPopupCleanly(triggerEl) {
+      try {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+      } catch (_e) {}
+      try {
+        if (triggerEl && typeof triggerEl.blur === 'function') triggerEl.blur();
+      } catch (_e) {}
+    }
+
+    async function tryFillSingleDropdown(r, targetVal, collectRealOptionsOut = null) {
+      try {
+        r.el.scrollIntoView({ behavior: 'instant', block: 'center' });
+        await sleep(80);
+      } catch (_e) {}
+
+      const beforePortalNodes = new Set(
+        Array.from(document.querySelectorAll('input, textarea, div, span, li, label, button, [role="option"], [role="menuitem"]')).filter(isVisible)
+      );
+      const trigRect = r.el.getBoundingClientRect();
+      highlightEl(r.el);
+      clickLikeHuman(r.el);
+      await sleep(340);
+
+      // Find search <input> that NEWLY appeared inside this dropdown
+      const searchInp = Array.from(document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')).find((i) => {
+        if (i === r.el || !isVisible(i) || coreElements.has(i) || seenControls.has(i)) return false;
+        if (beforePortalNodes.has(i)) return false;
+        if (i.closest && i.closest('#__cartoapp_live_hud, aside, nav, header')) return false;
+        return Math.abs(i.getBoundingClientRect().top - trigRect.top) < 520;
+      });
+
+      // STEP A: Read visible options FIRST (BEFORE typing into searchInp so we NEVER destroy visible options!)
+      let popupOpts = collectStrictPortalOptions(r.el, beforePortalNodes, trigRect);
+      let optHit = targetVal ? matchDropdownOption(popupOpts, targetVal, 65) : null;
+
+      // STEP B: Progressive search ONLY if not found in initial visible options AND searchInp exists
+      if (!optHit && searchInp && targetVal) {
+        const searchTries = [targetVal];
+        const normT = normalizeSpecToken(targetVal);
+        if (ukRuSynonyms[normT] && ukRuSynonyms[normT][0]) searchTries.push(ukRuSynonyms[normT][0]);
+        const coreTok = targetVal.split(/[\s,/()-]+/).find((w) => w.length >= 3);
+        if (coreTok && coreTok.toLowerCase() !== targetVal.toLowerCase()) searchTries.push(coreTok);
+        const numTok = targetVal.match(/\d+(?:\.\d+)?/);
+        if (numTok && !searchTries.includes(numTok[0])) searchTries.push(numTok[0]);
+
+        for (const qTry of searchTries.slice(0, 3)) {
+          setSearchInputValue(searchInp, qTry);
+          await sleep(360);
+          popupOpts = collectStrictPortalOptions(r.el, beforePortalNodes, trigRect);
+          optHit = matchDropdownOption(popupOpts, targetVal, 62);
+          if (optHit) break;
+        }
+        // If still no hit and we want to collect real options for Stage-2 AI, clear search first
+        if (!optHit && collectRealOptionsOut) {
+          setSearchInputValue(searchInp, '');
+          await sleep(260);
+          popupOpts = collectStrictPortalOptions(r.el, beforePortalNodes, trigRect);
+        }
+      }
+
+      if (optHit) {
+        const pickedLabel = (optHit.innerText || optHit.textContent || targetVal).replace(/\s+/g, ' ').trim();
+        clickLikeHuman(optHit);
+        await sleep(220);
+        // Verify dropdown accepted the selection (trigger no longer says placeholder)
+        const afterTxt = readControlDisplayValue(r.el) || (r.el.innerText || r.el.textContent || '').trim();
+        const accepted = !afterTxt || !/^(оберіть\s*значення|виберіть\s*значення|выберите\s*значение|не\s*обрано)$/i.test(afterTxt);
+        if (accepted) {
+          r.el.setAttribute('data-carto-spec-filled', '1');
+          coreElements.add(r.el);
+          const rBox = findRowContainer(r.el);
+          if (rBox) coreElements.add(rBox);
+          filled.push(`spec:${r.label}=${pickedLabel}`);
+          return true;
+        }
+      }
+
+      // Collect real visible options for Stage-2 AI batch if requested
+      if (collectRealOptionsOut && popupOpts.length > 0) {
+        const realOpts = Array.from(
+          new Set(popupOpts.map((el) => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim()).filter(Boolean))
+        ).slice(0, 60);
+        if (realOpts.length > 0) {
+          collectRealOptionsOut.push({ row: r, options: realOpts });
+        }
+      }
+
+      closeSpecPopupCleanly(r.el);
+      await sleep(120);
+      return false;
+    }
+
+    // 5. Fill EVERY Type 1 / Type 2 / Type 4 / Type 5 characteristic row cleanly top-to-bottom!
+    const stage2Dropdowns = [];
+    for (const r of rows) {
+      if (window.__cartoAppCancelled) break;
+      const rawVal = valuesMap[r.id] !== undefined ? valuesMap[r.id] : valuesMap[r.label];
+      const hasVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '';
+      const valStr = hasVal ? String(rawVal).trim() : '';
+
+      if (r.kind === 'checkbox') {
+        if (!hasVal) continue;
+        const wantChecked = rawVal === true || /^(true|1|yes|так|да)$/i.test(valStr);
+        const curChecked = r.el.type === 'checkbox' ? Boolean(r.el.checked) : r.el.getAttribute('aria-checked') === 'true';
+        if (curChecked !== wantChecked) {
+          if (r.clickTarget && r.clickTarget !== r.el) {
+            clickLikeHuman(r.clickTarget);
+            await sleep(100);
+            if (r.el.type === 'checkbox' && Boolean(r.el.checked) !== wantChecked) {
+              setCheckboxState(r.el, wantChecked);
+            }
+          } else if (r.el.type === 'checkbox') {
+            setCheckboxState(r.el, wantChecked);
+          } else {
+            clickLikeHuman(r.el);
+          }
+        }
+        r.el.setAttribute('data-carto-spec-filled', '1');
+        coreElements.add(r.el);
+        filled.push(`spec:${r.label}=${wantChecked ? 'Так' : 'Ні'}`);
+        filledCount++;
+        await sleep(90);
+      } else if (r.kind === 'select') {
+        if (!hasVal) continue;
+        if (selectBestOption(r.el, valStr, 15)) {
+          r.el.setAttribute('data-carto-spec-filled', '1');
+          coreElements.add(r.el);
+          filled.push(`spec:${r.label}=${valStr}`);
+          filledCount++;
+          await sleep(100);
+        }
+      } else if (r.kind === 'text') {
+        if (!hasVal) continue;
         highlightEl(r.el);
         setNativeValue(r.el, valStr);
+        r.el.setAttribute('data-carto-spec-filled', '1');
         coreElements.add(r.el);
         filled.push(`spec:${r.label}=${valStr}`);
         filledCount++;
-        await sleep(110);
+        await sleep(100);
       } else if (r.kind === 'number') {
+        if (!hasVal) continue;
         const mNum = valStr.replace(',', '.').match(/-?\d+(?:\.\d+)?/);
         if (!mNum) continue;
         let num = parseFloat(mNum[0]);
         if (Number.isNaN(num)) continue;
-        // Auto-convert cm -> mm when Prom/Rozetka field is in (мм) and value says см/cm
-        // Note: JS \b does NOT match Cyrillic boundaries, so use explicit Unicode-safe boundary!
-        if (/(?:^|[\s(])(?:мм|mm)(?:$|[\s),])/i.test(r.label) && /(?:^|[\d\s])(?:см|cm)(?:$|[\s.,;)])/i.test(valStr)) {
+        const lblUnit = `${r.label} ${r.unit || ''}`;
+        // Auto-convert cm -> mm and kg -> g with Unicode-safe boundaries!
+        if (/(?:^|[\s(,])(?:мм|mm)(?:$|[\s),])/i.test(lblUnit) && /(?:^|[\d\s])(?:см|cm)(?:$|[\s.,;)])/i.test(valStr)) {
           num *= 10;
+        } else if (
+          /(?:^|[\s(,])(?:г|гр|g)(?:$|[\s),])/i.test(lblUnit) &&
+          !/(?:^|[\s(,])(?:кг|kg)(?:$|[\s),])/i.test(lblUnit) &&
+          /(?:^|[\d\s])(?:кг|kg)(?:$|[\s.,;)])/i.test(valStr)
+        ) {
+          num *= 1000;
         }
         if (r.range) {
           if (num < r.range.min) num = r.range.min;
@@ -4567,199 +5119,257 @@
         const finalNum = Number.isInteger(num) ? String(num) : String(Math.round(num * 100) / 100);
         highlightEl(r.el);
         setNativeValue(r.el, finalNum);
+        r.el.setAttribute('data-carto-spec-filled', '1');
         coreElements.add(r.el);
         filled.push(`spec:${r.label}=${finalNum}`);
         filledCount++;
-        await sleep(110);
+        await sleep(100);
       } else if (r.kind === 'dropdown') {
-        // Snapshot ALL visible elements INCLUDING <input> BEFORE clicking so we NEVER touch existing form inputs (like Назва позиції)!
-        const beforePortalNodes = new Set(
-          Array.from(document.querySelectorAll('input, textarea, div, span, li, label, button, [role="option"], [role="menuitem"]')).filter(isVisible)
-        );
-        const trigRect = r.el.getBoundingClientRect();
-        highlightEl(r.el);
-        clickLikeHuman(r.el);
-        await sleep(360);
-
-        // ONLY accept a search <input> that NEWLY APPEARED after clicking r.el (and is NOT an existing form field!)
-        const searchInp = Array.from(document.querySelectorAll('input[type="text"], input[type="search"], input:not([type])')).find((i) => {
-          if (i === r.el || !isVisible(i) || coreElements.has(i) || seenControls.has(i)) return false;
-          if (beforePortalNodes.has(i)) return false;
-          if (i.closest && i.closest('#__cartoapp_live_hud, aside, nav, header')) return false;
-          const ir = i.getBoundingClientRect();
-          // Must be visually near the opened dropdown (within 520px vertically)
-          if (Math.abs(ir.top - trigRect.top) > 520) return false;
-          return true;
-        });
-        if (searchInp) {
-          setSearchInputValue(searchInp, valStr);
-          await sleep(450);
-        }
-
-        // Collect BOTH semantic ARIA options AND newly mounted Prom.ua document.body portal leaf <div>/<span>/<label> items!
-        const semanticOpts = queryAllDeep(
-          '[role="listbox"] [role="option"], [role="menu"] [role="menuitem"], [role="option"], [data-qaid*="option" i], [data-qaid*="item" i], [data-qaid*="attr" i], [class*="dropdown" i] li, [class*="menu" i] li, [class*="select" i] li, [class*="option" i]'
-        );
-        const newPortalOpts = Array.from(
-          document.querySelectorAll('div, span, li, label, button')
-        ).filter((el) => !beforePortalNodes.has(el) && isVisible(el) && el.children.length === 0);
-
-        const combinedSet = new Set([...newPortalOpts, ...semanticOpts]);
-        const popupOpts = Array.from(combinedSet).filter((el) => {
-          if (el === r.el || el.contains(r.el) || !isVisible(el)) return false;
-          if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header')) return false;
-          if (el.children && el.children.length > 3) return false;
-          const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-          return t.length >= 1 && t.length <= 90 && !/^(оберіть\s*значення|выберите\s*значение|пошук|поиск)$/i.test(t);
-        });
-
-        const optHit = matchDropdownOption(popupOpts, valStr);
-        if (optHit) {
-          clickLikeHuman(optHit);
-          coreElements.add(r.el);
-          filled.push(`spec:${r.label}=${valStr}`);
-          filledCount++;
-          await sleep(240);
-        } else {
-          // Close dropdown cleanly without hanging
-          try {
-            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
-          } catch (_e) {}
-          await sleep(120);
-        }
+        if (!hasVal) continue;
+        const okDD = await tryFillSingleDropdown(r, valStr, stage2Dropdowns);
+        if (okDD) filledCount++;
       }
     }
 
-    // 6. Type 3 Multi-Select `[+]` Popovers (e.g. `Призначення форми [+]`: open -> read checkboxes -> AI picks ALL matching -> click purple `Зберегти`!)
-    for (const pr of plusRows) {
-      try {
-      const beforePop = new Set(
-        Array.from(document.querySelectorAll('input, label, div, span, li, button, [role="checkbox"], [role="option"]')).filter(isVisible)
-      );
-      const btnRect = pr.el.getBoundingClientRect();
-      highlightEl(pr.el);
-      clickLikeHuman(pr.el);
-      await sleep(420);
-
-      // Collect newly mounted checkbox option rows inside the opened `[+]` popover
-      const newEls = Array.from(document.querySelectorAll('label, li, div, span, button, input')).filter(
-        (el) => !beforePop.has(el) && isVisible(el) && !(el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header'))
-      );
-
-      const popSaveBtn = newEls.find(
-        (el) =>
-          (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') &&
-          /^(зберегти|сохранить|застосувати|применить|готово|ok)$/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim())
-      );
-
-      const popSearchInp = newEls.find(
-        (el) =>
-          el.tagName === 'INPUT' &&
-          el.type !== 'checkbox' &&
-          el.type !== 'radio' &&
-          Math.abs(el.getBoundingClientRect().top - btnRect.top) < 520
-      );
-
-      // Extract checkbox items from the popover (prefer <label> or rows containing <input type="checkbox"> or leaf option divs)
-      const optRows = [];
-      const seenOptText = new Set();
-      const addOptRow = (clickTarget, txt) => {
-        const clean = String(txt || '').replace(/\s+/g, ' ').trim();
-        if (!clean || clean.length < 2 || clean.length > 75) return;
-        if (/^(зберегти|сохранить|застосувати|применить|скасувати|отмена|додати\s*ваше\s*значення|добавить\s*ваше\s*значение|пошук|поиск|\+)$/i.test(clean)) return;
-        const k = clean.toLowerCase();
-        if (seenOptText.has(k)) return;
-        seenOptText.add(k);
-        optRows.push({ el: clickTarget, label: clean });
-      };
-
-      // Priority A: <input type="checkbox"> inside the newly opened popover
-      const popCheckboxes = newEls.filter((el) => el.tagName === 'INPUT' && el.type === 'checkbox');
-      for (const cb of popCheckboxes) {
-        const lbl = cb.closest('label') || cb.parentElement;
-        const txt = (lbl && (lbl.innerText || lbl.textContent)) || '';
-        addOptRow(lbl || cb, txt);
-      }
-      // Priority B: <label> or leaf clickable items inside the popover (when custom div checkboxes are used without <input>)
-      if (optRows.length === 0) {
-        for (const el of newEls) {
-          if (el === popSaveBtn || el === popSearchInp || (popSaveBtn && el.contains(popSaveBtn))) continue;
-          if (el.tagName === 'LABEL' || (el.children.length <= 2 && Math.abs(el.getBoundingClientRect().top - btnRect.top) < 560)) {
-            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (txt && el.children.length <= 2) addOptRow(el, txt);
-          }
-        }
-      }
-
-      if (optRows.length === 0) {
-        try {
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
-        } catch (_e) {}
-        await sleep(150);
-        continue;
-      }
-
-      showHud(card.title_uk || 'Товар', `AI підбирає всі значення для «${pr.label}» (${optRows.length} опцій)...`, 'info');
-      const multiResp = await askBackground({
+    // 5.5. STAGE-2 REAL-OPTIONS AI PASS: for any dropdown whose wording differed from Prom.ua's exact option list!
+    if (stage2Dropdowns.length > 0 && !window.__cartoAppCancelled) {
+      const s2Batch = stage2Dropdowns.slice(0, 20);
+      showHud(card.title_uk || 'Товар', `Точний підбір ${s2Batch.length} списків характеристик за реальними опціями...`, 'info');
+      const s2Resp = await askBackground({
         type: 'FILL_CHARACTERISTICS',
         card,
-        fields: [
-          {
-            id: pr.id,
-            label: pr.label,
-            type: 'multiselect',
-            options: optRows.map((o) => o.label),
-          },
-        ],
+        fields: s2Batch.map((item) => ({
+          id: item.row.id,
+          label: item.row.label,
+          type: 'select',
+          options: item.options,
+        })),
         marketplace,
       });
-      const mVals = (multiResp && multiResp.values && typeof multiResp.values === 'object') ? multiResp.values : {};
-      const chosenRaw = mVals[pr.id] !== undefined ? mVals[pr.id] : mVals[pr.label];
-      const chosenList = String(chosenRaw || '')
-        .split(/[,;\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-      let checkedCount = 0;
-      for (const want of chosenList) {
-        const wantLow = want.toLowerCase();
-        let hit =
-          optRows.find((o) => o.label.toLowerCase() === wantLow) ||
-          optRows.find((o) => o.label.toLowerCase().includes(wantLow) || wantLow.includes(o.label.toLowerCase()));
-        if (hit) {
-          const innerCb = hit.el.tagName === 'INPUT' ? hit.el : hit.el.querySelector && hit.el.querySelector('input[type="checkbox"]');
-          if (innerCb) {
-            if (!innerCb.checked) setCheckboxState(innerCb, true);
-          } else {
-            clickLikeHuman(hit.el);
-          }
-          checkedCount++;
-          await sleep(140);
-        }
-      }
-
-      if (checkedCount > 0 && popSaveBtn) {
-        highlightEl(popSaveBtn);
-        clickLikeHuman(popSaveBtn);
-        coreElements.add(pr.el);
-        filled.push(`spec:${pr.label}=${chosenList.slice(0, 5).join(', ')}`);
-        filledCount++;
-        await sleep(380);
-      } else {
-        try {
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
-        } catch (_e) {}
-        await sleep(150);
-      }
-      } catch (_plusErr) {
-        try {
-          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
-        } catch (_e) {}
+      const s2Vals = (s2Resp && s2Resp.values && typeof s2Resp.values === 'object') ? s2Resp.values : {};
+      for (const item of s2Batch) {
+        const picked = s2Vals[item.row.id] !== undefined ? s2Vals[item.row.id] : s2Vals[item.row.label];
+        if (!picked || !String(picked).trim()) continue;
+        const okS2 = await tryFillSingleDropdown(item.row, String(picked).trim(), null);
+        if (okS2) filledCount++;
       }
     }
 
+    // 6. Type 3 Multi-Select `[+]` Popovers (scroll -> open -> read ALL visible+hidden checkboxes -> AI picks ALL -> click `Зберегти`!)
+    const POP_SAVE_BTN_RX = /^(зберегти|сохранить|застосувати|применить|додати|добавить|обрати|выбрать|готово|ok)(?:\s*\(\d+\))?$/i;
+    for (const pr of plusRows) {
+      if (window.__cartoAppCancelled) break;
+      try {
+        try {
+          pr.el.scrollIntoView({ behavior: 'instant', block: 'center' });
+          await sleep(100);
+        } catch (_e) {}
+
+        // Snapshot ALL elements (including hidden checkboxes!) BEFORE clicking `[+]`
+        const beforePop = new Set(Array.from(document.querySelectorAll('input, label, div, span, li, button, [role="checkbox"], [role="option"]')));
+        const btnRect = pr.el.getBoundingClientRect();
+        highlightEl(pr.el);
+        clickLikeHuman(pr.el);
+        await sleep(420);
+
+        const newAllEls = Array.from(document.querySelectorAll('label, li, div, span, button, input, [role="checkbox"], [role="option"]')).filter(
+          (el) => !beforePop.has(el) && !(el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, a[href]'))
+        );
+        const newVisibleEls = newAllEls.filter(isVisible);
+
+        const findPopSaveBtn = () => {
+          const liveBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(
+            (el) => !beforePop.has(el) && isVisible(el) && !(el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, a[href]'))
+          );
+          return (
+            liveBtns.find((el) => POP_SAVE_BTN_RX.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim())) ||
+            null
+          );
+        };
+
+        const popSearchInp = newVisibleEls.find(
+          (el) =>
+            el.tagName === 'INPUT' &&
+            el.type !== 'checkbox' &&
+            el.type !== 'radio' &&
+            Math.abs(el.getBoundingClientRect().top - btnRect.top) < 560
+        );
+
+        const extractPopOptionRows = () => {
+          const out = [];
+          const seenOptText = new Set();
+          const addOptRow = (clickTarget, cbEl, txt) => {
+            const clean = String(txt || '').replace(/\s+/g, ' ').trim();
+            // Allow 1-character labels (S, M, L, 1, 2, A, B)
+            if (!clean || clean.length < 1 || clean.length > 85) return;
+            if (/^(зберегти|сохранить|застосувати|применить|скасувати|отмена|додати\s*ваше\s*значення|добавить\s*ваше\s*значение|пошук|поиск|\+|＋|×|✕)$/i.test(clean)) return;
+            const k = clean.toLowerCase();
+            if (seenOptText.has(k)) return;
+            seenOptText.add(k);
+            out.push({ el: clickTarget, cb: cbEl, label: clean });
+          };
+
+          // Priority A: ALL newly mounted <input type="checkbox"> (INCLUDING CSS-hidden inputs whose <label> IS visible!)
+          const liveCheckboxes = Array.from(document.querySelectorAll('input[type="checkbox"]')).filter(
+            (cb) => !beforePop.has(cb) && !(cb.closest && cb.closest('#__cartoapp_live_hud, aside, nav, header, a[href]'))
+          );
+          for (const cb of liveCheckboxes) {
+            const lbl = cb.closest('label') || cb.parentElement;
+            if (!isVisible(cb) && !(lbl && isVisible(lbl))) continue;
+            const txt = (lbl && (lbl.innerText || lbl.textContent)) || '';
+            addOptRow(lbl && isVisible(lbl) ? lbl : cb, cb, txt);
+          }
+          // Priority B: [role="checkbox"] or <label> or leaf clickable items inside popover
+          if (out.length === 0) {
+            const curSave = findPopSaveBtn();
+            const curVisible = Array.from(document.querySelectorAll('label, li, [role="checkbox"], [role="option"], div, span')).filter(
+              (el) => !beforePop.has(el) && isVisible(el) && !(el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header, a[href]'))
+            );
+            for (const el of curVisible) {
+              if (el === curSave || el === popSearchInp || (curSave && el.contains(curSave))) continue;
+              if (
+                el.tagName === 'LABEL' ||
+                el.getAttribute('role') === 'checkbox' ||
+                el.getAttribute('role') === 'option' ||
+                (el.children.length <= 2 && Math.abs(el.getBoundingClientRect().top - btnRect.top) < 600)
+              ) {
+                const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                if (txt) addOptRow(el, null, txt);
+              }
+            }
+          }
+          return out;
+        };
+
+        const optRows = extractPopOptionRows();
+        if (optRows.length === 0) {
+          closeSpecPopupCleanly(pr.el);
+          await sleep(140);
+          continue;
+        }
+
+        showHud(card.title_uk || 'Товар', `AI підбирає всі значення для «${pr.label}» (${optRows.length} опцій)...`, 'info');
+        const multiResp = await askBackground({
+          type: 'FILL_CHARACTERISTICS',
+          card,
+          fields: [
+            {
+              id: pr.id,
+              label: pr.label,
+              type: 'multiselect',
+              options: optRows.map((o) => o.label).slice(0, 120),
+            },
+          ],
+          marketplace,
+        });
+        const mVals = (multiResp && multiResp.values && typeof multiResp.values === 'object') ? multiResp.values : {};
+        const chosenRaw = mVals[pr.id] !== undefined ? mVals[pr.id] : mVals[pr.label];
+
+        // Parse chosen options safely (supports ` || ` delimiter, arrays, AND options containing commas!)
+        let chosenList = [];
+        if (Array.isArray(chosenRaw)) {
+          chosenList = chosenRaw.map((s) => String(s || '').trim()).filter(Boolean);
+        } else {
+          const sRaw = String(chosenRaw || '').trim();
+          if (sRaw.includes(' || ')) {
+            chosenList = sRaw.split(/\s*\|\|\s*/).map((s) => s.trim()).filter(Boolean);
+          } else if (sRaw) {
+            let rem = sRaw;
+            const sortedOpts = [...optRows].sort((a, b) => b.label.length - a.label.length);
+            for (const o of sortedOpts) {
+              if (o.label.length >= 2 && rem.toLowerCase().includes(o.label.toLowerCase())) {
+                chosenList.push(o.label);
+                rem = rem.replace(new RegExp(escapeRx(o.label), 'i'), '');
+              }
+            }
+            for (const part of rem.split(/[,;\n]+/)) {
+              const p = part.trim();
+              if (p && !chosenList.includes(p)) chosenList.push(p);
+            }
+          }
+        }
+
+        let checkedCount = 0;
+        const checkedLabels = [];
+        const clickCheckboxOption = async (hit) => {
+          const innerCb = hit.cb || (hit.el.tagName === 'INPUT' ? hit.el : hit.el.querySelector && hit.el.querySelector('input[type="checkbox"]'));
+          if (innerCb && innerCb.checked) {
+            checkedCount++;
+            checkedLabels.push(hit.label);
+            return;
+          }
+          // Click visible <label> / row first (best React controlled state sync!)
+          clickLikeHuman(hit.el);
+          await sleep(110);
+          if (innerCb && !innerCb.checked) {
+            setCheckboxState(innerCb, true);
+            await sleep(80);
+          }
+          checkedCount++;
+          checkedLabels.push(hit.label);
+        };
+
+        for (const want of chosenList) {
+          const wantLow = want.toLowerCase();
+          let liveRows = extractPopOptionRows();
+          let hit =
+            liveRows.find((o) => o.label.toLowerCase() === wantLow) ||
+            liveRows.find((o) => scoreDropdownOption(o.label, want) >= 74);
+
+          // If not in initial visible list and popover has a search input, filter via popSearchInp!
+          if (!hit && popSearchInp && want.length >= 2) {
+            setSearchInputValue(popSearchInp, want);
+            await sleep(280);
+            liveRows = extractPopOptionRows();
+            hit =
+              liveRows.find((o) => o.label.toLowerCase() === wantLow) ||
+              liveRows.find((o) => scoreDropdownOption(o.label, want) >= 68);
+          }
+
+          if (hit) {
+            await clickCheckboxOption(hit);
+          }
+        }
+
+        // Clear search filter if we typed into it before clicking Save
+        if (popSearchInp && popSearchInp.value) {
+          setSearchInputValue(popSearchInp, '');
+          await sleep(140);
+        }
+
+        // RE-QUERY Save button AFTER checking checkboxes (React often renders/enables `Зберегти (N)` after selection!)
+        await sleep(180);
+        const popSaveBtn = findPopSaveBtn();
+
+        if (checkedCount > 0) {
+          if (popSaveBtn) {
+            highlightEl(popSaveBtn);
+            clickLikeHuman(popSaveBtn);
+            await sleep(360);
+          } else {
+            // Auto-apply popover without Save button: click neutral background instead of Escape (which discards!)
+            try {
+              document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 5, clientY: 5 }));
+              document.body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 5, clientY: 5 }));
+            } catch (_e) {}
+            await sleep(220);
+          }
+          pr.el.setAttribute('data-carto-spec-filled', '1');
+          coreElements.add(pr.el);
+          filled.push(`spec:${pr.label}=${checkedLabels.slice(0, 6).join(', ')}`);
+          filledCount++;
+        } else {
+          closeSpecPopupCleanly(pr.el);
+          await sleep(140);
+        }
+      } catch (_plusErr) {
+        closeSpecPopupCleanly(pr.el);
+      }
+    }
+
+    window.__cartoLastPromSpecStats.filled = filledCount;
     if (filledCount > 0) {
-      showHud(card.title_uk || 'Товар', `✓ Заповнено ${filledCount} із ${rows.length + plusRows.length} характеристик категорії`, 'info');
+      showHud(card.title_uk || 'Товар', `✓ Заповнено ${filledCount} із ${totalDetected} характеристик категорії`, 'info');
     }
     return filledCount;
   }
@@ -6000,36 +6610,105 @@
   }
 
   async function uploadPhotosOnce(card, photos, jobId, filled, warnings) {
-    if (!photos || photos.length === 0) return;
+    if (!photos || photos.length === 0) {
+      if (Array.isArray(warnings) && !warnings.some((w) => w.includes('Немає фото'))) {
+        warnings.push('Немає фото для завантаження у цю картку.');
+      }
+      return;
+    }
     const cardSig = `${jobId || ''}_${card.sku || ''}_${card.title_uk || ''}`;
     if (window.__cartoAppPhotosUploadedSig === cardSig) {
       return; // Strictly prevent duplicate upload for same card
     }
 
-    const fileInputs = queryAllDeep('input[type="file"]').filter((el) => !el.disabled);
+    // Scroll photo block into view first (important on Prom/Rozetka so lazy dropzone mounts cleanly)
+    const photoHeading = queryAllDeep('h2, h3, h4, div, span, label').find((el) => {
+      if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 3) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      return /^(зображення|фото|фотографії|додати\s*фото|изображения|фотографии)/i.test(t) && t.length <= 40;
+    });
+    if (photoHeading) {
+      try {
+        photoHeading.scrollIntoView({ behavior: 'instant', block: 'center' });
+        await sleep(180);
+      } catch (_e) {}
+    }
+
+    // Exclude CKEditor / TinyMCE / rich-text / import / sidebar file inputs!
+    const fileInputs = queryAllDeep('input[type="file"]').filter((el) => {
+      if (el.disabled) return false;
+      if (el.closest && el.closest('.ck, .cke, .cke_dialog, .tox, .mce-tinymce, aside, nav')) return false;
+      const acc = String(el.accept || '').toLowerCase();
+      if (acc && /(csv|xlsx|xls|xml|pdf|zip|video|audio)/i.test(acc) && !/image/i.test(acc)) return false;
+      return true;
+    });
     const photoInput =
-      fileInputs.find((el) => /(image|photo|img|pic|foto|gallery|media)/i.test((el.accept || '') + ' ' + getFieldContext(el))) ||
+      fileInputs.find((el) => /(image|photo|img|pic|foto|gallery|media|зображ)/i.test((el.accept || '') + ' ' + getFieldContext(el))) ||
       fileInputs[0];
 
-    if (!photoInput) return;
+    if (!photoInput) {
+      if (Array.isArray(warnings)) warnings.push('Поле для завантаження фото (<input type="file">) не знайдено.');
+      return;
+    }
     if (photoInput.files && photoInput.files.length > 0) {
       window.__cartoAppPhotosUploadedSig = cardSig;
       return;
     }
 
+    const countPhotoPreviews = () => {
+      const box =
+        (photoHeading && photoHeading.parentElement && photoHeading.parentElement.parentElement) ||
+        photoInput.closest('section, [class*="photo" i], [class*="image" i], [class*="gallery" i], [class*="media" i]') ||
+        photoInput.parentElement;
+      if (!box) return 0;
+      return Array.from(box.querySelectorAll('img[src], [style*="background-image"]')).filter((img) => {
+        if (!isVisible(img)) return false;
+        const r = img.getBoundingClientRect();
+        return r.width >= 36 && r.height >= 36;
+      }).length;
+    };
+
     try {
+      const beforePreviews = countPhotoPreviews();
       const dt = new DataTransfer();
       const maxFiles = photoInput.multiple ? photos.length : 1;
       for (let i = 0; i < maxFiles; i++) {
         dt.items.add(base64ToFile(photos[i]));
       }
       photoInput.files = dt.files;
-      photoInput.dispatchEvent(new Event('change', { bubbles: true }));
       photoInput.dispatchEvent(new Event('input', { bubbles: true }));
+      photoInput.dispatchEvent(new Event('change', { bubbles: true }));
+
+      // Wait up to 3.2s for Prom.ua / React dropzone preview thumbnails to appear
+      let previewsAppeared = false;
+      const waitEnd = Date.now() + 3200;
+      while (Date.now() < waitEnd) {
+        await sleep(320);
+        if (countPhotoPreviews() > beforePreviews) {
+          previewsAppeared = true;
+          break;
+        }
+      }
+
+      // Fallback: if React dropzone ignored input.change, dispatch a DragEvent('drop') on its dropzone wrapper!
+      if (!previewsAppeared) {
+        const dropZone =
+          photoInput.closest('[class*="drop" i], [class*="upload" i], [class*="photo" i], [class*="image" i]') ||
+          photoInput.parentElement;
+        if (dropZone && typeof DragEvent === 'function') {
+          try {
+            dropZone.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            dropZone.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            dropZone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+            await sleep(800);
+          } catch (_de) {}
+        }
+      }
+
       window.__cartoAppPhotosUploadedSig = cardSig;
       filled.push(`photos:${maxFiles}`);
       showHud(card.title_uk || 'Товар', `✓ Завантажено ${maxFiles} фото`, 'info');
-      await sleep(500);
+      await sleep(350);
     } catch (err) {
       warnings.push('Фото не вдалось прикріпити автоматично: ' + String(err));
     }
@@ -6367,7 +7046,12 @@
             if (!n || n.nodeType !== 1) continue;
             if (n.closest && n.closest('#__cartoapp_live_hud')) continue;
             const txt = String(n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
-            if (txt && txt.length < 220 && SAVE_SUCCESS_TEXT_RX.test(txt) && !/(помилк|ошибк|не\s*вдалос|не\s*удалос)/i.test(txt)) {
+            if (
+              txt &&
+              txt.length < 220 &&
+              SAVE_SUCCESS_TEXT_RX.test(txt) &&
+              !/(не\s*збереж|без\s*збереж|не\s*додан|не\s*створ|не\s*опублік|не\s*сохран|помилк|ошибк|не\s*вдалос|не\s*удалос|обов['’`]?язков)/i.test(txt)
+            ) {
               __cartoToastSeen = true;
             }
           }
@@ -6417,7 +7101,12 @@
     if (!hit) return false;
     showHud('Публікація', `Натискаю «${(hit.innerText || '').trim()}»...`, 'ok');
     suppressBeforeUnload();
-    clickLikeHuman(hit);
+    try {
+      __cartoAllowPageNavigation = true;
+      clickLikeHuman(hit);
+    } finally {
+      __cartoAllowPageNavigation = false;
+    }
     await sleep(900);
     return true;
   }
@@ -6570,13 +7259,23 @@
       return true;
     }
 
-    // 1. Real navigation away from /new, /create, /add, /adding
+    // 1. Real navigation away from /new, /create, /add, /adding AFTER an actual Save click!
+    // STRICT GUARD: landing on a list page (e.g. /cms/product) WITHOUT strong network evidence or success toast is NOT a save!
     if (
+      __cartoSaveClickTs > 0 &&
       initNoHash !== currNoHash &&
       /\/(new|create|add|adding)(\/|\?|$)/i.test(initNoHash) &&
       !/\/(new|create|add|adding)(\/|\?|$)/i.test(currNoHash)
     ) {
-      return true;
+      const isListLanding = /\/(cms\/product|tovary-foto|main\/goods|myaccount)\/?(\?.*)?$/i.test(currNoHash);
+      if (!isListLanding) {
+        return true;
+      }
+      const netEv = getNetworkSaveEvidence();
+      if (netEv === 'strong' || netEv === 'weak' || __cartoToastSeen) {
+        return true;
+      }
+      return false;
     }
 
     // 2. Hash transition to #saved / #success (used in SPAs and sandbox)
@@ -6584,48 +7283,76 @@
       return true;
     }
 
-    // 3. Visible success banner / toast with confirmation message
+    // 3. Visible success banner / toast with confirmation message (strictly rejecting "не збережено" / list status pills!)
     const successNodes = queryAllDeep(
-      '#save-success-banner, .success-banner, .toast-success, .alert-success, [class*="success"]'
+      '#save-success-banner, .success-banner, .toast-success, .alert-success, [role="status"][class*="success" i], [role="alert"][class*="success" i]'
     ).filter(isVisible);
 
     const successRx = /(збережено|додано|створено|опубліковано|сохранено|добавлено|успешно|успішно|saved)/i;
+    const negRx = /(не\s*збереж|без\s*збереж|не\s*додан|не\s*створ|не\s*опублік|не\s*сохран|помилк|ошибк|обов['’`]?язков)/i;
     for (const node of successNodes) {
       const txt = (node.innerText || node.textContent || '').trim();
-      if (successRx.test(txt)) return true;
+      if (successRx.test(txt) && !negRx.test(txt)) return true;
     }
     return false;
   }
 
   function findSubmitButton(saveMode) {
-    const buttons = queryAllDeep('button, input[type="submit"], a.btn, [role="button"]').filter(
-      (el) => isVisible(el) && !isOutsideMainForm(el)
-    );
+    // NEVER click buttons (like "Додати товар") if we are NOT on an open product form!
+    if (!hasProductFormOpen()) return null;
+
+    // Include sticky top-bar buttons (even if wrapped in <header>), while excluding sidebars/nav/HUD!
+    const buttons = queryAllDeep('button, input[type="submit"], a.btn, [role="button"]').filter((el) => {
+      if (!isVisible(el) || !isButtonTrulyEnabled(el)) return false;
+      if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, [class*="sidebar" i]')) return false;
+      return true;
+    });
+
+    // Explicitly EXCLUDE preview/navigation/copy/list buttons (Prom.ua sticky top bar has `Зберегти та переглянути` & `Зберегти, перейти до списку` to the LEFT of `Зберегти зміни`!)
+    const EXCLUDE_SAVE_BTN_RX =
+      /(переглянути\s+на\s+маркетплейсі|перейти\s+до\s+списку|перегляд\s+позиції|копіювати|папк|folder|оптов|wholesale|характер|скасувати|відміна|назад|вийти)/i;
+
     const savePatterns =
       saveMode === 'draft'
-        ? [/чернетк/i, /черновик/i, /^зберегти$/i, /зберегти\s+та\s+закрити/i, /сохранить\s+и\s+закрыть/i, /зберегти/i, /сохранить/i]
-        : [
+        ? [
+            /зберегти\s+як\s+чернетк/i,
+            /сохранить\s+как\s+черновик/i,
+            /^зберегти\s+зміни$/i,
+            /^сохранить\s+изменения$/i,
+            /^зберегти$/i,
+            /^сохранить$/i,
             /зберегти\s+та\s+закрити/i,
             /сохранить\s+и\s+закрыть/i,
-            /опублікувати/i,
-            /опубликовать/i,
-            /^зберегти$/i,
             /зберегти/i,
             /сохранить/i,
-            /додати\s+товар/i,
-            /добавить\s+товар/i,
+          ]
+        : [
+            /^зберегти\s+зміни$/i,
+            /^сохранить\s+изменения$/i,
+            /^опублікувати$/i,
+            /^опубликовать$/i,
+            /зберегти\s+та\s+закрити/i,
+            /сохранить\s+и\s+закрыть/i,
+            /^зберегти$/i,
+            /^сохранить$/i,
+            /опублікувати/i,
+            /опубликовать/i,
+            /зберегти/i,
+            /сохранить/i,
+            /^додати\s+товар$/i,
+            /^добавить\s+товар$/i,
           ];
 
     for (const rx of savePatterns) {
       const hit = buttons.find((b) => {
-        const txt = (b.innerText || b.value || '').trim();
+        const txt = (b.innerText || b.value || '').replace(/\s+/g, ' ').trim();
         if (!txt || txt.length > 50) return false;
-        if (/(папк|folder|оптов|wholesale|характер)/i.test(txt)) return false;
+        if (EXCLUDE_SAVE_BTN_RX.test(txt)) return false;
         return rx.test(txt);
       });
       if (hit) return hit;
     }
-    return buttons.find((b) => b.type === 'submit') || null;
+    return buttons.find((b) => b.type === 'submit' && !EXCLUDE_SAVE_BTN_RX.test((b.innerText || b.value || '').trim())) || null;
   }
 
   async function autoConfirmSaveModal() {
@@ -6643,7 +7370,7 @@
       if (r.width < 150 || r.height < 48 || r.width > window.innerWidth + 4) return false;
       const txt = (m.innerText || m.textContent || '').replace(/\s+/g, ' ').trim();
       if (!txt || txt.length > 900) return false;
-      if (/(вибір\s*рубрик|выбор\s*рубрик|вибір\s*папк|выбор\s*папк|оновіть\s*пакет|платном\s*пакет)/i.test(txt)) {
+      if (/(вибір\s*рубрик|выбор\s*рубрик|вибір\s*папк|выбор\s*папк|оновіть\s*пакет|платном\s*пакет|без\s*збережен|без\s*сохранен|не\s*збережен|не\s*сохранен|вийти\s*без|выйти\s*без|покинути\s*сторінк|покинуть\s*страниц)/i.test(txt)) {
         return false;
       }
       return confirmPromptRx.test(txt);
@@ -7689,7 +8416,7 @@
   // ===========================================================================
   const VISION_BUDGET = { calls: 0, max: 14 };
   const VISION_PLACEHOLDER_RX = /^(оберіть|виберіть|выберите|не обрано|не выбрано|--|—)/i;
-  const VISION_DANGER_BTN_RX = /(зберегти|сохранить|опублікувати|опубликовать|видалити|удалить|delete|remove|скасувати|отмена|вийти|выйти|оплат|тариф|купити|купить|додати\s*групу\s*характеристик|добавить\s*группу\s*характеристик|додати\s*знижк|додати\s*подарунок|додати\s*ярлик|додати\s*супутні)/i;
+  const VISION_DANGER_BTN_RX = /(зберегти|сохранить|опублікувати|опубликовать|видалити|удалить|delete|remove|скасувати|відміна|отмена|назад|повернутися|вийти|выйти|закрити|закрыть|товари\s*і\s*послуги|до\s*списку|перейти\s*до\s*списку|оплат|тариф|купити|купить|додати\s*групу\s*характеристик|добавить\s*группу\s*характеристик|додати\s*знижк|додати\s*подарунок|додати\s*ярлик|додати\s*супутні)/i;
 
   function visionBudgetLeft() {
     return VISION_BUDGET.calls < VISION_BUDGET.max;
@@ -7733,7 +8460,7 @@
       if (!el || seen.has(el)) continue;
       seen.add(el);
       if (el.closest && el.closest('#__cartoapp_live_hud, #__cartoapp_vision_overlay, #__cartoapp_manual_panel')) continue;
-      if (!scopeEl && el.closest && el.closest('aside, nav, [class*="sidebar" i], [class*="left-menu" i]')) continue;
+      if (el.closest && el.closest('aside, nav, header, [class*="sidebar" i], [class*="left-menu" i], [data-qaid*="sidebar" i]')) continue;
       if (!isVisible(el)) continue;
       if (el.tagName === 'LABEL') {
         const lblTxt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -7889,10 +8616,14 @@
         history.push(`${a.action} [${a.id || '?'}] — елемент не знайдено`);
         continue;
       }
-      const elTxt = String(el.innerText || el.value || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
-      const isButtonLike = el.tagName === 'BUTTON' || el.tagName === 'A' || el.getAttribute('role') === 'button';
-      if (!ctx.allowDangerous && isButtonLike && VISION_DANGER_BTN_RX.test(elTxt)) {
-        history.push(`skip [${a.id}] «${elTxt}» — небезпечна кнопка`);
+      const interactiveHost = (el.closest && el.closest('a[href], button, [role="button"]')) || el;
+      const elTxt = String(interactiveHost.innerText || interactiveHost.value || interactiveHost.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+      const isButtonLike =
+        interactiveHost.tagName === 'BUTTON' ||
+        interactiveHost.tagName === 'A' ||
+        interactiveHost.getAttribute('role') === 'button';
+      if (!ctx.allowDangerous && (isBlockedNavigationElement(el) || (isButtonLike && VISION_DANGER_BTN_RX.test(elTxt)))) {
+        history.push(`skip [${a.id}] «${elTxt}» — небезпечна кнопка/посилання`);
         continue;
       }
       try {
@@ -8257,6 +8988,12 @@
       await sleep(stepDelay);
     }
 
+    // 6.5. EARLY PHOTO UPLOAD (right after Title/Desc/Price, BEFORE Rubric & Characteristics!)
+    // Gives Prom/Rozetka CDN 15-40s of natural runway to finish uploading photos while specs are filled!
+    if (settings.fill_photos !== false && photos.length > 0 && !filled.some((f) => f === 'photos' || f.startsWith('photos:'))) {
+      await uploadPhotosOnce(card, photos, jobId, filled, warnings);
+    }
+
     // 7. Deep Universal Rubric Engine (`Підібрати автоматично` + `<select>`/Combobox + `Вибрати рубрику` Multi-Query Search + 8-Level ⊞ Tree)
     const preRubricControls = snapshotVisibleFormControls();
     const learnedRubricHints =
@@ -8295,21 +9032,33 @@
       await fillStandaloneBrandIfNeeded(card, marketplace, coreElements, filled);
       await fillShafaFastHelpers(card, filled, coreElements);
       let promSpecsCount = 0;
+      let promHandledSpecCard = false;
       if (marketplace === 'prom' || marketplace === 'bigl' || marketplace === 'rozetka') {
         promSpecsCount = await fillPromCategoryCharacteristics(card, marketplace, coreElements, filled);
+        promHandledSpecCard = Boolean(
+          (marketplace === 'prom' || marketplace === 'bigl') &&
+            window.__cartoLastPromSpecStats &&
+            window.__cartoLastPromSpecStats.specCard
+        );
       }
-      const filledSpecsCount =
-        promSpecsCount +
-        (await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls, warnings));
+      // On Prom/Bigl, once our dedicated engine owns `Характеристики категорії`, NEVER run generic
+      // `fillDynamicCharacteristics` (it climbs out of cards, blind-clicks 12 SVG buttons & overwrites specs!).
+      const dynSpecsCount = promHandledSpecCard
+        ? 0
+        : await fillDynamicCharacteristics(card, marketplace, coreElements, filled, false, preRubricControls, warnings);
+      const filledSpecsCount = promSpecsCount + dynSpecsCount;
       if (card.packaging_type && !filled.includes('packaging_type')) {
         await fillPackagingType(card, document, coreElements, filled);
       }
       await sleep(stepDelay);
 
-      // 8.1 👁 Vision check: skip if Prom/Rozetka Characteristics Engine already filled >= 3 specs cleanly!
+      // 8.1 👁 Vision check: require meaningful coverage on Prom (not just >= 3 out of 60 specs!)
       const domainKey = `${domain}|${marketplace}`;
+      const promTotal = (window.__cartoLastPromSpecStats && window.__cartoLastPromSpecStats.total) || 0;
+      const promCoverageGood = promHandledSpecCard && (promTotal === 0 || promSpecsCount >= Math.max(4, Math.floor(promTotal * 0.55)));
       const alreadyVerifiedDomain = Boolean(
-        promSpecsCount >= 3 ||
+        promCoverageGood ||
+          (!promHandledSpecCard && promSpecsCount >= 3) ||
           (window.__cartoAppDomainVerified && window.__cartoAppDomainVerified[domainKey]) ||
           (lessonsApplied.length >= 2 && (window.__cartoAppUnverifiedSpecs || []).length === 0)
       );
@@ -8345,8 +9094,8 @@
       await sleep(stepDelay);
     }
 
-    // 10.5. Photos (upload BEFORE keywords so an Enter keypress in tag input can never skip photo upload!)
-    if (settings.fill_photos !== false && photos.length > 0 && !filled.includes('photos')) {
+    // 10.5. Photos retry (if Step 6.5 didn't attach yet, e.g. file input mounted after rubric)
+    if (settings.fill_photos !== false && photos.length > 0 && !filled.some((f) => f === 'photos' || f.startsWith('photos:'))) {
       await uploadPhotosOnce(card, photos, jobId, filled, warnings);
     }
 
@@ -8491,8 +9240,8 @@
       }
     }
 
-    // 12. Photos fallback (if not already uploaded in Step 10.5)
-    if (settings.fill_photos !== false && photos.length > 0 && !filled.includes('photos')) {
+    // 12. Photos final fallback (if not already uploaded in Step 6.5 / 10.5)
+    if (settings.fill_photos !== false && photos.length > 0 && !filled.some((f) => f === 'photos' || f.startsWith('photos:'))) {
       await uploadPhotosOnce(card, photos, jobId, filled, warnings);
     }
 
@@ -8512,9 +9261,11 @@
     // 14. Paid-Plan Tabs («Мета-теги», «Інструкції», «Супутні товари»)
     await fillPaidTabs(card, accountPlan, coreElements, filled, warnings);
 
-    // Return to «Основне» tab so AI Supervisor / Memory can inspect main fields cleanly
-    await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
-    await sleep(250);
+    // Return to «Основне» tab ONLY on multi-tab sites (Zakupka/OpenCart) — NEVER click `Основні` on Prom.ua!
+    if (marketplace !== 'prom' && marketplace !== 'bigl') {
+      await openTabIfAvailable([/^основн/i, /^main$/i], accountPlan, false);
+      await sleep(250);
+    }
 
     // AI Supervisor Part 0: Apply learned memory ONLY for fields the deterministic script didn't find
     const memoryState = await loadAndApplyLearnedMemory(card, marketplace, coreElements, filled);
@@ -8582,6 +9333,38 @@
       filled.push('manual_specs_by_user');
     }
 
+    // v5.0 URL & Form-Still-Open Watchdog BEFORE Save:
+    // If an accidental SPA navigation already left the create form, NEVER falsely claim "Saved"!
+    const preSaveUrlNoHash = (window.location.href || '').split('#')[0];
+    const initUrlNoHash = (initialUrl || '').split('#')[0];
+    const unexpectedlyLeftForm =
+      !hasProductFormOpen() ||
+      (initUrlNoHash !== preSaveUrlNoHash &&
+        /\/(new|create|add|adding)(\/|\?|$)/i.test(initUrlNoHash) &&
+        !/\/(edit|update)\/\d+/i.test(preSaveUrlNoHash));
+
+    if (unexpectedlyLeftForm) {
+      const abortErr = `Несподіваний вихід зі сторінки створення товару на ${preSaveUrlNoHash} ДО збереження! Картку НЕ збережено.`;
+      warnings.push(abortErr);
+      showHud(card.title_uk || 'Товар', abortErr, 'err');
+      return {
+        success: false,
+        saved_as: saveMode,
+        account_plan: accountPlan,
+        product_url: window.location.href,
+        filled_fields: filled,
+        warnings,
+        validation_errors_seen: validationErrorsSeen,
+        validation_errors_fixed: validationErrorsFixed,
+        save_attempts: 0,
+        agent_diagnosis: lastAgentDiagnosis,
+        audit_issues_fixed: auditIssuesFixed,
+        lessons_applied: lessonsApplied,
+        lessons_learned: lessonsLearned,
+        error: abortErr,
+      };
+    }
+
     if (saveMode !== 'fill_only_no_submit') {
       // Apply visibility radio (`Чернетка`/`Прихований` vs `Опублікований`) BEFORE clicking Save!
       await applySaveVisibilityStatus(saveMode, coreElements, filled);
@@ -8594,6 +9377,7 @@
           break;
         }
 
+        const urlBeforeSaveClick = window.location.href || initialUrl;
         showHud(
           card.title_uk || 'Товар',
           attempt === 1 ? `Зберігаю картку (${saveMode})...` : `Повторне збереження (спроба ${attempt}/${MAX_SAVE_ATTEMPTS})...`,
@@ -8601,12 +9385,17 @@
         );
         suppressBeforeUnload();
         markSaveClickStarted();
-        clickLikeHuman(submitBtn);
+        try {
+          __cartoAllowPageNavigation = true;
+          clickLikeHuman(submitBtn);
+        } finally {
+          __cartoAllowPageNavigation = false;
+        }
 
-        // Poll up to ~4.5s for modal, promo page, redirect, or validation errors
+        // Poll up to ~4.8s for modal, promo page, redirect, or validation errors
         let isSaved = false;
         let currentErrors = [];
-        const saveWaitEnd = Date.now() + 4500;
+        const saveWaitEnd = Date.now() + 4800;
         while (Date.now() < saveWaitEnd) {
           await sleep(260);
           const confirmedModal = await autoConfirmSaveModal();
@@ -8619,7 +9408,7 @@
             break;
           }
           currentErrors = collectValidationErrors();
-          isSaved = checkSaveSuccess(initialUrl);
+          isSaved = checkSaveSuccess(urlBeforeSaveClick);
           if (isSaved && currentErrors.length === 0) {
             await autoSkipPromoUpsell();
             break;
@@ -8629,11 +9418,11 @@
           }
         }
 
-        // v3.9 + v4.0: If server returned HTTP 2xx on save OR form unmounted without errors -> confirmed saved immediately!
+        // v5.0 STRICT save verification: NEVER treat bare `formGone && net === 'none'` as saved!
         if (!isSaved && currentErrors.length === 0) {
           const net = getNetworkSaveEvidence();
           const formGone = !hasProductFormOpen();
-          if (net === 'ok' || (formGone && net !== 'error')) {
+          if (net === 'strong' || (formGone && net === 'weak')) {
             isSaved = true;
           } else if (settings.vision_enabled !== false) {
             const vis = await askVisionSaveState(card, marketplace);
@@ -8653,7 +9442,12 @@
             const closeBtn = findSubmitButton('publish');
             if (closeBtn && /закрити|закрыть|вийти|выйти/i.test((closeBtn.innerText || closeBtn.value || '').trim())) {
               suppressBeforeUnload();
-              clickLikeHuman(closeBtn);
+              try {
+                __cartoAllowPageNavigation = true;
+                clickLikeHuman(closeBtn);
+              } finally {
+                __cartoAllowPageNavigation = false;
+              }
               await sleep(600);
               await autoConfirmSaveModal();
               await sleep(400);
@@ -8749,7 +9543,7 @@
           filled.push('manual_save_confirmed');
           break;
         }
-        if (checkSaveSuccess(initialUrl) || getNetworkSaveEvidence() === 'ok') {
+        if (checkSaveSuccess(preSaveUrlNoHash) || getNetworkSaveEvidence() === 'strong') {
           saveConfirmed = true;
           filled.push('user_clicked_save');
           break;

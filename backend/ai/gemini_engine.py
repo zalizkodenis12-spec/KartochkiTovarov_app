@@ -3392,8 +3392,15 @@ class GeminiCardEngine:
 
         if brand and not any(resolve_synonym_group(k) == "brand" for k in enriched_specs):
             enriched_specs["Бренд"] = brand
+        user_wants_used = condition == "used" or bool(
+            re.search(r"(б/?[ув]\b|вживан|бувший\s+у\s+використан|used\b|refurb)", f"{title_uk} {title_ru}".lower())
+        )
+        if not user_wants_used:
+            # Never let a random used-item donor flip a NEW product's condition to "Вживаний"!
+            for k_cond in [k for k in list(enriched_specs) if resolve_synonym_group(k) == "condition"]:
+                enriched_specs[k_cond] = "Новий"
         if not any(resolve_synonym_group(k) == "condition" for k in enriched_specs):
-            enriched_specs["Стан"] = "Новий" if condition != "used" else "Вживаний"
+            enriched_specs["Стан"] = "Вживаний" if user_wants_used else "Новий"
         if packaging:
             enriched_specs.setdefault("Упаковка", packaging)
             enriched_specs.setdefault("Тип упаковки", packaging)
@@ -3420,20 +3427,42 @@ class GeminiCardEngine:
             enriched_specs["Країна виробництва"] = country
 
         if not any(resolve_synonym_group(k) == "material" for k in enriched_specs):
-            if "акрил" in low_blob:
+            mat_blob = f"{title_uk} {title_ru}".lower()
+            mat_full = low_blob
+            if "титан" in mat_blob or ("титан" in mat_full and "титанове покриття" not in mat_full):
+                enriched_specs["Матеріал"] = "Титан"
+            elif "нержавіюч" in mat_blob or "нержавеющ" in mat_blob:
+                enriched_specs["Матеріал"] = "Нержавіюча сталь"
+            elif "порцелян" in mat_blob or "фарфор" in mat_blob:
+                enriched_specs["Матеріал"] = "Порцеляна"
+            elif "керамік" in mat_blob or "керамик" in mat_blob:
+                enriched_specs["Матеріал"] = "Кераміка"
+            elif "чавун" in mat_blob or "чугун" in mat_blob:
+                enriched_specs["Матеріал"] = "Чавун"
+            elif "алюмін" in mat_blob or "алюмин" in mat_blob:
+                enriched_specs["Матеріал"] = "Алюміній"
+            elif "скло" in mat_blob or "стекл" in mat_blob:
+                enriched_specs["Матеріал"] = "Скло"
+            elif "шкір" in mat_blob or "кож" in mat_blob:
+                enriched_specs["Матеріал"] = "Шкіра"
+            elif "бавовн" in mat_blob or "хлопок" in mat_blob:
+                enriched_specs["Матеріал"] = "Бавовна"
+            elif "акрил" in mat_full and "без акрил" not in mat_full:
                 enriched_specs["Матеріал"] = "Акрил"
-            elif "пвх" in low_blob or "pvc" in low_blob:
+            elif ("пвх" in mat_full or "pvc" in mat_full) and "без пвх" not in mat_full:
                 enriched_specs["Матеріал"] = "ПВХ-пластик"
-            elif "пластик" in low_blob:
+            elif "пластик" in mat_blob and "без пластик" not in mat_blob:
                 enriched_specs["Матеріал"] = "Пластик"
-            elif "метал" in low_blob or "алюмін" in low_blob:
+            elif "метал" in mat_blob:
                 enriched_specs["Матеріал"] = "Метал"
-            elif "силікон" in low_blob:
+            elif "силікон" in mat_blob or "силикон" in mat_blob:
                 enriched_specs["Матеріал"] = "Силікон"
-            elif "дерев" in low_blob:
+            elif "дерев" in mat_blob:
                 enriched_specs["Матеріал"] = "Дерево"
 
-        extracted_colors = _extract_all_colors(f"{title_uk} {title_ru} {desc_uk}")
+        # Title colors FIRST so unrelated description words (e.g. "білий кабель") don't pollute the product's actual color!
+        title_colors = _extract_all_colors(f"{title_uk} {title_ru}")
+        extracted_colors = title_colors if title_colors else _extract_all_colors(desc_uk)
         if not any(resolve_synonym_group(k) == "color" for k in enriched_specs):
             if extracted_colors:
                 enriched_specs["Колір"] = ", ".join(extracted_colors)
@@ -3446,7 +3475,15 @@ class GeminiCardEngine:
             elif "кругл" in low_blob:
                 enriched_specs["Форма"] = "Кругла"
 
-        if isinstance(dims, dict):
+        # Only inject packaging dims into enriched_specs when product isn't precision electronics
+        # (for smartphones/laptops/tablets, shipping-box height_cm/weight_kg would corrupt device thickness/weight!)
+        is_precision_electronics = bool(
+            re.search(
+                r"(смартфон|телефон|iphone|samsung\s+galaxy|xiaomi|redmi|poco|pixel|ноутбук|macbook|планшет|ipad|смарт-?годинник|watch|навушник|airpods)",
+                f"{title_uk} {title_ru}".lower(),
+            )
+        )
+        if isinstance(dims, dict) and not is_precision_electronics:
             if dims.get("length_cm") is not None:
                 enriched_specs.setdefault("Довжина", f"{dims['length_cm']} см")
             if dims.get("width_cm") is not None:
@@ -3496,34 +3533,55 @@ class GeminiCardEngine:
                 allowed_options=opts,
             )
             page_fields.append(cfo)
-            field_meta_by_key[fkey] = {"label": flabel, "type": raw_type, "options": opts}
+            field_meta_by_key[fkey] = {
+                "label": flabel,
+                "type": raw_type,
+                "options": opts,
+                "unit": str(f.get("unit") or "").strip(),
+                "range": f.get("range") if isinstance(f.get("range"), dict) else None,
+                "required": bool(f.get("required", False)),
+            }
             key_order.append(fkey)
 
         result: dict[str, str] = {}
 
         # Pass 1: Zero-token deterministic exact / synonym / fuzzy matcher
+        # IMPORTANT: skip `multiselect` in Pass 1 so single-option matcher NEVER hijacks multi-select `[+]` fields!
+        single_page_fields = [
+            cfo for cfo in page_fields
+            if field_meta_by_key.get(cfo.field_id, {}).get("type") not in ("multiselect", "checkbox_group")
+        ]
         matched_pairs = match_specs_to_category_fields(
-            enriched_specs, page_fields, brand=brand, country=country
+            enriched_specs, single_page_fields, brand=brand, country=country
         )
         for cfo, val in matched_pairs:
             if val and cfo.field_id:
-                if (
-                    cfo.field_type == "number"
-                    and re.search(r"(?:^|[\s(])(?:мм|mm)(?:$|[\s),])", cfo.label.lower())
-                ):
-                    m_cm = re.search(r"(-?\d+(?:[.,]\d+)?)", str(val))
-                    if m_cm:
-                        raw_f = float(m_cm.group(1).replace(",", "."))
-                        is_from_cm = bool(re.search(r"(?:см|cm)\b", str(val).lower())) or (
-                            isinstance(dims, dict)
-                            and any(
-                                dims.get(dk) is not None and abs(float(dims[dk]) - raw_f) < 0.01
-                                for dk in ("length_cm", "width_cm", "height_cm")
+                if cfo.field_type == "number":
+                    u_hint = field_meta_by_key.get(cfo.field_id, {}).get("unit", "").lower()
+                    lbl_u = f"{cfo.label.lower()} {u_hint}"
+                    m_num = re.search(r"(-?\d+(?:[.,]\d+)?)", str(val))
+                    if m_num:
+                        raw_f = float(m_num.group(1).replace(",", "."))
+                        if re.search(r"(?:^|[\s(,])(?:мм|mm)(?:$|[\s),])", lbl_u):
+                            is_from_cm = bool(re.search(r"(?:см|cm)(?![a-zа-яіїєґ])", str(val).lower())) or (
+                                isinstance(dims, dict)
+                                and any(
+                                    dims.get(dk) is not None and abs(float(dims[dk]) - raw_f) < 0.01
+                                    for dk in ("length_cm", "width_cm", "height_cm")
+                                )
                             )
-                        )
-                        if is_from_cm:
-                            mm_f = raw_f * 10.0
-                            val = str(int(round(mm_f))) if abs(mm_f - round(mm_f)) < 0.01 else str(round(mm_f, 2))
+                            if is_from_cm:
+                                mm_f = raw_f * 10.0
+                                val = str(int(round(mm_f))) if abs(mm_f - round(mm_f)) < 0.01 else str(round(mm_f, 2))
+                        elif re.search(r"(?:^|[\s(,])(?:г|гр|g|грам\w*)(?:$|[\s),])", lbl_u) and not re.search(r"(?:^|[\s(,])(?:кг|kg)(?:$|[\s),])", lbl_u):
+                            is_from_kg = bool(re.search(r"(?:кг|kg)(?![a-zа-яіїєґ])", str(val).lower())) or (
+                                isinstance(dims, dict)
+                                and dims.get("weight_kg") is not None
+                                and abs(float(dims["weight_kg"]) - raw_f) < 0.01
+                            )
+                            if is_from_kg:
+                                g_f = raw_f * 1000.0
+                                val = str(int(round(g_f))) if abs(g_f - round(g_f)) < 0.01 else str(round(g_f, 2))
                 result[cfo.field_id] = val
 
         # Multi-color enhancement: when card has 2+ colors (e.g. Синій + Білий), return ALL matching options
@@ -3711,44 +3769,33 @@ class GeminiCardEngine:
                     continue
 
             if cfo.allowed_options:
-                # Try matching any spec value whose text contains an option or matches option semantically
-                for sv in enriched_specs.values():
-                    m_opt = match_value_to_allowed_options(sv, cfo.allowed_options)
-                    if m_opt:
-                        # Only accept if the option actually makes sense for this label or is in the spec
-                        if (
-                            resolve_synonym_group(cfo.label) is not None
-                            or m_opt.lower() in sv.lower()
-                        ):
-                            result[cfo.field_id] = m_opt
-                            break
-                if cfo.field_id in result:
+                # Never hijack multiselect in Pass 1b — let Pass 2 Gemini select ALL matching options!
+                raw_t_cur = field_meta_by_key.get(cfo.field_id, {}).get("type", "")
+                if raw_t_cur in ("multiselect", "checkbox_group"):
                     continue
-                # Check direct keyword presence in card text for explicit options (e.g. "Акрил", "ПВХ", "Квадратна", "NFC")
+                # Check direct keyword presence in title/specs for explicit options (strictly NO cross-spec "Так" poisoning!)
                 for opt in cfo.allowed_options:
                     ol = opt.strip().lower()
-                    if len(ol) >= 3 and re.search(rf"(?<![a-zа-яіїєґ]){re.escape(ol)}(?![a-zа-яіїєґ])", low_blob):
-                        if any(
-                            h in lbl_low
-                            for h in ("матеріал", "материал", "форм", "колір", "цвет", "тип", "вид", "признач", "технолог", "інтерфейс", "кріплен", "креплени")
-                        ):
-                            result[cfo.field_id] = opt.strip()
-                            break
+                    if len(ol) >= 4 and ol not in ("так", "ні", "да", "нет", "інше", "другое"):
+                        if re.search(rf"(?<![a-zа-яіїєґ]){re.escape(ol)}(?![a-zа-яіїєґ])", f"{title_uk} {title_ru}".lower()):
+                            if any(
+                                h in lbl_low
+                                for h in ("матеріал", "материал", "форм", "колір", "цвет", "технолог", "інтерфейс", "кріплен", "креплени")
+                            ):
+                                result[cfo.field_id] = opt.strip()
+                                break
                 if cfo.field_id in result:
                     continue
-                # 7. Вид / Тип dropdown fallback: cleanly match "інше" / "Інше" / "другое" if offered
-                if lbl_low in ("вид", "тип", "вид товару", "тип товару", "вид виробу", "тип виробу") or lbl_low.startswith(("вид ", "тип ")):
-                    for opt in cfo.allowed_options:
-                        if opt.strip().lower() in ("інше", "інший", "інша", "інші", "другое", "другой", "другая", "прочее"):
-                            result[cfo.field_id] = opt.strip()
-                            break
             elif cfo.field_type == "checkbox":
                 if ("nfc" in lbl_low and "nfc" in low_blob) or ("qr" in lbl_low and "qr" in low_blob):
                     result[cfo.field_id] = "true"
             elif cfo.field_type in ("text", "number"):
-                # Numeric dimension direct hits (convert cm -> mm automatically when field asks for мм!)
-                if isinstance(dims, dict):
-                    is_mm = bool(re.search(r"(?:^|[\s(])(?:мм|mm)(?:$|[\s),])", f"{cfo.label.lower()} {lbl_low}"))
+                # Numeric dimension direct hits (convert cm -> mm and kg -> g automatically!)
+                if isinstance(dims, dict) and not is_precision_electronics:
+                    unit_hint = field_meta_by_key.get(cfo.field_id, {}).get("unit", "").lower()
+                    lbl_with_unit = f"{cfo.label.lower()} {lbl_low} {unit_hint}"
+                    is_mm = bool(re.search(r"(?:^|[\s(,])(?:мм|mm)(?:$|[\s),])", lbl_with_unit))
+                    is_grams = bool(re.search(r"(?:^|[\s(,])(?:г|гр|g|грам\w*)(?:$|[\s),])", lbl_with_unit)) and not re.search(r"(?:^|[\s(,])(?:кг|kg)(?:$|[\s),])", lbl_with_unit)
                     mult = 10.0 if is_mm else 1.0
 
                     def _fmt_dim(val: Any) -> str:
@@ -3777,7 +3824,8 @@ class GeminiCardEngine:
                     elif ("висот" in lbl_low or "высот" in lbl_low or "товщин" in lbl_low or "толщин" in lbl_low) and dims.get("height_cm") is not None:
                         result[cfo.field_id] = _fmt_dim(dims["height_cm"])
                     elif ("ваг" in lbl_low or "вес" in lbl_low) and dims.get("weight_kg") is not None:
-                        result[cfo.field_id] = str(dims["weight_kg"])
+                        w_val = float(dims["weight_kg"]) * (1000.0 if is_grams else 1.0)
+                        result[cfo.field_id] = str(int(round(w_val))) if abs(w_val - round(w_val)) < 0.01 else str(round(w_val, 2))
                 if cfo.field_id not in result:
                     # STRICT NO-FAKE-DATA: only fill warranty/codes when genuinely present in product data
                     if "гарант" in lbl_low:
@@ -3805,72 +3853,99 @@ class GeminiCardEngine:
                         if sku_val:
                             result[cfo.field_id] = sku_val
 
-        # Pass 2: Gemini AI resolution for remaining unfilled fields (supports 80+ fields across all groups + multiselect!)
+        # Pass 2: Parallel Gemini AI resolution for remaining unfilled fields (up to 160 fields across ALL groups + multiselect!)
         unfilled_descriptors: list[dict[str, Any]] = []
         for fkey in key_order:
             if fkey in result:
                 continue
             meta = field_meta_by_key[fkey]
-            unfilled_descriptors.append(
-                {
-                    "key": fkey,
-                    "label": meta["label"],
-                    "type": meta["type"],
-                    "options": meta["options"][:60],
-                }
-            )
+            desc_item: dict[str, Any] = {
+                "key": fkey,
+                "label": meta["label"],
+                "type": meta["type"],
+                "options": meta["options"][:120],
+            }
+            if meta.get("unit"):
+                desc_item["unit"] = meta["unit"]
+            if meta.get("range"):
+                desc_item["range"] = meta["range"]
+            unfilled_descriptors.append(desc_item)
 
         if unfilled_descriptors:
             sku_info = str(card.get("sku") or "").strip()
             label_to_key = {m["label"]: k for k, m in field_meta_by_key.items()}
-            # Process in chunks of 40 so even huge Prom/Rozetka characteristic lists (Основні + Додаткові) never drop fields!
-            for chunk_start in range(0, min(len(unfilled_descriptors), 80), 40):
-                chunk = unfilled_descriptors[chunk_start : chunk_start + 40]
+            chunks = [
+                unfilled_descriptors[i : i + 30]
+                for i in range(0, min(len(unfilled_descriptors), 160), 30)
+            ]
+            sem = asyncio.Semaphore(3)
+
+            async def _resolve_chunk(chunk: list[dict[str, Any]]) -> dict[str, Any] | None:
                 prompt = (
-                    f"Ти експерт із заповнення характеристик товарів на маркетплейсах {marketplace.upper()} / Rozetka.\n"
+                    f"Ти експерт із заповнення характеристик товарів на маркетплейсах {marketplace.upper()} / Rozetka для БУДЬ-ЯКИХ ніш "
+                    "(смартфони, електроніка, ноутбуки, побутова техніка, посуд, одяг, авто, інструменти, косметика, меблі, товари для дому).\n"
                     f"Товар: {title_uk}\n"
                     f"Код/Артикул: {sku_info}\n"
                     f"Бренд: {brand}, Країна: {country}\n"
-                    f"Опис: {desc_uk[:650]}\n"
+                    f"Опис: {desc_uk[:700]}\n"
                     f"Відомі характеристики товару: {json.dumps(enriched_specs, ensure_ascii=False)}\n"
-                    f"Габарити (см/кг): {json.dumps(dims, ensure_ascii=False)}\n\n"
+                    f"Габарити пакування (см/кг): {json.dumps(dims, ensure_ascii=False)}\n\n"
                     f"Незаповнені характеристики категорії на сторінці:\n{json.dumps(chunk, ensure_ascii=False)}\n\n"
-                    "Поверни JSON формату {\"<key поля>\": \"<значення>\"}.\n"
-                    "ПРАВИЛА:\n"
-                    "1) Використовуй точні дані з назви, коду/артикулу, опису, габаритів та реальні технічні властивості САМЕ ЦЬОГО товару!\n"
-                    "2) Заповни МАКСИМУМ усіх реальних характеристик (Рекомендовані, Основні та Додаткові: Виробник, Стан, Тип, Форма, Матеріал, Колір, Призначення, Діаметр/Довжина/Ширина/Висота в мм, Об'єм в мл, Кількість в наборі, Підходить для посудомийки/мікрохвильовки/духовки/холодильника/морозилки — «Так» або «Ні», Країна виробник тощо).\n"
-                    "3) Для числових полів повертай ТІЛЬКИ число (у потрібній одиниці: мм = см*10, мл, шт) без тексту і в межах допустимого діапазону.\n"
-                    "4) Якщо у поля type=\"multiselect\" і є непорожній список options — ОБЕРИ ВСІ варіанти з options, які реально підходять до цього товару, і поверни їх через кому (напр. \"Для пирога, Для лазаньї, Для запіканки\"), ТІЛЬКИ точні назви з options!\n"
-                    "5) Якщо у поля type!=\"multiselect\" і є непорожній список options — обирай ТІЛЬКИ ОДНЕ точне значення з options.\n"
-                    "6) Пропускай поле (не включай у JSON) ТІЛЬКИ якщо воно зовсім не стосується цього товару або про нього реально немає достовірної інформації."
+                    "Поверни ТІЛЬКИ JSON формату {\"<key поля>\": \"<значення>\" або [\"опція1\", \"опція2\"] для multiselect}.\n"
+                    "СУВОРІ ПРАВИЛА:\n"
+                    "1) Використовуй точні факти з назви, коду/артикулу, опису та достовірні технічні характеристики САМЕ ЦІЄЇ моделі товару (для відомих моделей як iPhone/Samsung/Logitech/Tefal/Baseus — точні реальні специфікації моделі!).\n"
+                    "2) Заповни МАКСИМУМ усіх правдивих характеристик з усіх секцій (Рекомендовані, Основні, Екран, Пам'ять, Процесор, Камера, Зв'язок, Живлення, Корпус, Додаткові тощо).\n"
+                    "3) ОДИНИЦІ ВИМІРУ: суворо дотримуйся одиниці в `label` або `unit`! (мм = см*10, г = кг*1000, мАг/mAh, ГБ/GB, ТБ/TB, Мп/MP, Гц/Hz, Вт/W, дюйм). Для type=\"number\" повертай ТІЛЬКИ число (у межах `range`, якщо вказано) без тексту.\n"
+                    "4) БУЛЕВІ ХАРАКТЕРИСТИКИ (Так/Ні): відповідай чесно! Якщо в товару РЕАЛЬНО немає функції (напр. слот microSD, 3.5мм роз'єм, FM-радіо у iPhone) — пиши «Ні», НІКОЛИ не вигадуй «Так»!\n"
+                    "5) MULTISELECT (type=\"multiselect\") з непорожнім `options`: поверни JSON-масив ВСІХ точних назв із `options`, які реально підходять до цього товару (напр. [\"NFC\", \"Bluetooth\", \"Wi-Fi\", \"5G\"]). Кожен елемент має бути 1-в-1 із `options`!\n"
+                    "6) Якщо type!=\"multiselect\" і є непорожній `options` — обирай ТІЛЬКИ ОДНЕ точне значення з `options`.\n"
+                    "7) Пропускай поле ТІЛЬКИ якщо воно взагалі не стосується цього товару або реального значення достовірно невідомо."
                 )
-                ai_vals = await self._request_json_with_rotation(prompt, timeout_sec=24.0)
-                if isinstance(ai_vals, dict):
-                    for raw_k, raw_v in ai_vals.items():
-                        if raw_v is None:
-                            continue
+                async with sem:
+                    return await self._request_json_with_rotation(prompt, timeout_sec=22.0)
+
+            chunk_results = await asyncio.gather(*(_resolve_chunk(c) for c in chunks), return_exceptions=True)
+            for ai_vals in chunk_results:
+                if not isinstance(ai_vals, dict):
+                    continue
+                for raw_k, raw_v in ai_vals.items():
+                    if raw_v is None:
+                        continue
+                    fkey = raw_k if raw_k in field_meta_by_key else label_to_key.get(raw_k)
+                    if not fkey or fkey in result:
+                        continue
+                    meta = field_meta_by_key[fkey]
+                    if meta["type"] == "multiselect" and meta["options"]:
+                        raw_items: list[str] = []
+                        if isinstance(raw_v, list):
+                            raw_items = [str(x).strip() for x in raw_v if str(x).strip()]
+                        else:
+                            s_raw = str(raw_v).strip()
+                            # Match longest options first so options containing commas don't break!
+                            rem = s_raw
+                            for opt in sorted(meta["options"], key=len, reverse=True):
+                                if opt and opt.lower() in rem.lower():
+                                    raw_items.append(opt)
+                                    rem = re.sub(re.escape(opt), "", rem, count=1, flags=re.IGNORECASE)
+                            for part in re.split(r"[;\n]+|,(?!\s*\d)", rem):
+                                p_clean = part.strip(" ,;")
+                                if p_clean:
+                                    raw_items.append(p_clean)
+                        picked_multi: list[str] = []
+                        for item_s in raw_items:
+                            m_opt = match_value_to_allowed_options(item_s, meta["options"])
+                            if m_opt and m_opt not in picked_multi:
+                                picked_multi.append(m_opt)
+                        if picked_multi:
+                            result[fkey] = " || ".join(picked_multi)
+                    else:
                         if isinstance(raw_v, list):
                             val_str = ", ".join(str(x).strip() for x in raw_v if str(x).strip())
                         else:
                             val_str = str(raw_v).strip()
                         if not val_str:
                             continue
-                        fkey = raw_k if raw_k in field_meta_by_key else label_to_key.get(raw_k)
-                        if not fkey or fkey in result:
-                            continue
-                        meta = field_meta_by_key[fkey]
-                        if meta["type"] == "multiselect" and meta["options"]:
-                            picked_multi: list[str] = []
-                            for part in re.split(r"[,;\n]+", val_str):
-                                p_clean = part.strip()
-                                if not p_clean:
-                                    continue
-                                m_opt = match_value_to_allowed_options(p_clean, meta["options"])
-                                if m_opt and m_opt not in picked_multi:
-                                    picked_multi.append(m_opt)
-                            if picked_multi:
-                                result[fkey] = ", ".join(picked_multi)
-                        elif meta["options"]:
+                        if meta["options"]:
                             coerced = match_value_to_allowed_options(val_str, meta["options"])
                             if coerced:
                                 result[fkey] = coerced
@@ -3878,6 +3953,17 @@ class GeminiCardEngine:
                             result[fkey] = "true" if val_str.lower() in ("true", "1", "yes", "так", "да") else "false"
                         else:
                             result[fkey] = val_str
+
+        # Post-Gemini fallback ONLY for required Вид/Тип fields that remained empty -> "Інше"
+        for cfo in page_fields:
+            if cfo.field_id in result or not cfo.required or not cfo.allowed_options:
+                continue
+            lbl_low = normalize_label(cfo.label)
+            if lbl_low in ("вид", "тип", "вид товару", "тип товару", "вид виробу", "тип виробу") or lbl_low.startswith(("вид ", "тип ")):
+                for opt in cfo.allowed_options:
+                    if opt.strip().lower() in ("інше", "інший", "інша", "інші", "другое", "другой", "другая", "прочее"):
+                        result[cfo.field_id] = opt.strip()
+                        break
 
         return result
 

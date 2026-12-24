@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CartoApp — Автозаповнення карток",
-  "version": "4.5.2",
-  "description": "CartoApp v3.4: швидкий прямий скрипт + фоновий AI-контролер із самонавчанням, перевіркою дублів у кабінеті, деревом рубрик, React-характеристиками і перекладом прямо у вашому Chrome.",
+  "version": "5.0.0",
+  "description": "CartoApp v5.0: універсальний автозаповнювач карток (Prom, Rozetka, Zakupka, OLX, Shafa) — усі секції характеристик, мультиселект [+], AI-підбір, фото, перевірка збереження.",
   "permissions": [
     "tabs",
     "scripting",
@@ -16,7 +16,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "CartoApp v3.8 AI-Контролер",
+    "default_title": "CartoApp v5.0 AI-Контролер",
     "default_popup": "popup.html",
     "default_icon": {
       "48": "icon48.png",

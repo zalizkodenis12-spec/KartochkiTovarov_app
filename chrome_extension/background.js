@@ -5,7 +5,14 @@
  * strictly-isolated, self-auditing, self-learning product card autofill inside the user's Chrome.
  */
 
-const BROWSER_INFO_LABEL = 'Chrome-розширення CartoApp v3.9 AI-Контролер + Зір (Ваш Chrome)';
+const _EXT_VER = (() => {
+  try {
+    return (chrome && chrome.runtime && chrome.runtime.getManifest && chrome.runtime.getManifest().version) || '5.0.0';
+  } catch (_e) {
+    return '5.0.0';
+  }
+})();
+const BROWSER_INFO_LABEL = `Chrome-розширення CartoApp v${_EXT_VER} AI-Контролер + Зір (Ваш Chrome)`;
 
 const MARKETPLACE_DEFAULT_URLS = {
   zakupka: 'https://zakupka.com/cabinet/tovary-foto/new/',
@@ -930,7 +937,7 @@ async function installSaveNetworkHook(tabId) {
       func: () => {
         if (window.__cartoNetHookInstalled) return;
         window.__cartoNetHookInstalled = true;
-        const IGNORE_RX = /(google|gstatic|facebook|doubleclick|analytics|metrika|yandex|sentry|hotjar|clarity|tiktok|\/log|\/track|\/stat|\/collect|\/events?\b|\/ping|\/beacon|autocomplete|suggest|search|upload|image|photo|translate|rubric|category\/(tree|search)|draft-autosave)/i;
+        const IGNORE_RX = /(google|gstatic|facebook|doubleclick|analytics|metrika|yandex|sentry|hotjar|clarity|tiktok|\/log|\/track|\/stat|\/collect|\/events?\b|\/ping|\/beacon|autocomplete|suggest|search|upload|image|photo|translate|rubric|category\/(tree|search)|draft-autosave|\/product\/list|\/products\/list|ProductList|GetProductList)/i;
         const push = (rec) => {
           try {
             const root = document.documentElement;
@@ -948,9 +955,11 @@ async function installSaveNetworkHook(tabId) {
         const classifyBody = (txt) => {
           const t = String(txt || '').slice(0, 6000);
           if (!t) return 'empty';
-          if (/"(errors?|error_message|validation)"\s*:\s*(\{\s*"|\[\s*[{"]|"[^"]{2,})/i.test(t)) return 'errors';
+          if (/"(errors?|error_message|validation|validationErrors|fieldErrors|userErrors|graphQLErrors)"\s*:\s*(\{\s*"|\[\s*[{"]|"[^"]{2,})/i.test(t)) return 'errors';
+          if (/"__typename"\s*:\s*"[^"]*Error"/i.test(t)) return 'errors';
           if (/"(success|ok|status)"\s*:\s*(false|"error"|"fail)/i.test(t)) return 'errors';
-          if (/"(id|product_id|productId|item_id|advert_id)"\s*:\s*"?\d+/i.test(t)) return 'id';
+          if (/"(product_id|productId|item_id|advert_id|createdProduct|savedProduct)"\s*:\s*("?\d+|\{)/i.test(t)) return 'id';
+          if (/"(id)"\s*:\s*"?\d{5,}/i.test(t) && !/"(products|items|edges|nodes)"\s*:\s*\[/i.test(t)) return 'id';
           if (/"(success|ok)"\s*:\s*true/i.test(t) || /"status"\s*:\s*"(ok|success|saved)"/i.test(t)) return 'ok';
           if (/"(redirect|redirect_url|location|url)"\s*:\s*"[^"]*\/(edit|product|tovar|item|goods)/i.test(t)) return 'redirect';
           return 'unknown';
@@ -1523,7 +1532,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           fields: Array.isArray(msg.fields) ? msg.fields : [],
           marketplace: String(msg.marketplace || 'universal'),
         },
-        22000
+        65000
       );
       sendResponse(resp);
     })();
