@@ -5150,9 +5150,49 @@
     }
 
     // 5. Fill EVERY Type 1 / Type 2 / Type 4 / Type 5 characteristic row cleanly top-to-bottom!
+    // Skip obviously irrelevant cross-device "Модель <іншого пристрою>" dropdowns (e.g. Prom's Кабелі
+    // category has 25+ "Модель миші / Модель тримера / Модель проектора / Модель роутера" dropdowns!)
+    const prodIdentityBlob = `${card.title_uk || ''} ${card.title_ru || ''} ${card.category_hint || ''}`.toLowerCase();
+    const deviceModelKeywords = [
+      [/миш|мыш/i, /(миш|мыш|mouse)/i],
+      [/медіаплеєр|медиаплеер/i, /(медіаплеєр|медиаплеер|tv\s*box|приставк|player)/i],
+      [/джойстик|геймпад/i, /(джойстик|геймпад|gamepad|dualshock|dualsense)/i],
+      [/ігров[а-яіїєґ]*\s+консол|игров[а-яіїєґ]*\s+консол|консол/i, /(консол|playstation|ps4|ps5|xbox|nintendo|switch)/i],
+      [/навушник|наушник/i, /(навушник|наушник|airpods|buds|гарнітур|headphone|earphone)/i],
+      [/колонк/i, /(колонк|speaker|jbl\s*(flip|charge|go|clip|boombox|xtreme))/i],
+      [/акумулятор|аккумулятор/i, /(павербанк|повербанк|power\s*bank|акумулятор|аккумулятор)/i],
+      [/тример|триммер/i, /(тример|триммер|машинк[а-яіїєґ]*\s+для\s+стриж|бритв)/i],
+      [/принтер|бфп|мфу/i, /(принтер|бфп|мфу|картридж|сканер|printer)/i],
+      [/комп['’`]?ютер/i, /(комп['’`]?ютер|пк\b|pc\b|системн[а-яіїєґ]*\s+блок|mac\s*(mini|studio|pro))/i],
+      [/проектор/i, /(проектор|projector)/i],
+      [/роутер|маршрутизатор/i, /(роутер|маршрутизатор|router|wi-?fi)/i],
+      [/телевізор|телевизор/i, /(телевізор|телевизор|smart\s*tv|\btv\b)/i],
+      [/фотоапарат|фотоаппарат/i, /(фотоапарат|фотоаппарат|камер|canon|nikon|fujifilm)/i],
+      [/планшет/i, /(планшет|ipad|tablet)/i],
+      [/ноутбук/i, /(ноутбук|macbook|laptop|ultrabook)/i],
+      [/годинник|час[оы]/i, /(годинник|watch|браслет|band)/i],
+      [/телефон|смартфон/i, /(телефон|смартфон|iphone|samsung\s*galaxy|xiaomi|redmi|poco|pixel|oppo|vivo|realme|чохол|чехол|скло|стекло)/i],
+    ];
+    function isIrrelevantDeviceModelSpec(label) {
+      const lbl = String(label || '').trim();
+      if (!/^модель\s+/i.test(lbl)) return false;
+      for (const [labelRx, prodRx] of deviceModelKeywords) {
+        if (labelRx.test(lbl)) {
+          return !prodRx.test(prodIdentityBlob);
+        }
+      }
+      return false;
+    }
+
+    const specFillDeadline = Date.now() + 90000; // Hard 90s cap so specs can NEVER hang 10 minutes!
+    let skippedIrrelevantCount = 0;
     const stage2Dropdowns = [];
     for (const r of rows) {
-      if (window.__cartoAppCancelled) break;
+      if (window.__cartoAppCancelled || Date.now() > specFillDeadline) break;
+      if (r.kind === 'dropdown' && isIrrelevantDeviceModelSpec(r.label)) {
+        skippedIrrelevantCount++;
+        continue;
+      }
       const rawVal = valuesMap[r.id] !== undefined ? valuesMap[r.id] : valuesMap[r.label];
       const hasVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '';
       const valStr = hasVal ? String(rawVal).trim() : '';
@@ -5228,10 +5268,9 @@
         filledCount++;
         await sleep(100);
       } else if (r.kind === 'dropdown') {
-        // ZERO-SKIP: Even if Pass 1 Gemini returned empty (because options were unknown, e.g. `Популярні запити` or `Push-To-Talk`),
-        // STILL open the dropdown briefly to harvest its REAL options for Stage-2 AI!
+        // ZERO-SKIP for RELEVANT dropdowns: if Pass 1 didn't match, harvest real options for Stage-2 AI!
         if (!hasVal) {
-          if (stage2Dropdowns.length < 45) {
+          if (stage2Dropdowns.length < 25) {
             await tryFillSingleDropdown(r, '', stage2Dropdowns);
           }
           continue;
@@ -5241,9 +5280,9 @@
       }
     }
 
-    // 5.5. STAGE-2 REAL-OPTIONS AI PASS: up to 45 missed/empty dropdowns processed in clean batches of 15!
-    if (stage2Dropdowns.length > 0 && !window.__cartoAppCancelled) {
-      const s2All = stage2Dropdowns.slice(0, 45);
+    // 5.5. STAGE-2 REAL-OPTIONS AI PASS: up to 25 missed/empty RELEVANT dropdowns in clean batches of 15!
+    if (stage2Dropdowns.length > 0 && !window.__cartoAppCancelled && Date.now() < specFillDeadline + 25000) {
+      const s2All = stage2Dropdowns.slice(0, 25);
       showHud(card.title_uk || 'Товар', `Точний підбір ${s2All.length} списків характеристик за реальними опціями...`, 'info');
       for (let bStart = 0; bStart < s2All.length; bStart += 15) {
         if (window.__cartoAppCancelled) break;
@@ -5512,9 +5551,11 @@
       }
     }
 
+    const effectiveTotal = Math.max(filledCount, totalDetected - skippedIrrelevantCount);
+    window.__cartoLastPromSpecStats.total = effectiveTotal;
     window.__cartoLastPromSpecStats.filled = filledCount;
     if (filledCount > 0) {
-      showHud(card.title_uk || 'Товар', `✓ Заповнено ${filledCount} із ${totalDetected} характеристик категорії`, 'info');
+      showHud(card.title_uk || 'Товар', `✓ Заповнено ${filledCount} із ${effectiveTotal} характеристик категорії`, 'info');
     }
     return filledCount;
   }
@@ -6300,16 +6341,62 @@
   async function fillPreorderDaysOrAppendToDescription(days, coreElements, filled) {
     const daysNum = Math.max(1, Math.min(90, parseInt(days, 10) || 3));
     const daysStr = String(daysNum);
-    await sleep(260);
+    await sleep(340);
 
-    // 1. Try to find a dedicated delivery / preorder days input or select on the site
-    const daysRx = /(термін\s*(достав|виготовл|відправ|очікув)|срок\s*(достав|изготовл|отправ|ожидан)|днів\s*достав|дней\s*достав|кількість\s*днів|количество\s*дней|delivery_days|preorder_days|ship_days|dispatch_days|days_to_ship)/i;
-    const daysExcludeRx = /(гарант|warranty|цін|цен|price|залиш|остат|stock|мінімальн|минимальн)/i;
+    // 1. Find dedicated delivery / preorder days input (including Prom.ua's exact `Дні` field right next to `Наявність`!)
+    const daysRx = /(термін\s*(достав|виготовл|відправ|очікув)|срок\s*(достав|изготовл|отправ|ожидан)|днів\s*достав|дней\s*достав|кількість\s*днів|количество\s*дней|delivery_days|preorder_days|ship_days|dispatch_days|days_to_ship|(?:^|[\s:])(?:дні|дни)(?:$|[\s:?*]))/i;
+    const daysExcludeRx = /(гарант|warranty|цін|цен|price|залиш|остат|stock|мінімальн|минимальн|опис|desc|назв|title|артикул|sku)/i;
 
-    const daysInput = findBestInput((ctx) => daysRx.test(ctx), (ctx) => daysExcludeRx.test(ctx));
+    let daysInput = findBestInput((ctx) => daysRx.test(ctx), (ctx) => daysExcludeRx.test(ctx));
+    // Direct label-walker for Prom.ua `Дні` box next to `Наявність`
+    if (!daysInput) {
+      const dniLbl = queryAllDeep('label, div, span, p').find((el) => {
+        if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 2) return false;
+        const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return /^(дні|дни|днів|дней)\s*\*?\s*\??$/i.test(t);
+      });
+      if (dniLbl) {
+        let box = dniLbl.parentElement;
+        for (let up = 0; up < 3 && box && box !== document.body; up++) {
+          const inp = Array.from(
+            box.querySelectorAll('input[type="text"], input[type="number"], input:not([type])')
+          ).find((el) => isVisible(el) && !el.disabled && !el.readOnly && !isOutsideMainForm(el));
+          if (inp) {
+            daysInput = inp;
+            break;
+          }
+          box = box.parentElement;
+        }
+      }
+    }
+
     if (daysInput) {
       highlightEl(daysInput);
+      // STRICT CLEAR BEFORE WRITE so Prom.ua's default "2" + our "4" NEVER becomes "24"!
+      try {
+        daysInput.focus();
+        if (typeof daysInput.select === 'function') daysInput.select();
+      } catch (_e) {}
+      setNativeValue(daysInput, '');
+      await sleep(90);
       setNativeValue(daysInput, daysStr);
+      await sleep(100);
+      // Verify React controlled input accepted exact value (if still "24" or old default, select-all + replace!)
+      if (String(daysInput.value || '').trim() !== daysStr) {
+        try {
+          daysInput.focus();
+          if (typeof daysInput.select === 'function') daysInput.select();
+          document.execCommand('selectAll', false, null);
+          document.execCommand('delete', false, null);
+          await sleep(60);
+          document.execCommand('insertText', false, daysStr);
+          daysInput.dispatchEvent(new Event('input', { bubbles: true }));
+          daysInput.dispatchEvent(new Event('change', { bubbles: true }));
+        } catch (_e2) {}
+        if (String(daysInput.value || '').trim() !== daysStr) {
+          setNativeValue(daysInput, daysStr);
+        }
+      }
       coreElements.add(daysInput);
       if (!filled.includes('preorder_days')) filled.push('preorder_days');
       return true;
