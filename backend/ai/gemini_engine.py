@@ -1883,10 +1883,15 @@ class GeminiCardEngine:
             if settings.fill_keywords and not kw_ru_raw and kw_uk_raw:
                 kw_ru_raw = [_translate_uk_to_ru(k) for k in kw_uk_raw]
 
-            in_stock_val = raw.in_stock if raw.in_stock is not None else settings.default_in_stock
-            avail_status = raw.availability_status or ("in_stock" if in_stock_val else "out_of_stock")
-            if not in_stock_val and avail_status == "in_stock":
-                avail_status = "out_of_stock"
+            mode_override = str(getattr(settings, "availability_mode", "") or "").strip().lower()
+            if mode_override in ("on_order", "out_of_stock"):
+                avail_status = mode_override
+                in_stock_val = mode_override != "out_of_stock"
+            else:
+                in_stock_val = raw.in_stock if raw.in_stock is not None else settings.default_in_stock
+                avail_status = raw.availability_status or ("in_stock" if in_stock_val else "out_of_stock")
+                if not in_stock_val and avail_status == "in_stock":
+                    avail_status = "out_of_stock"
 
             # Parse explicit overrides from custom_prompt_rules (stock, region, group, wholesale, price_from)
             custom_rules_txt = (settings.custom_prompt_rules or "").strip()
@@ -2515,10 +2520,15 @@ class GeminiCardEngine:
         related_query = _infer_related_query(base_title, brand, folder_group)
         instruction_text = _infer_instruction_text(base_title, specs)
 
-        in_stock_val = raw.in_stock if raw.in_stock is not None else settings.default_in_stock
-        avail_status = raw.availability_status or ("in_stock" if in_stock_val else "out_of_stock")
-        if not in_stock_val and avail_status == "in_stock":
-            avail_status = "out_of_stock"
+        mode_override = str(getattr(settings, "availability_mode", "") or "").strip().lower()
+        if mode_override in ("on_order", "out_of_stock"):
+            avail_status = mode_override
+            in_stock_val = mode_override != "out_of_stock"
+        else:
+            in_stock_val = raw.in_stock if raw.in_stock is not None else settings.default_in_stock
+            avail_status = raw.availability_status or ("in_stock" if in_stock_val else "out_of_stock")
+            if not in_stock_val and avail_status == "in_stock":
+                avail_status = "out_of_stock"
 
         # STRICT NO-FAKE-DATA: NEVER copy sku into mpn, NEVER invent gtin
         mpn_val = (raw.mpn or "").strip()

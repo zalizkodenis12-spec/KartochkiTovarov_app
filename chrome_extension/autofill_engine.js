@@ -6288,8 +6288,8 @@
   function matchesAvailabilityStatus(text, rawStatus) {
     const t = String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
     if (!t) return false;
-    const isOut = /(немає\s*в\s*наявност|нет\s*в\s*наличи|відсутн|отсутств|out_of_stock|not_available)/i.test(t);
-    const isOrder = /(під\s*замовлен|под\s*заказ|на\s*замовлен|on_order|\border\b)/i.test(t);
+    const isOut = /(немає?\s*в\s*наявност|нет\s*в\s*наличи|відсутн|отсутств|out_of_stock|not_available)/i.test(t);
+    const isOrder = /(під\s*замовлен|под\s*заказ|під\s*заказ|на\s*замовлен|on_order|\border\b)/i.test(t);
     const isIn = !isOut && !isOrder && /(в\s*наявност|в\s*наличи|є\s*в\s*наявност|in_stock|\bavailable\b)/i.test(t);
 
     if (rawStatus === 'out_of_stock' || rawStatus === 'not_available') return isOut;
@@ -6461,62 +6461,147 @@
       }
     }
 
-    // 4. Custom React/DIV Dropdown (Prom.ua `Наявність` -> `В наявності ⌄`)
+    // 4. Custom React/DIV/Input Dropdown (Prom.ua `Наявність` -> `В наявності ⌄`)
     if (!applied) {
+      const readControlText = (el) =>
+        String(el && (el.tagName === 'INPUT' ? el.value : el.innerText || el.textContent) || '')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      const isAnyAvailText = (t) =>
+        Boolean(t && t.length <= 42) &&
+        (matchesAvailabilityStatus(t, 'in_stock') ||
+          matchesAvailabilityStatus(t, 'out_of_stock') ||
+          matchesAvailabilityStatus(t, 'on_order'));
+
+      const triggerCandidates = [];
+      const addUniqueTrigger = (el) => {
+        if (el && !triggerCandidates.includes(el)) triggerCandidates.push(el);
+      };
+
+      // 4a. Find via `Наявність` / `Наявність товару` / `Наличие` label
       const availLabels = queryAllDeep('label, div, span, p, h4, h5').filter((el) => {
         if (!isVisible(el) || isOutsideMainForm(el)) return false;
         const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-        return /^(наявність|наличие)\s*\??$/i.test(t) && el.children.length <= 2;
+        return /^(наявність|наличие)(\s+товар[уа])?\s*\*?\s*\??$/i.test(t) && el.children.length <= 3;
       });
       for (const lbl of availLabels) {
         let box = lbl.parentElement;
-        let trigger = null;
-        for (let up = 0; up < 3 && box && box !== document.body; up++) {
-          const cands = Array.from(
-            box.querySelectorAll('button, [role="combobox"], [role="button"], [tabindex], select, div')
+        for (let up = 0; up < 4 && box && box !== document.body; up++) {
+          const controls = Array.from(
+            box.querySelectorAll('button, [role="combobox"], [role="button"], [aria-haspopup], [tabindex], input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), div')
           ).filter((el) => {
-            if (el === lbl || !isVisible(el) || isOutsideMainForm(el)) return false;
-            const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (!t || t.length > 40) return false;
-            return (
-              matchesAvailabilityStatus(t, 'in_stock') ||
-              matchesAvailabilityStatus(t, 'out_of_stock') ||
-              matchesAvailabilityStatus(t, 'on_order')
-            );
+            if (el === lbl || el.contains(lbl) || !isVisible(el) || isOutsideMainForm(el)) return false;
+            const r = el.getBoundingClientRect();
+            if (r.height < 22 || r.height > 72 || r.width < 60) return false;
+            return isAnyAvailText(readControlText(el));
           });
-          if (cands.length > 0) {
-            trigger = cands[cands.length - 1];
+          if (controls.length > 0) {
+            // Prefer explicit chevron dropdown box / button / combobox / input over bare wrapper divs
+            const preferred =
+              controls.find((el) => hasRightSideChevron(el)) ||
+              controls.find((el) => /^(BUTTON|INPUT)$/.test(el.tagName) || el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup')) ||
+              controls[controls.length - 1];
+            addUniqueTrigger(preferred);
             break;
           }
           box = box.parentElement;
         }
-        if (trigger) {
-          const curTxt = (trigger.innerText || trigger.textContent || '').replace(/\s+/g, ' ').trim();
-          if (matchesAvailabilityStatus(curTxt, rawStatus)) {
-            coreElements.add(trigger);
-            if (!filled.includes('availability')) filled.push('availability');
-            applied = true;
-            break;
+      }
+
+      // 4b. Direct fallback: any visible chevron dropdown box or input currently showing `В наявності` / `Під замовлення` / `Немає в наявності`
+      if (triggerCandidates.length === 0) {
+        const directBoxes = queryAllDeep('button, [role="combobox"], [role="button"], [aria-haspopup], input[readonly], div').filter((el) => {
+          if (!isVisible(el) || isOutsideMainForm(el)) return false;
+          const r = el.getBoundingClientRect();
+          if (r.height < 22 || r.height > 68 || r.width < 70) return false;
+          if (el.tagName === 'DIV' && !hasRightSideChevron(el) && !el.getAttribute('role') && !el.getAttribute('tabindex')) return false;
+          return isAnyAvailText(readControlText(el));
+        });
+        for (const db of directBoxes) addUniqueTrigger(db);
+      }
+
+      for (const trigger of triggerCandidates) {
+        try {
+          trigger.scrollIntoView({ behavior: 'instant', block: 'center' });
+          await sleep(160);
+        } catch (_e) {}
+
+        const curTxt = readControlText(trigger);
+        if (matchesAvailabilityStatus(curTxt, rawStatus)) {
+          coreElements.add(trigger);
+          if (!filled.includes('availability')) filled.push('availability');
+          applied = true;
+          break;
+        }
+
+        // Try opening the React/Portal dropdown (up to 2 click targets: trigger itself, then its chevron/parent)
+        const clickTargets = [trigger];
+        const innerBtn = trigger.querySelector && trigger.querySelector('button, [role="button"], input, svg');
+        if (innerBtn && isVisible(innerBtn)) clickTargets.push(innerBtn);
+        if (trigger.parentElement && isVisible(trigger.parentElement) && trigger.parentElement.getBoundingClientRect().height <= 72) {
+          clickTargets.push(trigger.parentElement);
+        }
+
+        for (const clickEl of clickTargets) {
+          const beforePopups = snapshotVisibleOverlayPopups();
+          highlightEl(clickEl);
+          clickLikeHuman(clickEl);
+
+          // Poll up to 1200ms for portal dropdown options (Prom.ua mounts dropdown in document.body portal!)
+          let optHit = null;
+          const pollEnd = Date.now() + 1200;
+          while (Date.now() < pollEnd) {
+            await sleep(140);
+            const portalOpts = collectVisibleDropdownOptions(trigger, beforePopups);
+            optHit = portalOpts.find((el) => {
+              const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+              return t.length >= 4 && t.length <= 45 && matchesAvailabilityStatus(t, rawStatus);
+            });
+            if (optHit) break;
+
+            // Secondary broad portal scan (including body-appended popups without filtering out portals)
+            const broadOpts = queryAllDeep('[role="option"], [role="menuitem"], [role="listbox"] div, [role="listbox"] li, li, button, div, span').filter((el) => {
+              if (el === trigger || trigger.contains(el) || !isVisible(el)) return false;
+              if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav')) return false;
+              if (el.children && el.children.length > 2) return false;
+              const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+              return t.length >= 4 && t.length <= 45 && matchesAvailabilityStatus(t, rawStatus);
+            });
+            if (broadOpts.length > 0) {
+              // Prefer deepest leaf / real [role="option"] or <li>
+              optHit =
+                broadOpts.find((el) => el.getAttribute('role') === 'option' || el.tagName === 'LI' || el.tagName === 'BUTTON') ||
+                broadOpts[broadOpts.length - 1];
+              break;
+            }
           }
-          highlightEl(trigger);
-          clickLikeHuman(trigger);
-          await sleep(320);
-          const menuItems = queryAllDeep('[role="option"], [role="menuitem"], li, button, div, span').filter((el) => {
-            if (el === trigger || !isVisible(el) || isOutsideMainForm(el)) return false;
-            if (el.children && el.children.length > 2) return false;
-            const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            return t.length >= 4 && t.length <= 42 && matchesAvailabilityStatus(t, rawStatus);
-          });
-          const optHit = menuItems.find((el) => !trigger.contains(el)) || menuItems[0];
+
           if (optHit) {
+            highlightEl(optHit);
             clickLikeHuman(optHit);
-            coreElements.add(trigger);
-            if (!filled.includes('availability')) filled.push('availability');
-            applied = true;
-            await sleep(250);
-            break;
+            await sleep(320);
+            const afterTxt = readControlText(trigger);
+            if (matchesAvailabilityStatus(afterTxt, rawStatus)) {
+              coreElements.add(trigger);
+              if (!filled.includes('availability')) filled.push('availability');
+              applied = true;
+              break;
+            }
+            // Retry click on option's clickable parent if leaf span didn't trigger React handler
+            if (optHit.parentElement && isVisible(optHit.parentElement)) {
+              clickLikeHuman(optHit.parentElement);
+              await sleep(280);
+              if (matchesAvailabilityStatus(readControlText(trigger), rawStatus)) {
+                coreElements.add(trigger);
+                if (!filled.includes('availability')) filled.push('availability');
+                applied = true;
+                break;
+              }
+            }
           }
         }
+        if (applied) break;
       }
     }
 
