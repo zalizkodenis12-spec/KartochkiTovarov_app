@@ -140,14 +140,39 @@ def _is_duplicate_signature(candidate: _ImageSignature, seen: list[_ImageSignatu
     return False
 
 
+def _compute_white_bg_score(rgb_img: Image.Image) -> float:
+    """Returns 0.0..1.0 fraction of border pixels that are pure studio white (R,G,B >= 240)."""
+    try:
+        small = rgb_img.resize((64, 64), Image.Resampling.BILINEAR)
+        px = small.load()
+        white = 0
+        total = 0
+        for x in range(64):
+            for y in (0, 1, 2, 61, 62, 63):
+                r, g, b = px[x, y]
+                total += 1
+                if r >= 240 and g >= 240 and b >= 240:
+                    white += 1
+        for y in range(3, 61):
+            for x in (0, 1, 2, 61, 62, 63):
+                r, g, b = px[x, y]
+                total += 1
+                if r >= 240 and g >= 240 and b >= 240:
+                    white += 1
+        return (white / float(total)) if total else 0.0
+    except Exception:
+        return 0.0
+
+
 def _decode_and_process_image(
     raw_bytes: bytes,
     settings: FieldFillSettings,
     seen_signatures: list[_ImageSignature],
-) -> bytes | None:
+) -> tuple[bytes, float] | None:
     """
     Validate dimensions & aspect ratio, deduplicate perceptually, normalize onto #FFFFFF
-    if configured, cap max dimension at 1600px, and encode clean EXIF-stripped JPEG bytes.
+    if configured, cap max dimension at 1600px, and encode clean EXIF-stripped JPEG bytes
+    along with its studio white-background purity score (0.0..1.0).
     """
     if not raw_bytes or len(raw_bytes) > _MAX_DOWNLOAD_BYTES:
         return None
@@ -171,6 +196,8 @@ def _decode_and_process_image(
             if _is_duplicate_signature(sig, seen_signatures):
                 return None
 
+            white_score = _compute_white_bg_score(white_rgb)
+
             if settings.white_background_normalize:
                 work_img = white_rgb
             else:
@@ -190,7 +217,7 @@ def _decode_and_process_image(
             buf = io.BytesIO()
             work_img.save(buf, format="JPEG", quality=92, optimize=True)
             seen_signatures.append(sig)
-            return buf.getvalue()
+            return buf.getvalue(), white_score
     except Exception:
         return None
 
@@ -560,8 +587,14 @@ async def search_product_donor_urls(
     async def _run_search(active_sku: str) -> list[str]:
         src = (research_source or "auto").lower().strip()
         found: list[str] = []
+        # Direct Rozetka product URL probe when user provided a numeric Rozetka code (6-11 digits, e.g. 563307897)
+        sku_digits = re.sub(r"\D+", "", active_sku or "")
+        if src in ("rozetka", "auto") and 6 <= len(sku_digits) <= 11 and sku_digits == (active_sku or "").strip():
+            found.append(f"https://rozetka.com.ua/ua/{sku_digits}/p{sku_digits}/")
         if src in ("prom", "auto"):
-            found.extend(await _search_prom_direct(query, active_sku, max_urls=min(4, max_urls)))
+            for u in await _search_prom_direct(query, active_sku, max_urls=min(4, max_urls)):
+                if u not in found:
+                    found.append(u)
         if len(found) < max_urls and src != "prom":
             try:
                 ddg_urls = await asyncio.to_thread(
@@ -659,7 +692,14 @@ async def prepare_product_images(
         event_hooks={"request": [_on_request]},
     ) as client:
 
+        # Collect decoded candidates with studio white-bg score so pure-white studio photos ALWAYS go first!
+        # Each tuple: (is_pure_white: bool, white_score: float, orig_idx: int, jpeg_bytes: bytes, is_remote: bool, src: str)
+        collected: list[tuple[bool, float, int, bytes, bool, str]] = []
+        max_pool = max(settings.max_photos + 4, 8)
+
         async def _try_candidate(candidate: str) -> None:
+            if len(collected) >= max_pool:
+                return
             src = (candidate or "").strip()
             if not src or src in tried_sources:
                 return
@@ -689,33 +729,29 @@ async def prepare_product_images(
             if not raw_bytes:
                 return
 
-            jpeg_bytes = await asyncio.to_thread(
+            decoded = await asyncio.to_thread(
                 _decode_and_process_image,
                 raw_bytes,
                 settings,
                 seen_signatures,
             )
-            if not jpeg_bytes:
+            if not decoded:
                 return
-
-            img_index = len(local_file_paths) + 1
-            out_file = target_folder / f"img_{img_index:02d}.jpg"
-            await asyncio.to_thread(out_file.write_bytes, jpeg_bytes)
-            local_file_paths.append(str(out_file.resolve()))
-            if is_remote:
-                remote_image_urls.append(src)
+            jpeg_bytes, w_score = decoded
+            collected.append((w_score >= 0.78, w_score, len(collected), jpeg_bytes, is_remote, src))
 
         # Priority 1: Provided raw_images (remote URLs or existing local files)
         for item in raw_images or []:
-            if len(local_file_paths) >= settings.max_photos:
+            if len(collected) >= max_pool:
                 break
             await _try_candidate(item)
 
-        # Priority 2: DuckDuckGo Images fallback if fewer than min(3, settings.max_photos)
+        # Priority 2: DuckDuckGo Images fallback if fewer than min(3, max_photos) OR 0 pure-white studio photos found yet
         min_desired = min(3, settings.max_photos)
+        pure_white_count = sum(1 for c in collected if c[0])
         clean_query = (search_query or "").strip()
         if (
-            len(local_file_paths) < min_desired
+            (len(collected) < min_desired or (pure_white_count < min_desired and len(collected) < max_pool))
             and settings.auto_search_photos_if_missing
             and search_enabled
             and clean_query
@@ -731,8 +767,17 @@ async def prepare_product_images(
                 ddg_urls = []
 
             for ddg_url in ddg_urls:
-                if len(local_file_paths) >= settings.max_photos:
+                if len(collected) >= max_pool:
                     break
                 await _try_candidate(ddg_url)
+
+        # Rank: pure studio white background (>=0.78) FIRST, then higher white_score, preserving original order for ties
+        collected.sort(key=lambda c: (0 if c[0] else 1, -round(c[1], 1), c[2]))
+        for idx, (_is_w, _wscore, _oidx, jpeg_bytes, is_remote, src) in enumerate(collected[: settings.max_photos], start=1):
+            out_file = target_folder / f"img_{idx:02d}.jpg"
+            await asyncio.to_thread(out_file.write_bytes, jpeg_bytes)
+            local_file_paths.append(str(out_file.resolve()))
+            if is_remote:
+                remote_image_urls.append(src)
 
     return local_file_paths, remote_image_urls

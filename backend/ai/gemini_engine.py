@@ -1785,7 +1785,9 @@ class GeminiCardEngine:
 
             # Parse explicit overrides from custom_prompt_rules (stock, region, group, wholesale, price_from)
             custom_rules_txt = (settings.custom_prompt_rules or "").strip()
-            rule_stock_qty = raw.stock_quantity
+            mp_low_pre = (marketplace or "").strip().lower()
+            # On Prom.ua / Bigl: Залишки ONLY if explicitly written in custom_prompt_rules!
+            rule_stock_qty = None if mp_low_pre in ("prom", "bigl") else raw.stock_quantity
             rule_location = ""
             rule_group = (raw.folder_group or "").strip()
             rule_price_from = bool(getattr(settings, "price_from", False))
@@ -1797,7 +1799,7 @@ class GeminiCardEngine:
                     custom_rules_txt,
                     re.I,
                 )
-                if m_stock and rule_stock_qty is None:
+                if m_stock:
                     try:
                         rule_stock_qty = int(m_stock.group(1))
                     except ValueError:
@@ -1837,7 +1839,6 @@ class GeminiCardEngine:
                         except ValueError:
                             pass
 
-            mp_low_pre = (marketplace or "").strip().lower()
             dims = _resolve_card_dimensions(
                 raw,
                 merged_specs,
@@ -3788,7 +3789,7 @@ class GeminiCardEngine:
                         if sku_val:
                             result[cfo.field_id] = sku_val
 
-        # Pass 2: Gemini AI resolution for remaining unfilled fields (fast 10s timeout)
+        # Pass 2: Gemini AI resolution for remaining unfilled fields (supports 80+ fields across all groups + multiselect!)
         unfilled_descriptors: list[dict[str, Any]] = []
         for fkey in key_order:
             if fkey in result:
@@ -3799,48 +3800,68 @@ class GeminiCardEngine:
                     "key": fkey,
                     "label": meta["label"],
                     "type": meta["type"],
-                    "options": meta["options"][:25],
+                    "options": meta["options"][:60],
                 }
             )
 
         if unfilled_descriptors:
             sku_info = str(card.get("sku") or "").strip()
-            prompt = (
-                f"Ти експерт із заповнення характеристик товарів на маркетплейсах {marketplace.upper()} / Rozetka.\n"
-                f"Товар: {title_uk}\n"
-                f"Код/Артикул: {sku_info}\n"
-                f"Бренд: {brand}, Країна: {country}\n"
-                f"Опис: {desc_uk[:650]}\n"
-                f"Відомі характеристики товару: {json.dumps(enriched_specs, ensure_ascii=False)}\n"
-                f"Габарити (см/кг): {json.dumps(dims, ensure_ascii=False)}\n\n"
-                f"Незаповнені характеристики категорії на сторінці:\n{json.dumps(unfilled_descriptors[:45], ensure_ascii=False)}\n\n"
-                "Поверни JSON формату {\"<key поля>\": \"<значення>\"}.\n"
-                "ПРАВИЛА:\n"
-                "1) Використовуй точні дані з назви, коду/артикулу, опису, габаритів та реальні технічні властивості САМЕ ЦЬОГО товару!\n"
-                "2) Заповни МАКСИМУМ реальних характеристик (Виробник, Тип, Форма, Матеріал, Колір, Діаметр/Довжина/Ширина/Висота в мм, Об'єм в мл, Кількість в наборі, Підходить для посудомийки/мікрохвильовки/холодильника/морозилки — «Так» або «Ні», Країна виробник тощо).\n"
-                "3) Для числових полів повертай ТІЛЬКИ число (у потрібній одиниці: мм = см*10, мл, шт) без тексту і в межах допустимого діапазону.\n"
-                "4) Якщо у поля є непорожній список options — обирай ТІЛЬКИ точне значення з options.\n"
-                "5) Пропускай поле (не включай у JSON) ТІЛЬКИ якщо воно зовсім не стосується цього товару (напр. тематика малюнка для однотонної тарілки) або про нього реально немає достовірної інформації."
-            )
-            ai_vals = await self._request_json_with_rotation(prompt, timeout_sec=22.0)
-            if isinstance(ai_vals, dict):
-                label_to_key = {m["label"]: k for k, m in field_meta_by_key.items()}
-                for raw_k, raw_v in ai_vals.items():
-                    if raw_v is None or not str(raw_v).strip():
-                        continue
-                    fkey = raw_k if raw_k in field_meta_by_key else label_to_key.get(raw_k)
-                    if not fkey or fkey in result:
-                        continue
-                    meta = field_meta_by_key[fkey]
-                    val_str = str(raw_v).strip()
-                    if meta["options"]:
-                        coerced = match_value_to_allowed_options(val_str, meta["options"])
-                        if coerced:
-                            result[fkey] = coerced
-                    elif meta["type"] == "checkbox":
-                        result[fkey] = "true" if val_str.lower() in ("true", "1", "yes", "так", "да") else "false"
-                    else:
-                        result[fkey] = val_str
+            label_to_key = {m["label"]: k for k, m in field_meta_by_key.items()}
+            # Process in chunks of 40 so even huge Prom/Rozetka characteristic lists (Основні + Додаткові) never drop fields!
+            for chunk_start in range(0, min(len(unfilled_descriptors), 80), 40):
+                chunk = unfilled_descriptors[chunk_start : chunk_start + 40]
+                prompt = (
+                    f"Ти експерт із заповнення характеристик товарів на маркетплейсах {marketplace.upper()} / Rozetka.\n"
+                    f"Товар: {title_uk}\n"
+                    f"Код/Артикул: {sku_info}\n"
+                    f"Бренд: {brand}, Країна: {country}\n"
+                    f"Опис: {desc_uk[:650]}\n"
+                    f"Відомі характеристики товару: {json.dumps(enriched_specs, ensure_ascii=False)}\n"
+                    f"Габарити (см/кг): {json.dumps(dims, ensure_ascii=False)}\n\n"
+                    f"Незаповнені характеристики категорії на сторінці:\n{json.dumps(chunk, ensure_ascii=False)}\n\n"
+                    "Поверни JSON формату {\"<key поля>\": \"<значення>\"}.\n"
+                    "ПРАВИЛА:\n"
+                    "1) Використовуй точні дані з назви, коду/артикулу, опису, габаритів та реальні технічні властивості САМЕ ЦЬОГО товару!\n"
+                    "2) Заповни МАКСИМУМ усіх реальних характеристик (Рекомендовані, Основні та Додаткові: Виробник, Стан, Тип, Форма, Матеріал, Колір, Призначення, Діаметр/Довжина/Ширина/Висота в мм, Об'єм в мл, Кількість в наборі, Підходить для посудомийки/мікрохвильовки/духовки/холодильника/морозилки — «Так» або «Ні», Країна виробник тощо).\n"
+                    "3) Для числових полів повертай ТІЛЬКИ число (у потрібній одиниці: мм = см*10, мл, шт) без тексту і в межах допустимого діапазону.\n"
+                    "4) Якщо у поля type=\"multiselect\" і є непорожній список options — ОБЕРИ ВСІ варіанти з options, які реально підходять до цього товару, і поверни їх через кому (напр. \"Для пирога, Для лазаньї, Для запіканки\"), ТІЛЬКИ точні назви з options!\n"
+                    "5) Якщо у поля type!=\"multiselect\" і є непорожній список options — обирай ТІЛЬКИ ОДНЕ точне значення з options.\n"
+                    "6) Пропускай поле (не включай у JSON) ТІЛЬКИ якщо воно зовсім не стосується цього товару або про нього реально немає достовірної інформації."
+                )
+                ai_vals = await self._request_json_with_rotation(prompt, timeout_sec=24.0)
+                if isinstance(ai_vals, dict):
+                    for raw_k, raw_v in ai_vals.items():
+                        if raw_v is None:
+                            continue
+                        if isinstance(raw_v, list):
+                            val_str = ", ".join(str(x).strip() for x in raw_v if str(x).strip())
+                        else:
+                            val_str = str(raw_v).strip()
+                        if not val_str:
+                            continue
+                        fkey = raw_k if raw_k in field_meta_by_key else label_to_key.get(raw_k)
+                        if not fkey or fkey in result:
+                            continue
+                        meta = field_meta_by_key[fkey]
+                        if meta["type"] == "multiselect" and meta["options"]:
+                            picked_multi: list[str] = []
+                            for part in re.split(r"[,;\n]+", val_str):
+                                p_clean = part.strip()
+                                if not p_clean:
+                                    continue
+                                m_opt = match_value_to_allowed_options(p_clean, meta["options"])
+                                if m_opt and m_opt not in picked_multi:
+                                    picked_multi.append(m_opt)
+                            if picked_multi:
+                                result[fkey] = ", ".join(picked_multi)
+                        elif meta["options"]:
+                            coerced = match_value_to_allowed_options(val_str, meta["options"])
+                            if coerced:
+                                result[fkey] = coerced
+                        elif meta["type"] == "checkbox":
+                            result[fkey] = "true" if val_str.lower() in ("true", "1", "yes", "так", "да") else "false"
+                        else:
+                            result[fkey] = val_str
 
         return result
 

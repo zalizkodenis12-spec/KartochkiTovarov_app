@@ -4210,26 +4210,32 @@
    * 4. Fills EVERY matched row cleanly top-to-bottom!
    */
   async function fillPromCategoryCharacteristics(card, marketplace, coreElements, filled) {
-    // Helper: checks if an element is an exact `Основні` accordion toggle (NOT the subtitle "Основні характеристики товару...")
-    const isExactOsnovniToggle = (el) => {
+    // Helper: checks if an element is an exact accordion toggle inside `Характеристики категорії`:
+    // `Основні` OR `Додаткові характеристики` (NOT the subtitle "Основні характеристики товару..." and NOT `Користувацькі характеристики`)
+    const isPromSpecGroupToggle = (el) => {
       if (!el || !isVisible(el) || el.children.length > 3) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return /^(?:[>›▸▶⌄▾∨v]?\s*)?(основні|основные)$/i.test(t);
+      return /^(?:[>›▸▶⌄▾∨v]?\s*)?(основні|основные|додаткові\s*характеристики|дополнительные\s*характеристики|додаткові|дополнительные)$/i.test(t);
     };
 
-    const hasPromSpecControlsIn = (root) => {
-      if (!root || !root.querySelectorAll) return false;
-      return Array.from(root.querySelectorAll('input, button, [role="combobox"], [role="button"], div, span')).some((el) => {
-        if (!isVisible(el)) return false;
+    const countPromSpecControlsIn = (root) => {
+      if (!root || !root.querySelectorAll) return 0;
+      let cnt = 0;
+      for (const el of root.querySelectorAll('input, button, [role="combobox"], [role="button"], div, span')) {
+        if (!isVisible(el)) continue;
         if (el.tagName === 'INPUT') {
           const ph = String(el.getAttribute('placeholder') || '');
-          return /вкажіть\s*число|укажите\s*число|оберіть\s*значення|выберите\s*значение/i.test(ph);
+          if (/вкажіть\s*число|укажите\s*число|оберіть\s*значення|выберите\s*значение|вкажіть\s*значення/i.test(ph)) cnt++;
+          continue;
         }
-        if (el.children.length > 4) return false;
+        if (el.children.length > 4) continue;
         const tx = (el.innerText || '').replace(/\s+/g, ' ').trim();
-        return /^(оберіть\s*значення|выберите\s*значение)$/i.test(tx);
-      });
+        if (/^(оберіть\s*значення|выберите\s*значение|\+)$/i.test(tx)) cnt++;
+      }
+      return cnt;
     };
+
+    const hasPromSpecControlsIn = (root) => countPromSpecControlsIn(root) > 0;
 
     const findSpecCard = () => {
       // 1. Find the `Характеристики категорії` heading
@@ -4243,16 +4249,29 @@
         for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
           const txt = (cur.innerText || '').toLowerCase();
           // NEVER stop at header/subtitle div; require ACTUAL controls OR exact `Основні` toggle inside cur!
-          const hasToggle = Array.from(cur.querySelectorAll('a, button, div, span')).some(isExactOsnovniToggle);
+          const hasToggle = Array.from(cur.querySelectorAll('a, button, div, span')).some(isPromSpecGroupToggle);
           const hasCtrls = hasPromSpecControlsIn(cur);
           if ((hasToggle || hasCtrls) && !txt.includes('опис позиції') && !txt.includes('назва позиції')) {
+            // Keep walking up 1 more level if `Основні` or `Додаткові характеристики` sits in a sibling div inside the same card!
+            if (cur.parentElement && cur.parentElement !== document.body) {
+              const pTxt = (cur.parentElement.innerText || '').toLowerCase();
+              if (
+                !hasToggle &&
+                !pTxt.includes('опис позиції') &&
+                !pTxt.includes('назва позиції') &&
+                !pTxt.includes('габаритні розміри') &&
+                Array.from(cur.parentElement.querySelectorAll('a, button, div, span')).some(isPromSpecGroupToggle)
+              ) {
+                return cur.parentElement;
+              }
+            }
             return cur;
           }
           cur = cur.parentElement;
         }
       }
-      // 2. Fallback: find exact `Основні` toggle directly and walk up 1-3 levels
-      const directToggle = queryAllDeep('a, button, div, span').find((el) => !isOutsideMainForm(el) && isExactOsnovniToggle(el));
+      // 2. Fallback: find exact `Основні` / `Додаткові характеристики` toggle directly and walk up 1-3 levels
+      const directToggle = queryAllDeep('a, button, div, span').find((el) => !isOutsideMainForm(el) && isPromSpecGroupToggle(el));
       if (directToggle) {
         let cur = directToggle.parentElement;
         for (let up = 0; up < 4 && cur && cur !== document.body; up++) {
@@ -4283,21 +4302,27 @@
       await sleep(250);
     } catch (_e) {}
 
-    // 2. Expand collapsed `> Основні` accordion if characteristic controls aren't visible yet
-    if (!hasPromSpecControlsIn(specCard)) {
-      const toggleCands = Array.from(specCard.querySelectorAll('a, button, div, span')).filter(isExactOsnovniToggle);
-      // ALWAYS pick the innermost clickable element (<a>/<button>/<span>), NEVER an outer wrapper <div>!
-      const innerToggles = toggleCands.filter((el) => !toggleCands.some((o) => o !== el && el.contains(o)));
-      const toggleEl =
-        innerToggles.find((el) => el.tagName === 'A' || el.tagName === 'BUTTON') || innerToggles[0] || toggleCands[0];
-      if (toggleEl) {
-        highlightEl(toggleEl);
+    // 2. ALWAYS expand ALL collapsed groups inside `Характеристики категорії`:
+    //    `> Основні` AND `> Додаткові характеристики` (even when `Рекомендовані характеристики` already has controls!)
+    const allGroupToggles = Array.from(specCard.querySelectorAll('a, button, div, span')).filter(isPromSpecGroupToggle);
+    const innerGroupToggles = allGroupToggles.filter((el) => !allGroupToggles.some((o) => o !== el && el.contains(o)));
+    const seenToggleTexts = new Set();
+    for (const toggleEl of innerGroupToggles) {
+      const rawT = (toggleEl.innerText || toggleEl.textContent || '').replace(/\s+/g, ' ').trim();
+      const normKey = rawT.replace(/^[>›▸▶⌄▾∨v]\s*/, '').toLowerCase();
+      if (seenToggleTexts.has(normKey)) continue;
+      seenToggleTexts.add(normKey);
+      // Skip if explicitly marked expanded (down-chevron or aria-expanded="true")
+      if (/^[⌄▾∨v]\s*/.test(rawT) || toggleEl.getAttribute('aria-expanded') === 'true') continue;
+      const beforeCnt = countPromSpecControlsIn(specCard);
+      highlightEl(toggleEl);
+      clickLikeHuman(toggleEl);
+      await sleep(520);
+      const afterCnt = countPromSpecControlsIn(specCard);
+      // Safety: if clicking REDUCED visible controls (meaning this section was already open!), click once more to re-open!
+      if (afterCnt < beforeCnt) {
         clickLikeHuman(toggleEl);
-        const expandEnd = Date.now() + 2500;
-        while (Date.now() < expandEnd) {
-          await sleep(250);
-          if (hasPromSpecControlsIn(specCard)) break;
-        }
+        await sleep(420);
       }
     }
 
@@ -4390,26 +4415,86 @@
       });
     }
 
-    if (rows.length === 0) return 0;
+    // Scan Type 4: Free-text inputs inside `Характеристики категорії` (not numeric, not dropdown, not popover search)
+    const textInputs = Array.from(
+      specCard.querySelectorAll('input[type="text"], input:not([type])')
+    ).filter((el) => {
+      if (!isVisible(el) || el.disabled || el.readOnly || coreElements.has(el) || seenControls.has(el)) return false;
+      if (String(el.value || '').trim()) return false;
+      const ph = String(el.getAttribute('placeholder') || '');
+      if (/вкажіть\s*число|укажите\s*число|оберіть\s*значення|выберите\s*значение|пошук|поиск|додати\s*ваше/i.test(ph)) return false;
+      return true;
+    });
+    for (const tinp of textInputs) {
+      const label = extractRowLabel(tinp);
+      if (!label) continue;
+      seenControls.add(tinp);
+      rows.push({
+        id: `prom_txt_${rows.length}`,
+        kind: 'text',
+        el: tinp,
+        label,
+        range: null,
+      });
+    }
+
+    // Scan Type 3: Multi-Select `[+]` buttons (e.g. `Призначення форми [+]`, `Декоративне оформлення [+]`)
+    const plusBtnsRaw = Array.from(specCard.querySelectorAll('button, a, [role="button"], div, span')).filter((el) => {
+      if (!isVisible(el) || coreElements.has(el) || seenControls.has(el)) return false;
+      if (el.children.length > 2) return false;
+      const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      const r = el.getBoundingClientRect();
+      if (r.width < 16 || r.width > 56 || r.height < 16 || r.height > 48) return false;
+      if (t === '+') return true;
+      // Also detect square icon-only `+` button (SVG inside small button with empty text)
+      if (t === '' && (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && el.querySelector('svg')) {
+        const aria = `${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('data-qaid') || ''}`;
+        if (!/(видал|удал|delete|remove|trash|close|закр|clear|очист)/i.test(aria)) return true;
+      }
+      return false;
+    });
+    const cleanPlusBtns = plusBtnsRaw.filter((el) => !plusBtnsRaw.some((o) => o !== el && el.contains(o)));
+    const plusRows = [];
+    for (const pbtn of cleanPlusBtns) {
+      const label = extractRowLabel(pbtn);
+      if (!label || /додати\s*групу|користувацьк/i.test(label)) continue;
+      seenControls.add(pbtn);
+      plusRows.push({
+        id: `prom_plus_${plusRows.length}`,
+        kind: 'multiselect_plus',
+        el: pbtn,
+        label,
+      });
+    }
+
+    if (rows.length === 0 && plusRows.length === 0) return 0;
 
     // Sort top-to-bottom visually
     rows.sort((a, b) => a.el.getBoundingClientRect().top - b.el.getBoundingClientRect().top);
+    plusRows.sort((a, b) => a.el.getBoundingClientRect().top - b.el.getBoundingClientRect().top);
 
-    showHud(card.title_uk || 'Товар', `Аналізую ${rows.length} характеристик категорії через AI...`, 'info');
+    let filledCount = 0;
 
-    // 4. Ask Gemini ONCE for ALL discovered characteristics!
+    if (rows.length > 0) {
+      showHud(card.title_uk || 'Товар', `Аналізую ${rows.length} характеристик категорії через AI...`, 'info');
+    }
+
+    // 4. Ask Gemini ONCE for ALL Type 1 / Type 2 / Type 4 characteristics!
     const fieldDescriptors = rows.map((r) => ({
       id: r.id,
       label: r.label,
-      type: r.kind === 'number' ? 'number' : 'combobox',
+      type: r.kind === 'number' ? 'number' : r.kind === 'text' ? 'text' : 'combobox',
       options: [],
     }));
-    const aiResp = await askBackground({
-      type: 'FILL_CHARACTERISTICS',
-      card,
-      fields: fieldDescriptors,
-      marketplace,
-    });
+    const aiResp =
+      fieldDescriptors.length > 0
+        ? await askBackground({
+            type: 'FILL_CHARACTERISTICS',
+            card,
+            fields: fieldDescriptors,
+            marketplace,
+          })
+        : { values: {} };
     const valuesMap = (aiResp && aiResp.values && typeof aiResp.values === 'object') ? aiResp.values : {};
 
     const ukRuSynonyms = {
@@ -4449,15 +4534,20 @@
       return null;
     }
 
-    let filledCount = 0;
-
-    // 5. Fill EVERY characteristic row cleanly top-to-bottom!
+    // 5. Fill EVERY Type 1 / Type 2 / Type 4 characteristic row cleanly top-to-bottom!
     for (const r of rows) {
       const rawVal = valuesMap[r.id] !== undefined ? valuesMap[r.id] : valuesMap[r.label];
       if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') continue;
       const valStr = String(rawVal).trim();
 
-      if (r.kind === 'number') {
+      if (r.kind === 'text') {
+        highlightEl(r.el);
+        setNativeValue(r.el, valStr);
+        coreElements.add(r.el);
+        filled.push(`spec:${r.label}=${valStr}`);
+        filledCount++;
+        await sleep(110);
+      } else if (r.kind === 'number') {
         const mNum = valStr.replace(',', '.').match(/-?\d+(?:\.\d+)?/);
         if (!mNum) continue;
         let num = parseFloat(mNum[0]);
@@ -4536,8 +4626,130 @@
       }
     }
 
+    // 6. Type 3 Multi-Select `[+]` Popovers (e.g. `Призначення форми [+]`: open -> read checkboxes -> AI picks ALL matching -> click purple `Зберегти`!)
+    for (const pr of plusRows) {
+      const beforePop = new Set(
+        Array.from(document.querySelectorAll('input, label, div, span, li, button, [role="checkbox"], [role="option"]')).filter(isVisible)
+      );
+      const btnRect = pr.el.getBoundingClientRect();
+      highlightEl(pr.el);
+      clickLikeHuman(pr.el);
+      await sleep(420);
+
+      // Collect newly mounted checkbox option rows inside the opened `[+]` popover
+      const newEls = Array.from(document.querySelectorAll('label, li, div, span, button, input')).filter(
+        (el) => !beforePop.has(el) && isVisible(el) && !(el.closest && el.closest('#__cartoapp_live_hud, aside, nav, header'))
+      );
+
+      const popSaveBtn = newEls.find(
+        (el) =>
+          (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') &&
+          /^(зберегти|сохранить|застосувати|применить|готово|ok)$/i.test((el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim())
+      );
+
+      const popSearchInp = newEls.find(
+        (el) =>
+          el.tagName === 'INPUT' &&
+          el.type !== 'checkbox' &&
+          el.type !== 'radio' &&
+          Math.abs(el.getBoundingClientRect().top - btnRect.top) < 520
+      );
+
+      // Extract checkbox items from the popover (prefer <label> or rows containing <input type="checkbox"> or leaf option divs)
+      const optRows = [];
+      const seenOptText = new Set();
+      const addOptRow = (clickTarget, txt) => {
+        const clean = String(txt || '').replace(/\s+/g, ' ').trim();
+        if (!clean || clean.length < 2 || clean.length > 75) return;
+        if (/^(зберегти|сохранить|застосувати|применить|скасувати|отмена|додати\s*ваше\s*значення|добавить\s*ваше\s*значение|пошук|поиск|\+)$/i.test(clean)) return;
+        const k = clean.toLowerCase();
+        if (seenOptText.has(k)) return;
+        seenOptText.add(k);
+        optRows.push({ el: clickTarget, label: clean });
+      };
+
+      // Priority A: <input type="checkbox"> inside the newly opened popover
+      const popCheckboxes = newEls.filter((el) => el.tagName === 'INPUT' && el.type === 'checkbox');
+      for (const cb of popCheckboxes) {
+        const lbl = cb.closest('label') || cb.parentElement;
+        const txt = (lbl && (lbl.innerText || lbl.textContent)) || '';
+        addOptRow(lbl || cb, txt);
+      }
+      // Priority B: <label> or leaf clickable items inside the popover (when custom div checkboxes are used without <input>)
+      if (optRows.length === 0) {
+        for (const el of newEls) {
+          if (el === popSaveBtn || el === popSearchInp || (popSaveBtn && el.contains(popSaveBtn))) continue;
+          if (el.tagName === 'LABEL' || (el.children.length <= 2 && Math.abs(el.getBoundingClientRect().top - btnRect.top) < 560)) {
+            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (txt && el.children.length <= 2) addOptRow(el, txt);
+          }
+        }
+      }
+
+      if (optRows.length === 0) {
+        try {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+        } catch (_e) {}
+        await sleep(150);
+        continue;
+      }
+
+      showHud(card.title_uk || 'Товар', `AI підбирає всі значення для «${pr.label}» (${optRows.length} опцій)...`, 'info');
+      const multiResp = await askBackground({
+        type: 'FILL_CHARACTERISTICS',
+        card,
+        fields: [
+          {
+            id: pr.id,
+            label: pr.label,
+            type: 'multiselect',
+            options: optRows.map((o) => o.label),
+          },
+        ],
+        marketplace,
+      });
+      const mVals = (multiResp && multiResp.values && typeof multiResp.values === 'object') ? multiResp.values : {};
+      const chosenRaw = mVals[pr.id] !== undefined ? mVals[pr.id] : mVals[pr.label];
+      const chosenList = String(chosenRaw || '')
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      let checkedCount = 0;
+      for (const want of chosenList) {
+        const wantLow = want.toLowerCase();
+        let hit =
+          optRows.find((o) => o.label.toLowerCase() === wantLow) ||
+          optRows.find((o) => o.label.toLowerCase().includes(wantLow) || wantLow.includes(o.label.toLowerCase()));
+        if (hit) {
+          const innerCb = hit.el.tagName === 'INPUT' ? hit.el : hit.el.querySelector && hit.el.querySelector('input[type="checkbox"]');
+          if (innerCb) {
+            if (!innerCb.checked) setCheckboxState(innerCb, true);
+          } else {
+            clickLikeHuman(hit.el);
+          }
+          checkedCount++;
+          await sleep(140);
+        }
+      }
+
+      if (checkedCount > 0 && popSaveBtn) {
+        highlightEl(popSaveBtn);
+        clickLikeHuman(popSaveBtn);
+        coreElements.add(pr.el);
+        filled.push(`spec:${pr.label}=${chosenList.slice(0, 5).join(', ')}`);
+        filledCount++;
+        await sleep(380);
+      } else {
+        try {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+        } catch (_e) {}
+        await sleep(150);
+      }
+    }
+
     if (filledCount > 0) {
-      showHud(card.title_uk || 'Товар', `✓ Заповнено ${filledCount} із ${rows.length} характеристик категорії`, 'info');
+      showHud(card.title_uk || 'Товар', `✓ Заповнено ${filledCount} із ${rows.length + plusRows.length} характеристик категорії`, 'info');
     }
     return filledCount;
   }
