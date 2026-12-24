@@ -443,9 +443,30 @@ def score_exact_product_match(query: str, candidate_text: str, sku: str = "") ->
                 if conflict_word not in q_set and re.search(rf"(?<![a-z]){conflict_word}(?![a-z])", low):
                     score -= 16
 
-    # Penalize used/markdown/defective listings unless the user explicitly searched for them
-    if re.search(r"(уцінк|уценк|дефект|неробоч|на\s+запчаст|\bб/?[ув]\b|вживан|пошкоджен)", low, re.I):
-        if not re.search(r"(уцінк|уценк|б/?[ув]|вживан|used)", f"{query} {sku}", re.I):
+    # Penalize conflicting color variants (e.g. 'White' when query asks for 'Black')
+    _COLOR_GROUPS = (
+        ("black", "чорн", "черн"),
+        ("white", "біл", "бел"),
+        ("red", "червон", "красн"),
+        ("blue", "синій", "синя", "сине", "синий", "голуб", "блакит"),
+        ("green", "зелен"),
+        ("pink", "рожев", "розов"),
+        ("yellow", "жовт", "желт"),
+        ("purple", "фіолет", "фиолет", "lilac", "бузк"),
+        ("beige", "беж"),
+        ("silver", "срібл", "серебр"),
+        ("gold", "золот"),
+    )
+    q_low_full = f"{query} {sku}".lower()
+    q_color_idxs = {i for i, grp in enumerate(_COLOR_GROUPS) if any(w in q_low_full for w in grp)}
+    if q_color_idxs:
+        c_color_idxs = {i for i, grp in enumerate(_COLOR_GROUPS) if any(w in low for w in grp)}
+        if c_color_idxs and not (q_color_idxs & c_color_idxs):
+            score -= 18
+
+    # Penalize replica/copy/used/markdown/defective listings unless the user explicitly searched for them
+    if re.search(r"(уцінк|уценк|дефект|неробоч|на\s+запчаст|\bб/?[ув]\b|вживан|пошкоджен|\(\s*rep\s*\)|репліка|реплика)", low, re.I):
+        if not re.search(r"(уцінк|уценк|б/?[ув]|вживан|used|rep|репліка|реплика)", q_low_full, re.I):
             score -= 22
 
     return score

@@ -4215,7 +4215,7 @@
     const isPromSpecGroupToggle = (el) => {
       if (!el || !isVisible(el) || el.children.length > 3) return false;
       const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-      return /^(?:[>›▸▶⌄▾∨v]?\s*)?(основні|основные|додаткові\s*характеристики|дополнительные\s*характеристики|додаткові|дополнительные)$/i.test(t);
+      return /^(?:[>›▸▶⌄▾∨v]?\s*)?(основні|основные|додаткові\s*характеристики|дополнительные\s*характеристики|додаткові|дополнительные)(?:\s*\(\d+\))?$/i.test(t);
     };
 
     const countPromSpecControlsIn = (root) => {
@@ -4245,30 +4245,28 @@
         return /^(характеристики\s*категорії|характеристики\s*категории|характеристики\s*товару|характеристики\s*товара)\s*\??$/i.test(t);
       });
       if (headingEl) {
+        let bestCard = null;
         let cur = headingEl.parentElement;
         for (let up = 0; up < 6 && cur && cur !== document.body; up++) {
           const txt = (cur.innerText || '').toLowerCase();
-          // NEVER stop at header/subtitle div; require ACTUAL controls OR exact `Основні` toggle inside cur!
+          if (
+            txt.includes('опис позиції') ||
+            txt.includes('назва позиції') ||
+            txt.includes('габаритні розміри') ||
+            txt.includes('користувацькі характеристики') ||
+            txt.includes('пользовательские характеристики')
+          ) {
+            break;
+          }
+          // Walk up to the fullest card container that holds Рекомендовані + Основні + Додаткові without leaking into other cards!
           const hasToggle = Array.from(cur.querySelectorAll('a, button, div, span')).some(isPromSpecGroupToggle);
           const hasCtrls = hasPromSpecControlsIn(cur);
-          if ((hasToggle || hasCtrls) && !txt.includes('опис позиції') && !txt.includes('назва позиції')) {
-            // Keep walking up 1 more level if `Основні` or `Додаткові характеристики` sits in a sibling div inside the same card!
-            if (cur.parentElement && cur.parentElement !== document.body) {
-              const pTxt = (cur.parentElement.innerText || '').toLowerCase();
-              if (
-                !hasToggle &&
-                !pTxt.includes('опис позиції') &&
-                !pTxt.includes('назва позиції') &&
-                !pTxt.includes('габаритні розміри') &&
-                Array.from(cur.parentElement.querySelectorAll('a, button, div, span')).some(isPromSpecGroupToggle)
-              ) {
-                return cur.parentElement;
-              }
-            }
-            return cur;
+          if (hasToggle || hasCtrls) {
+            bestCard = cur;
           }
           cur = cur.parentElement;
         }
+        if (bestCard) return bestCard;
       }
       // 2. Fallback: find exact `Основні` / `Додаткові характеристики` toggle directly and walk up 1-3 levels
       const directToggle = queryAllDeep('a, button, div, span').find((el) => !isOutsideMainForm(el) && isPromSpecGroupToggle(el));
@@ -4558,7 +4556,8 @@
         let num = parseFloat(mNum[0]);
         if (Number.isNaN(num)) continue;
         // Auto-convert cm -> mm when Prom/Rozetka field is in (мм) and value says см/cm
-        if (/(?:^|[\s(])(?:мм|mm)(?:$|[\s),])/i.test(r.label) && /(?:см|cm)\b/i.test(valStr)) {
+        // Note: JS \b does NOT match Cyrillic boundaries, so use explicit Unicode-safe boundary!
+        if (/(?:^|[\s(])(?:мм|mm)(?:$|[\s),])/i.test(r.label) && /(?:^|[\d\s])(?:см|cm)(?:$|[\s.,;)])/i.test(valStr)) {
           num *= 10;
         }
         if (r.range) {

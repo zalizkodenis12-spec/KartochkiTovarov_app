@@ -3405,12 +3405,15 @@ class GeminiCardEngine:
         low_blob = text_blob.lower()
 
         if not country and not any(resolve_synonym_group(k) == "country" for k in enriched_specs):
-            is_uk_or_nfc = (
-                _has_ukrainian_letters(f"{title_uk} {desc_uk}")
-                or bool(_UK_WORD_HINT_RE.search(f"{title_uk} {desc_uk}"))
-                or any(tok in low_blob for tok in ("nfc", "україн", "украин", ".ua", "грн", "uah"))
+            # Only infer Україна when explicitly stated (own production / made in Ukraine / NFC card),
+            # NEVER just because the product title is written in Ukrainian!
+            is_explicit_ua = bool(
+                re.search(
+                    r"(вироблено\s+в\s+україн|зроблено\s+в\s+україн|сделано\s+в\s+украин|виробництво\s*[:\-]?\s*україн|власне\s+виробництв|собственное\s+производств|made\s+in\s+ukraine)",
+                    low_blob,
+                )
             )
-            if is_uk_or_nfc:
+            if is_explicit_ua:
                 country = "Україна"
         if country and not any(resolve_synonym_group(k) == "country" for k in enriched_specs):
             enriched_specs["Країна-виробник"] = country
@@ -3752,8 +3755,21 @@ class GeminiCardEngine:
                         f = float(val) * mult
                         return str(int(round(f))) if abs(f - round(f)) < 0.01 else str(round(f, 2))
 
-                    if ("діаметр" in lbl_low or "диаметр" in lbl_low) and dims.get("width_cm") is not None:
-                        result[cfo.field_id] = _fmt_dim(dims["width_cm"])
+                    if "діаметр" in lbl_low or "диаметр" in lbl_low:
+                        m_diam = re.search(
+                            r"(?:діаметр\w*|диаметр\w*|ø|d\s*=?)?\s*(\d+(?:[.,]\d+)?)\s*(см|cm|мм|mm)(?![a-zа-яіїєґ])",
+                            f"{title_uk} {title_ru}".lower(),
+                        )
+                        if m_diam:
+                            d_val = float(m_diam.group(1).replace(",", "."))
+                            d_unit = m_diam.group(2)
+                            if is_mm and d_unit in ("см", "cm"):
+                                d_val *= 10.0
+                            elif not is_mm and d_unit in ("мм", "mm"):
+                                d_val /= 10.0
+                            result[cfo.field_id] = str(int(round(d_val))) if abs(d_val - round(d_val)) < 0.01 else str(round(d_val, 2))
+                        elif dims.get("width_cm") is not None:
+                            result[cfo.field_id] = _fmt_dim(dims["width_cm"])
                     elif ("довжин" in lbl_low or "длин" in lbl_low) and dims.get("length_cm") is not None:
                         result[cfo.field_id] = _fmt_dim(dims["length_cm"])
                     elif "ширин" in lbl_low and dims.get("width_cm") is not None:
