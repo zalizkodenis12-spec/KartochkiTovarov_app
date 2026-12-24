@@ -10,8 +10,10 @@ import asyncio
 import hashlib
 import io
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -23,6 +25,10 @@ from backend.models import FieldFillSettings
 
 _BANNED_URL_SUBSTRINGS = (
     "watermark",
+    "wm_",
+    "/wm/",
+    "_wm.",
+    "stamped",
     "logo",
     "banner",
     "sprite",
@@ -34,6 +40,9 @@ _BANNED_URL_SUBSTRINGS = (
     "1x1",
     "pixel",
     "spacer",
+    "badge",
+    "sticker",
+    "promo_label",
 )
 
 _IMAGE_HTTP_HEADERS = {
@@ -282,6 +291,20 @@ _BANNED_SEARCH_DOMAINS = (
     "freepik.com",
     "alamy.com",
     "gettyimages.com",
+    "bigstockphoto.com",
+    "canstockphoto.com",
+    "pond5.com",
+    "stock.adobe.com",
+    "megapixl.com",
+    "colourbox.com",
+    "yayimages.com",
+    "agefotostock.com",
+    "olxcdn.com",
+    "olx.ua",
+    "shafa.ua",
+    "ria.com",
+    "avito.ru",
+    "kufar.by",
     "wikipedia.org",
     "wikimedia.org",
     "youtube.com",
@@ -305,12 +328,14 @@ _SEARCH_STOPWORDS = {
 def _extract_query_tokens(text: str) -> list[str]:
     raw = re.findall(r"[a-zа-яіїєґё0-9]{2,}", (text or "").lower())
     out: list[str] = []
-    for tok in raw:
+    for idx, tok in enumerate(raw):
         if tok in _SEARCH_STOPWORDS:
             continue
-        # Ignore bare 1-2 digit numbers; keep model numbers like 356m, 3x3, iphone15
+        # Keep 1-2 digit generation numbers right after a Latin brand/model token (e.g. 'iphone 18', 'xiaomi 18', 'pixel 9')!
         if tok.isdigit() and len(tok) <= 2:
-            continue
+            prev_tok = raw[idx - 1] if idx > 0 else ""
+            if not (prev_tok and re.fullmatch(r"[a-z]{2,}", prev_tok)):
+                continue
         if tok not in out:
             out.append(tok)
     return out
@@ -392,36 +417,126 @@ def _extract_model_tokens(text: str, sku: str = "") -> tuple[list[str], list[str
     return model_tokens, general_tokens
 
 
-def score_exact_product_match(query: str, candidate_text: str, sku: str = "") -> int:
-    """
-    Strict model-aware scorer:
-      - Heavy reward (+12) for exact model codes & qualifiers (e.g. '356m', 'lite', '20000mah', 'pro')
-      - Penalty (-18) for conflicting qualifiers (e.g. 'Monster Go' / 'MG356' / 'Pro' when query asks for 'Lite')
-      - Penalty (-100) for Microsoft/Office traps or missing critical alphanumeric model codes
-    """
-    q_tokens = _extract_query_tokens(f"{query} {sku}")
-    base_rel = _relevance_score(q_tokens, candidate_text)
-    if base_rel <= 0:
-        return base_rel
+_GENERIC_LATIN_WORDS = {
+    "pro", "max", "plus", "ultra", "mini", "air", "lite", "new", "white", "black",
+    "silver", "gold", "blue", "red", "green", "pink", "gray", "grey", "orange",
+    "beige", "purple", "yellow", "brown", "titanium", "cosmic", "midnight", "starlight",
+    "gb", "tb", "mb", "mah", "usb", "nfc", "qr", "led", "rgb", "hd", "fhd", "uhd",
+    "smart", "auto", "home", "studio", "stand", "photo", "case", "cover", "glass",
+    "cable", "charger", "edition", "limited", "original", "official", "type", "set",
+}
 
+
+def _extract_brand_and_gen_anchors(query: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """
+    Extracts primary brand/model Latin anchors (e.g. 'xiaomi', 'iphone', 'apple', 'samsung', 'dyson')
+    and brand+generation pairs (e.g. ('xiaomi', '18'), ('iphone', '18'), ('galaxy', '25')).
+    """
+    raw = re.findall(r"[a-zа-яіїєґё0-9]+", (query or "").lower())
+    anchors: list[str] = []
+    gen_pairs: list[tuple[str, str]] = []
+    for i, tok in enumerate(raw):
+        if re.fullmatch(r"[a-z]{3,}", tok) and tok not in _GENERIC_LATIN_WORDS and tok not in _SEARCH_STOPWORDS:
+            if tok not in anchors:
+                anchors.append(tok)
+            if i + 1 < len(raw) and re.fullmatch(r"\d{1,2}[a-z]?", raw[i + 1]):
+                gen_pairs.append((tok, raw[i + 1]))
+    return anchors, gen_pairs
+
+
+def score_exact_product_match(
+    query: str,
+    candidate_text: str,
+    sku: str = "",
+    candidate_title: str = "",
+) -> int:
+    """
+    Strict brand + model + SKU identity scorer:
+      - NEVER awards free SKU points from a fabricated URL if the candidate title is a different product!
+      - HARD BRAND/CORE-NOUN GATE: if query specifies a brand/model (e.g. 'xiaomi', 'iphone', 'apple'),
+        and the candidate title contains NONE of those brand/model anchors -> INSTANTLY returns -100!
+      - Penalizes conflicting model generation numbers (e.g. iPhone 18 vs iPhone 15, Xiaomi 18 vs Xiaomi 14)
+        and accessory traps (e.g. 'чохол' / 'скло' / 'кабель' when query asks for a phone!).
+    """
+    # Strip raw URLs when checking title identity so fabricated Rozetka /p<sku>/ URLs NEVER fake a match!
+    title_only = (candidate_title or re.sub(r"https?://\S+", " ", candidate_text or "")).strip().lower()
     low = (candidate_text or "").lower()
+
+    q_tokens = _extract_query_tokens(query)
+    base_rel = _relevance_score(q_tokens, title_only)
+    if base_rel <= 0:
+        return -100
+
+    # HARD BRAND/MODEL ANCHOR GATE: if user asked for Xiaomi / iPhone / Dyson / Tefal etc.,
+    # the donor's ACTUAL TITLE MUST contain at least one primary brand/model anchor!
+    brand_anchors, gen_pairs = _extract_brand_and_gen_anchors(query)
+    if brand_anchors:
+        matched_anchors = [
+            a for a in brand_anchors
+            if re.search(rf"(?<![a-z]){re.escape(a)}(?![a-z])", title_only)
+        ]
+        if not matched_anchors:
+            return -100
+
+    # HARD ACCESSORY-VS-DEVICE GATE: if user asked for a phone/laptop/tablet, reject cases/glass/cables!
+    q_low_full = f"{query} {sku}".lower()
+    is_phone_query = bool(re.search(r"(смартфон|мобільн\w*\s+телефон|iphone|xiaomi|samsung\s+galaxy|redmi|poco|pixel)", q_low_full))
+    asks_accessory = bool(re.search(r"(чохол|чехол|скло|стекло|плівк|пленк|кабел|зарядк|адаптер|тримач|держател|ремінець|накладк|бампер|кейс|case|cover|glass)", q_low_full))
+    if is_phone_query and not asks_accessory:
+        if re.search(r"(чохол|чехол|захисн\w*\s+скл|защитн\w*\s+стекл|плівк|пленк|накладк|бампер|тримач|держател|кабел|шнур|адаптер|блок\s+живлен|\bcase\b|\bcover\b|\bglass\b|фон\s+з\s+тримач|photo\s+studio|background)", title_only):
+            return -100
+
+    # HARD GENERATION NUMBER CHECK (e.g. 'xiaomi 18' vs 'xiaomi 14', 'iphone 18' vs 'iphone 15')
+    gen_score_delta = 0
+    for b_tok, g_num in gen_pairs:
+        if re.search(rf"(?<![a-z]){re.escape(b_tok)}\s+{re.escape(g_num)}(?![a-z0-9])", title_only):
+            gen_score_delta += 18
+        else:
+            # Check if candidate has the same brand followed by a DIFFERENT generation number!
+            m_other_gen = re.search(rf"(?<![a-z]){re.escape(b_tok)}\s+(\d{{1,2}}[a-z]?)(?![a-z0-9])", title_only)
+            if m_other_gen and m_other_gen.group(1) != g_num:
+                return -80
+            gen_score_delta -= 18
+
     # STRICT SKU/ARTICLE GUARD: when user explicitly provides a SKU/article (>=3 chars),
-    # the candidate MUST contain that exact normalized SKU — never grab a different model!
+    # check against candidate_text (title + scraped sku), NEVER rewarding fabricated URL alone!
     sku_clean = (sku or "").strip().lower()
+    sku_bonus = 0
     if len(sku_clean) >= 3:
         sku_norm = re.sub(r"[\s\-_/]+", "", sku_clean)
         cand_norm = re.sub(r"[\s\-_/]+", "", low)
+        title_norm = re.sub(r"[\s\-_/]+", "", title_only)
         if sku_norm and sku_norm not in cand_norm:
             return -50
+        if sku_norm and sku_norm in title_norm:
+            sku_bonus = 30
+        elif sku_norm and sku_norm in cand_norm:
+            sku_bonus = 12
 
-    model_tokens, general_tokens = _extract_model_tokens(query, sku)
-    score = 50 if (len(sku_clean) >= 3) else 0
+    # Normalize spaced capacity/RAM tokens so "256 GB" matches "256GB" identically!
+    def _norm_caps(s: str) -> str:
+        return re.sub(r"\b(\d{1,5})\s+(gb|tb|mb|mah|гб|тб|мб|маг|w|вт|mm|мм|cm|см)\b", r"\1\2", s, flags=re.I)
+
+    title_only_norm = _norm_caps(title_only)
+    query_norm = _norm_caps(query)
+    model_tokens, general_tokens = _extract_model_tokens(query_norm, "")
+    score = sku_bonus + gen_score_delta
+
+    # Reward exact MPN / manufacturer model code (e.g. MJXP4AF/A, 2611FPNFAG, KO2608) strongly!
+    for mpn_m in re.finditer(r"\b([A-Za-z0-9]{4,}(?:/[A-Za-z0-9]{1,4}|-[A-Za-z0-9]{2,}))\b|\b((?=.*\d)(?=.*[A-Za-z])[A-Za-z0-9]{6,})\b", query):
+        mpn_tok = (mpn_m.group(1) or mpn_m.group(2) or "").lower()
+        if not mpn_tok or re.fullmatch(r"\d+(?:gb|tb|mb|mah)", mpn_tok):
+            continue
+        if mpn_tok in title_only:
+            score += 32
+        elif mpn_tok.split("/")[0] in title_only:
+            score += 14
 
     for mt in model_tokens:
         # Strict word-boundary check for alphanumeric model codes so 'mg356' does NOT falsely match '356m'!
-        if re.search(rf"(?<![a-z0-9]){re.escape(mt)}(?![a-z0-9])", low):
+        if re.search(rf"(?<![a-z0-9]){re.escape(mt)}(?![a-z0-9])", title_only_norm):
             score += 14
-        elif len(mt) >= 4 and mt in low:
+        elif len(mt) >= 4 and mt in title_only_norm:
             score += 6
         else:
             # Missing an explicit alphanumeric model code (e.g. '356m' or '20000mah') is a strong penalty!
@@ -432,12 +547,12 @@ def score_exact_product_match(query: str, candidate_text: str, sku: str = "") ->
 
     for gt in general_tokens:
         stem = gt[:5] if len(gt) >= 6 else gt
-        if gt in low or (len(stem) >= 4 and stem in low):
+        if gt in title_only_norm or (len(stem) >= 4 and stem in title_only_norm):
             score += 2
 
     # Penalize conflicting capacity/size numbers (e.g. 10000mAh when query asks for 20000mAh, or 128GB vs 256GB)
-    q_caps = set(re.findall(r"\b(\d{3,5}\s*(?:mah|gb|tb|w|вт|гб|мг))\b", f"{query} {sku}".lower()))
-    c_caps = set(re.findall(r"\b(\d{3,5}\s*(?:mah|gb|tb|w|вт|гб|мг))\b", low))
+    q_caps = set(re.findall(r"\b(\d{2,5}(?:mah|gb|tb|w|вт|гб|мг))\b", _norm_caps(f"{query} {sku}".lower())))
+    c_caps = set(re.findall(r"\b(\d{2,5}(?:mah|gb|tb|w|вт|гб|мг))\b", title_only_norm))
     if q_caps and c_caps and not (q_caps & c_caps):
         score -= 25
 
@@ -446,32 +561,34 @@ def score_exact_product_match(query: str, candidate_text: str, sku: str = "") ->
     for grp_a, grp_b in _CONFLICTING_QUALIFIER_PAIRS:
         if q_set & grp_a:
             for conflict_word in grp_b:
-                if conflict_word not in q_set and re.search(rf"(?<![a-z]){conflict_word}(?![a-z])", low):
+                if conflict_word not in q_set and re.search(rf"(?<![a-z]){conflict_word}(?![a-z])", title_only_norm):
                     score -= 16
 
-    # Penalize conflicting color variants (e.g. 'White' when query asks for 'Black')
+    # Penalize conflicting color variants (e.g. 'Burgundy' when query asks for 'Silver', 'White' when 'Black')
     _COLOR_GROUPS = (
-        ("black", "чорн", "черн"),
-        ("white", "біл", "бел"),
+        ("black", "чорн", "черн", "midnight", "obsidian", "graphite", "графіт"),
+        ("white", "біл", "бел", "starlight", "pearl"),
         ("red", "червон", "красн"),
-        ("blue", "синій", "синя", "сине", "синий", "голуб", "блакит"),
-        ("green", "зелен"),
-        ("pink", "рожев", "розов"),
+        ("burgundy", "бордов", "вишнев", "wine", "maroon"),
+        ("orange", "помаранчев", "оранжев", "coral", "корал", "cosmic orange"),
+        ("blue", "синій", "синя", "сине", "синий", "голуб", "блакит", "ultramarine", "navy", "teal"),
+        ("green", "зелен", "sage", "mint", "м'ят", "оливк"),
+        ("pink", "рожев", "розов", "rose"),
         ("yellow", "жовт", "желт"),
-        ("purple", "фіолет", "фиолет", "lilac", "бузк"),
-        ("beige", "беж"),
-        ("silver", "срібл", "серебр"),
+        ("purple", "фіолет", "фиолет", "lilac", "бузк", "lavender"),
+        ("beige", "беж", "sand", "desert"),
+        ("brown", "коричнев", "coffee", "кавов", "bronze"),
+        ("silver", "срібл", "серебр", "natural titanium"),
         ("gold", "золот"),
     )
-    q_low_full = f"{query} {sku}".lower()
     q_color_idxs = {i for i, grp in enumerate(_COLOR_GROUPS) if any(w in q_low_full for w in grp)}
     if q_color_idxs:
-        c_color_idxs = {i for i, grp in enumerate(_COLOR_GROUPS) if any(w in low for w in grp)}
+        c_color_idxs = {i for i, grp in enumerate(_COLOR_GROUPS) if any(w in title_only for w in grp)}
         if c_color_idxs and not (q_color_idxs & c_color_idxs):
-            score -= 18
+            score -= 26
 
     # Penalize replica/copy/used/markdown/defective listings unless the user explicitly searched for them
-    if re.search(r"(уцінк|уценк|дефект|неробоч|на\s+запчаст|\bб/?[ув]\b|вживан|пошкоджен|\(\s*rep\s*\)|репліка|реплика)", low, re.I):
+    if re.search(r"(уцінк|уценк|дефект|неробоч|на\s+запчаст|\bб/?[ув]\b|вживан|пошкоджен|\(\s*rep\s*\)|репліка|реплика)", title_only, re.I):
         if not re.search(r"(уцінк|уценк|б/?[ув]|вживан|used|rep|репліка|реплика)", q_low_full, re.I):
             score -= 22
 
@@ -519,8 +636,8 @@ async def _search_prom_direct(query: str, sku: str = "", max_urls: int = 5) -> l
                     if len(title_txt) < 4:
                         title_txt = re.sub(r"^[pm]-?\d+-|\.html$", "", base_u.rsplit("/", 1)[-1]).replace("-", " ")
                     seen.add(base_u)
-                    sc = score_exact_product_match(query, f"{title_txt} {base_u}", sku=sku)
-                    if sc > 0:
+                    sc = score_exact_product_match(query, f"{title_txt} {base_u}", sku=sku, candidate_title=title_txt)
+                    if sc >= 8:
                         candidates.append((sc, -idx, u))
                     idx += 1
                 if candidates:
@@ -642,10 +759,15 @@ async def search_product_donor_urls(
 
     # Pass 1: Strict exact SKU match (if SKU provided)
     out = await _run_search(sku)
-    # Pass 2 (LAST-RESORT FALLBACK ONLY): if exact SKU yielded 0 results anywhere, search same exact product/model without SKU!
-    if not out and sku and len(sku.strip()) >= 3:
-        out = await _run_search("")
-    return out
+    # Pass 2: If exact SKU yielded 0 results OR ONLY a speculative Rozetka probe URL (no Prom/Web hits),
+    # ALSO search by exact product title + MPN without the store SKU so we find real Prom/Web pages!
+    only_speculative_rozetka = bool(out) and all("rozetka.com.ua/ua/" in u for u in out) and len(out) <= 1
+    if (not out or only_speculative_rozetka) and sku and len(sku.strip()) >= 3:
+        extra = await _run_search("")
+        for u in extra:
+            if u not in out:
+                out.append(u)
+    return out[:max_urls]
 
 
 def _search_ddgs_sync(query: str, max_results: int, research_source: str = "auto") -> list[str]:
@@ -676,7 +798,7 @@ def _search_ddgs_sync(query: str, max_results: int, research_source: str = "auto
                 continue
             if _is_banned_domain(u) or (src_url and _is_banned_domain(src_url)):
                 continue
-            sc = _relevance_score(q_tokens, f"{title} {u} {src_url}")
+            sc = score_exact_product_match(clean_q, f"{title} {u} {src_url}", sku="", candidate_title=title or u)
             if sc <= 0:
                 continue
             if any(dom in (u + " " + src_url).lower() for dom in ("rozetka.com.ua", "prom.ua", "content.rozetka", "images.prom.ua")):
@@ -694,9 +816,13 @@ async def prepare_product_images(
     product_key: str = "",
     allow_local_for_tests: bool = False,
     search_enabled: bool = True,
+    vision_auditor: Callable[[str, list[bytes]], Awaitable[list[dict[str, Any]] | None]] | None = None,
+    product_title: str = "",
 ) -> tuple[list[str], list[str]]:
     """
-    Prepare validated, deduplicated, normalized product photos.
+    Prepare validated, deduplicated, watermark-free, product-matched studio photos.
+    Uses optional `vision_auditor` (Gemini 3.8 Flash Vision) to HARD-REJECT any watermarked,
+    store-logo-stamped, or wrong-product photo!
     Returns (local_file_paths, remote_image_urls).
     """
     if settings.max_photos <= 0 or not settings.fill_photos:
@@ -808,6 +934,7 @@ async def prepare_product_images(
                 )
                 simplified = re.sub(r"\([^)]{3,30}\)", " ", simplified)
                 simplified = re.sub(r"\b[A-Z0-9]{4,}[-/][A-Z0-9]{1,}\b", " ", simplified)
+                simplified = re.sub(r"\b\d{6,12}\b", " ", simplified)
                 simplified = re.sub(r"\s+", " ", simplified).strip()
                 if simplified and simplified.lower() != clean_query.lower() and len(simplified) >= 4:
                     try:
@@ -824,9 +951,88 @@ async def prepare_product_images(
                             break
                         await _try_candidate(ddg_url)
 
-        # Rank: pure studio white background (>=0.78) FIRST, then higher white_score, preserving original order for ties
-        collected.sort(key=lambda c: (0 if c[0] else 1, -round(c[1], 1), c[2]))
-        for idx, (_is_w, _wscore, _oidx, jpeg_bytes, is_remote, src) in enumerate(collected[: settings.max_photos], start=1):
+        # Layer 3 — ZERO-TOLERANCE VISION WATERMARK & WRONG-PRODUCT AUDIT!
+        # Inspects downloaded candidates in ONE fast Gemini Vision call:
+        #   - ANY photo with watermark / store logo / promo badge -> HARD REJECTED!
+        #   - ANY photo showing a different product (cats, studio backdrop, case, wrong model) -> HARD REJECTED!
+        #   - If too few clean photos survive, fetches fresh studio white-bg photos & audits those too!
+        audit_label = (product_title or clean_query or "").strip()
+
+        async def _run_vision_filter(
+            items: list[tuple[bool, float, int, bytes, bool, str]],
+        ) -> list[tuple[bool, float, int, bytes, bool, str]]:
+            if not items or vision_auditor is None or not audit_label:
+                return items
+            try:
+                verdicts = await vision_auditor(audit_label, [c[3] for c in items])
+            except Exception:
+                return items
+            if not verdicts or not isinstance(verdicts, list):
+                return items
+            by_idx = {
+                int(v["index"]): v
+                for v in verdicts
+                if isinstance(v, dict) and str(v.get("index", "")).isdigit()
+            }
+            clean_out: list[tuple[bool, float, int, bytes, bool, str]] = []
+            for idx_i, tup in enumerate(items):
+                v = by_idx.get(idx_i)
+                if not v:
+                    continue
+                if bool(v.get("has_watermark")):
+                    continue  # ZERO TOLERANCE for watermarks/logos/stamps!
+                if v.get("matches_product") is False:
+                    continue  # ZERO TOLERANCE for wrong product photos!
+                is_clean_white = bool(v.get("clean_white_bg")) or tup[0]
+                boosted_w = max(tup[1], 0.92) if bool(v.get("clean_white_bg")) else tup[1]
+                clean_out.append((is_clean_white, boosted_w, tup[2], tup[3], tup[4], tup[5]))
+            return clean_out
+
+        verified = await _run_vision_filter(collected)
+
+        # Automatic clean studio-white retry if watermark/relevance filter rejected candidates
+        if (
+            vision_auditor is not None
+            and len(verified) < min_desired
+            and settings.auto_search_photos_if_missing
+            and search_enabled
+            and audit_label
+        ):
+            retry_q = re.sub(
+                r"^(?:мобільний\s+телефон|смартфон|ноутбук|планшет|телевізор|навушники)\s+",
+                "",
+                audit_label,
+                flags=re.IGNORECASE,
+            )
+            retry_q = re.sub(r"\([^)]{3,30}\)", " ", retry_q)
+            retry_q = re.sub(r"\b[A-Z0-9]{4,}[-/][A-Z0-9]{1,}\b", " ", retry_q)
+            retry_q = re.sub(r"\b\d{6,12}\b", " ", retry_q)
+            retry_q = re.sub(r"\s+", " ", retry_q).strip()
+            if retry_q:
+                try:
+                    studio_urls = await asyncio.to_thread(
+                        _search_ddgs_sync,
+                        f"{retry_q} official product photo white background",
+                        settings.max_photos + 8,
+                        "web",
+                    )
+                except Exception:
+                    studio_urls = []
+                extra_pool: list[tuple[bool, float, int, bytes, bool, str]] = []
+                orig_collected = collected
+                collected = extra_pool
+                for su in studio_urls:
+                    if len(extra_pool) >= max(6, settings.max_photos + 2):
+                        break
+                    await _try_candidate(su)
+                collected = orig_collected
+                if extra_pool:
+                    verified_extra = await _run_vision_filter(extra_pool)
+                    verified.extend(verified_extra)
+
+        # Rank: pure studio white background FIRST, then higher white_score, preserving original order for ties
+        verified.sort(key=lambda c: (0 if c[0] else 1, -round(c[1], 1), c[2]))
+        for idx, (_is_w, _wscore, _oidx, jpeg_bytes, is_remote, src) in enumerate(verified[: settings.max_photos], start=1):
             out_file = target_folder / f"img_{idx:02d}.jpg"
             await asyncio.to_thread(out_file.write_bytes, jpeg_bytes)
             local_file_paths.append(str(out_file.resolve()))

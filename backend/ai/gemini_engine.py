@@ -1435,7 +1435,7 @@ class GeminiCardEngine:
         raise last_exc or RuntimeError("Gemini request failed")
 
     async def _request_json_with_rotation(
-        self, prompt: str, timeout_sec: float = 25.0
+        self, prompt: Any, timeout_sec: float = 25.0
     ) -> dict[str, Any] | None:
         """
         Attempts prompt across active keys in the pool.
@@ -1473,6 +1473,61 @@ class GeminiCardEngine:
                 cd = 45.0 if _is_quota_or_rate_error(exc) else 4.0
                 self._record_failure(key_id, cooldown_sec=cd, err_msg=str(exc))
                 continue
+
+    async def audit_product_photos_vision(
+        self,
+        product_title: str,
+        jpeg_bytes_list: list[bytes],
+    ) -> list[dict[str, Any]] | None:
+        """
+        Ultra-fast single-call Gemini Vision audit of up to 8 candidate product photos:
+          - STRICT ZERO TOLERANCE for watermarks, store logos, website URLs, phone numbers, promo badges (+5%, АКЦІЯ, ХІТ).
+          - STRICT product identity verification (rejects wrong products, cats, studio backdrops, cases when user asked for phone).
+          - Flags pure white studio background (`clean_white_bg`) for priority ordering.
+        """
+        if not jpeg_bytes_list or not product_title.strip() or not self._get_candidate_keys():
+            return None
+        try:
+            import io as _io
+            from PIL import Image as _PILImage
+            from google.genai import types as _gtypes
+        except Exception:
+            return None
+
+        batch = jpeg_bytes_list[:8]
+        parts: list[Any] = [
+            (
+                "Ти суворий інспектор якості фото товарів для маркетплейсів Prom.ua / Rozetka.\n"
+                f"Цільовий товар: «{product_title.strip()}»\n\n"
+                f"Оціни КОЖНЕ з {len(batch)} зображень (індекси 0..{len(batch) - 1}) за 3 СУВОРИМИ критеріями:\n"
+                "1) `matches_product` (true/false): чи на фото зображений САМЕ ЦЕЙ товар (правильний тип, бренд, модель, колір)? "
+                "Став false для сторонніх предметів, котиків, фонів, коробок без товару, чохлів/скла коли товар — смартфон, або зовсім іншої моделі!\n"
+                "2) `has_watermark` (true/false): НУЛЬОВА ТОЛЕРАНТНІСТЬ! Став TRUE, якщо на фото є БУДЬ-ЯКИЙ водяний знак "
+                "(напівпрозорий текст/логотип по центру чи на фоні, логотип магазину в кутку, адреса сайту .ua/.com, номер телефону, "
+                "стікер/плашка «АКЦІЯ», «ХІТ», «ТОП», «+5%», «НОВИНКА», чужий бренд магазину на кшталт Rozetka/Allo/Comfy/Foxtrot/Prom/OLX/Shafa)!\n"
+                "3) `clean_white_bg` (true/false): чи це чисте студійне фото на білому/світлому фоні без сторонніх написів?\n\n"
+                'Поверни ТІЛЬКИ JSON: {"photos": [{"index": 0, "matches_product": true, "has_watermark": false, "clean_white_bg": true}]}'
+            )
+        ]
+
+        for idx, raw_jpg in enumerate(batch):
+            thumb_bytes = raw_jpg
+            try:
+                with _PILImage.open(_io.BytesIO(raw_jpg)) as im:
+                    im = im.convert("RGB")
+                    im.thumbnail((448, 448), _PILImage.Resampling.BILINEAR)
+                    buf = _io.BytesIO()
+                    im.save(buf, format="JPEG", quality=78)
+                    thumb_bytes = buf.getvalue()
+            except Exception:
+                pass
+            parts.append(f"PHOTO_{idx}:")
+            parts.append(_gtypes.Part.from_bytes(data=thumb_bytes, mime_type="image/jpeg"))
+
+        res = await self._request_json_with_rotation(parts, timeout_sec=18.0)
+        if isinstance(res, dict) and isinstance(res.get("photos"), list):
+            return res["photos"]
+        return None
 
     async def _request_text_with_rotation(
         self, prompt: str, timeout_sec: float = 10.0
@@ -2210,6 +2265,7 @@ class GeminiCardEngine:
 
         return (
             f"Ти SEO-редактор українських маркетплейсів ({marketplace.upper()}).\n"
+            f"ЗАЛІЗНЕ ПРАВИЛО: генеруй картку СТРОГО для товару із поля «Назва» нижче — НІКОЛИ не підміняй його на інший товар!\n"
             f"Сирі дані товару:\n"
             f"- Назва: {raw.raw_title}\n"
             f"- Бренд: {raw.brand}\n"

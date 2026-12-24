@@ -28,15 +28,26 @@ except Exception:
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'|;]+", re.IGNORECASE)
 
+# Strict left Unicode word boundary + explicit separator after keyword so words like
+# "Смартфон" ("см+арт+фон") or "Картка" ("к+арт+ка") NEVER trigger false SKU extraction!
 _INLINE_SKU_RE = re.compile(
-    r"(?:\(\s*)?(?:арт(?:икул)?\.?|sku|код(?:\s+товару)?|vendor\s*code)\s*[:#№\-]?\s*"
+    r"(?:\(\s*)?(?<![A-Za-zА-Яа-яІіЇїЄєҐґ0-9])(?:артикул|арт\.?|sku|код(?:\s+товар[уа])?|vendor\s*code)"
+    r"(?:\s*[:#№\-]\s*|\s+)"
     r"([A-Za-zА-Яа-яІіЇїЄєҐґ0-9][A-Za-zА-Яа-яІіЇїЄєҐґ0-9._/\-]{1,45})(?:\s*\))?",
+    re.IGNORECASE,
+)
+
+_INLINE_LABELED_PRICE_RE = re.compile(
+    r"(?<![A-Za-zА-Яа-яІіЇїЄєҐґ0-9])(?:ціна|цена|price)\s*[:=\-]\s*"
+    r"(?P<sym_pre>[\$€₴])?\s*"
+    r"(?P<val>\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*"
+    r"(?P<cur_post>грн\.?|uah|₴|usd|\$|eur|€|pln|zł)?(?![A-Za-zА-Яа-яІіЇїЄєҐґ0-9])",
     re.IGNORECASE,
 )
 
 _INLINE_PRICE_WITH_CURRENCY_RE = re.compile(
     r"(?:(?P<sym_pre>[\$€₴])\s*(?P<val1>\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?))"
-    r"|(?:(?<![\d])(?P<val2>\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?P<cur_post>грн\.?|uah|₴|usd|\$|eur|€|pln|zł)(?![A-Za-zА-Яа-яІіЇїЄєҐґ]))",
+    r"|(?:(?<![A-Za-zА-Яа-яІіЇїЄєҐґ0-9\-/])(?P<val2>\d{1,3}(?:[\s\u00a0]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s*(?P<cur_post>грн\.?|uah|₴|usd|\$|eur|€|pln|zł)(?![A-Za-zА-Яа-яІіЇїЄєҐґ]))",
     re.IGNORECASE,
 )
 
@@ -574,14 +585,23 @@ def _parse_freeform_line(line: str) -> RawProductInput | None:
 
     raw_price: float | None = None
     currency = "UAH"
-    m_price = _INLINE_PRICE_WITH_CURRENCY_RE.search(working)
-    if m_price:
-        val_raw = m_price.group("val1") or m_price.group("val2") or ""
-        val = _parse_number_str(val_raw)
+    m_labeled_price = _INLINE_LABELED_PRICE_RE.search(working)
+    if m_labeled_price:
+        val = _parse_number_str(m_labeled_price.group("val") or "")
         if val is not None:
             raw_price = val
-            currency = _detect_currency(m_price.group(0), default="UAH")
-            working = (working[:m_price.start()] + " " + working[m_price.end():]).strip()
+            currency = _detect_currency(m_labeled_price.group(0), default="UAH")
+            working = (working[:m_labeled_price.start()] + " " + working[m_labeled_price.end():]).strip()
+
+    if raw_price is None:
+        m_price = _INLINE_PRICE_WITH_CURRENCY_RE.search(working)
+        if m_price:
+            val_raw = m_price.group("val1") or m_price.group("val2") or ""
+            val = _parse_number_str(val_raw)
+            if val is not None:
+                raw_price = val
+                currency = _detect_currency(m_price.group(0), default="UAH")
+                working = (working[:m_price.start()] + " " + working[m_price.end():]).strip()
 
     working = re.sub(r"\(\s*\)", "", working)
     working = re.sub(r"\s{2,}", " ", working).strip(" -–—|,;")

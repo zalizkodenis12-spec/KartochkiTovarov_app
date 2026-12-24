@@ -376,16 +376,18 @@ class BatchOrchestrator:
                                     continue
                                 sc_match = score_exact_product_match(
                                     raw_input.raw_title,
-                                    f"{scraped_web.raw_title} {cand_url} {scraped_web.sku}",
+                                    f"{scraped_web.raw_title} {scraped_web.sku}",
                                     sku=raw_input.sku,
+                                    candidate_title=scraped_web.raw_title,
                                 )
                                 if sc_match == -50 and raw_input.sku:
                                     sc_fb = score_exact_product_match(
                                         raw_input.raw_title,
-                                        f"{scraped_web.raw_title} {cand_url}",
+                                        scraped_web.raw_title,
                                         sku="",
+                                        candidate_title=scraped_web.raw_title,
                                     )
-                                    if sc_fb >= 6:
+                                    if sc_fb >= 12:
                                         sc_match = min(sc_fb, 18)
                                 if sc_match > best_scraped_score:
                                     best_scraped_score = sc_match
@@ -393,7 +395,7 @@ class BatchOrchestrator:
                                     best_scraped_url = cand_url
                                 # Stop early when we have an exact match with photos and real price
                                 if (
-                                    sc_match >= 20
+                                    sc_match >= 22
                                     and len(scraped_web.raw_images) >= 2
                                     and scraped_web.raw_price is not None
                                     and float(scraped_web.raw_price) > 0
@@ -402,7 +404,7 @@ class BatchOrchestrator:
                             except Exception:
                                 continue
 
-                        if best_scraped is not None and best_scraped_score >= 4:
+                        if best_scraped is not None and best_scraped_score >= 12:
                             raw_input.donor_url = best_scraped_url
                             already_scraped_url = best_scraped_url
                             raw_input.sku = raw_input.sku or best_scraped.sku
@@ -410,8 +412,6 @@ class BatchOrchestrator:
                             if not raw_input.raw_price or float(raw_input.raw_price) <= 0:
                                 if best_scraped.raw_price is not None and float(best_scraped.raw_price) > 0:
                                     raw_input.raw_price = float(best_scraped.raw_price)
-                                elif fallback_donor_price is not None:
-                                    raw_input.raw_price = fallback_donor_price
                             raw_input.raw_category = raw_input.raw_category or best_scraped.raw_category
                             raw_input.raw_description = raw_input.raw_description or best_scraped.raw_description
                             raw_input.brand = raw_input.brand or best_scraped.brand
@@ -428,6 +428,12 @@ class BatchOrchestrator:
                             self.db.add_batch_log(
                                 batch_id,
                                 f"[#{t_seq}] Знайдено точний товар ({settings.research_source}, збіг {best_scraped_score}): {best_scraped.raw_title[:60]} (фото: {len(raw_input.raw_images)}, характ.: {len(raw_input.raw_specs)}{price_note})",
+                                "info",
+                            )
+                        else:
+                            self.db.add_batch_log(
+                                batch_id,
+                                f"[#{t_seq}] Точного донора не знайдено — генерую картку та шукаю чисті студійні фото напряму для «{raw_input.raw_title[:60]}».",
                                 "info",
                             )
                     except Exception:
@@ -494,11 +500,13 @@ class BatchOrchestrator:
                     # prepare_product_images ONLY runs DuckDuckGo fallback if <2 raw_images actually downloaded!
                     return await prepare_product_images(
                         raw_images=raw_input.raw_images,
-                        search_query=f"{raw_input.raw_title} {raw_input.sku}".strip(),
+                        search_query=raw_input.raw_title.strip(),
                         settings=settings,
                         product_key=f"b{batch_id}_p{t_pid}",
                         allow_local_for_tests=allow_local_img,
                         search_enabled=not is_sandbox,
+                        vision_auditor=gemini_engine.audit_product_photos_vision if not is_sandbox else None,
+                        product_title=raw_input.raw_title.strip(),
                     )
 
                 (local_imgs, remote_imgs), card = await asyncio.gather(
