@@ -9536,8 +9536,36 @@
         }
 
         if (isSaved && currentErrors.length === 0) {
-          // If saved by redirecting from /new/ to /edit/12345/, also try clicking "Зберегти та закрити" once if still visible so item exits cleanly to list
-          if (/\/edit\/\d+/i.test(window.location.href || '') && /\/(new|create|add)/i.test(initialUrl)) {
+          // Prom.ua / Bigl STRICT 2-STEP FINAL SAVE:
+          // Step 1 (`Зберегти зміни`) ALREADY succeeded and saved the card ->
+          // Step 2: wait briefly for `/edit/<id>` to settle, then click `Зберегти, перейти до списку` to exit cleanly to the product list!
+          if (marketplace === 'prom' || marketplace === 'bigl') {
+            showHud(card.title_uk || 'Товар', '✓ Зміни збережено! Натискаю «Зберегти, перейти до списку»...', 'ok');
+            await sleep(900);
+            const saveAndListBtn = queryAllDeep('button, a, [role="button"]').find((el) => {
+              if (!isVisible(el) || !isButtonTrulyEnabled(el)) return false;
+              if (el.closest && el.closest('#__cartoapp_live_hud, aside, nav, [class*="sidebar" i]')) return false;
+              const t = (el.innerText || el.value || el.textContent || '').replace(/\s+/g, ' ').trim();
+              return /зберегти,?\s*перейти\s*до\s*списку|сохранить,?\s*перейти\s*к\s*списку/i.test(t);
+            });
+            if (saveAndListBtn) {
+              suppressBeforeUnload();
+              try {
+                __cartoAllowPageNavigation = true;
+                clickLikeHuman(saveAndListBtn);
+              } finally {
+                __cartoAllowPageNavigation = false;
+              }
+              const listWaitEnd = Date.now() + 3500;
+              while (Date.now() < listWaitEnd) {
+                await sleep(250);
+                await autoConfirmSaveModal();
+                if (/\/cms\/product\/?(\?.*)?$/i.test(window.location.href || '')) break;
+              }
+              filled.push('prom_save_and_list');
+            }
+          } else if (/\/edit\/\d+/i.test(window.location.href || '') && /\/(new|create|add)/i.test(initialUrl)) {
+            // Zakupka / other sites: if saved by redirecting from /new/ to /edit/12345/, click "Зберегти та закрити" if visible
             const closeBtn = findSubmitButton('publish');
             if (closeBtn && /закрити|закрыть|вийти|выйти/i.test((closeBtn.innerText || closeBtn.value || '').trim())) {
               suppressBeforeUnload();

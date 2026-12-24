@@ -185,7 +185,7 @@ class RunnerHub:
         marketplace: str,
         settings_payload: dict[str, Any],
         image_download_urls: list[str],
-        timeout_sec: float = 180.0,
+        timeout_sec: float = 600.0,
     ) -> dict[str, Any]:
         runner = self._runners.get(license_id)
         if not runner:

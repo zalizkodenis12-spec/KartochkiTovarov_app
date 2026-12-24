@@ -605,7 +605,7 @@ class BatchOrchestrator:
                                 af_timeout = (
                                     1800.0
                                     if (settings.specs_mode == "manual" or settings.save_mode == "fill_only_no_submit")
-                                    else 180.0
+                                    else 600.0
                                 )
                                 autofill_dict = await runner_hub.dispatch_autofill(
                                     license_id=license_id,
@@ -761,7 +761,11 @@ class BatchOrchestrator:
                     return
 
                 except Exception as item_exc:
-                    err_txt = str(item_exc)
+                    err_txt = str(item_exc).strip() or (
+                        "Перевищено ліміт часу очікування відповіді від Chrome-розширення (TimeoutError)."
+                        if isinstance(item_exc, asyncio.TimeoutError)
+                        else f"{type(item_exc).__name__}"
+                    )
                     self.db.update_product_progress(
                         product_id=pid,
                         batch_id=batch_id,
