@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CartoApp — Автозаповнення карток",
-  "version": "6.0.0",
-  "description": "CartoApp v6.0: ізольований автономний AI-Агент продавця (пошук логів, аудит двійників, масове і точкове редагування на Prom, Zakupka, Rozetka, OLX, Shafa, Horoshop) + стабільний автозаповнювач карток.",
+  "version": "6.1.0",
+  "description": "CartoApp v6.1: ізольований автономний AI-Агент продавця (пошук логів, аудит двійників, довантаження фото з точного джерела товару, масове і точкове редагування на Prom, Zakupka, Rozetka, OLX, Shafa, Horoshop) + стабільний автозаповнювач карток.",
   "permissions": [
     "tabs",
     "scripting",

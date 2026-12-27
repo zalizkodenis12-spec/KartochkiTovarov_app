@@ -1375,6 +1375,221 @@
     return { ok: true, url: window.location.href };
   }
 
+  // =========================================================================
+  // 4B. Live Photo Gallery Inspection & Multi-Marketplace Upload (`add` / `replace`)
+  // =========================================================================
+
+  function findPhotoSectionRoot() {
+    const headings = queryAllDeep('h1, h2, h3, h4, label, span, div, p');
+    for (const el of headings) {
+      if (!isVisible(el) || isOutsideMainForm(el) || el.children.length > 3) continue;
+      const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!t || t.length > 75) continue;
+      if (/^(зображення|фотографії|фото\s+товару|фото|изображения|фотографии)(\s*\(\d|\s*$)/i.test(t)) {
+        let anc = el.parentElement;
+        for (let d = 0; d < 6 && anc && anc !== document.body; d++) {
+          if (
+            anc.querySelector('input[type="file"], img') ||
+            /завантажте\s+файл|перетягніть\s+фото|додати\s+фото|загрузите\s+файл/i.test(anc.textContent || '')
+          ) {
+            return anc;
+          }
+          anc = anc.parentElement;
+        }
+      }
+    }
+    return null;
+  }
+
+  function getUploadedPhotoImages() {
+    const scope = findPhotoSectionRoot();
+    const imgs = scope
+      ? Array.from(scope.querySelectorAll('img'))
+      : queryAllDeep('img').filter((im) => !isOutsideMainForm(im) && !im.closest('header, nav, aside, .cke, .ck-editor'));
+    return imgs.filter((im) => {
+      if (!isVisible(im)) return false;
+      const src = String(im.getAttribute('src') || im.src || '').trim();
+      if (!src || /placeholder|no-?photo|sprite|icon|logo|\.svg(?:\?|$)/i.test(src)) return false;
+      const r = im.getBoundingClientRect();
+      return r.width >= 36 && r.height >= 36;
+    });
+  }
+
+  function countUploadedPhotos() {
+    const scope = findPhotoSectionRoot();
+    if (scope) {
+      const m = (scope.textContent || '').match(/(?:зображення|фотографії|фото|изображения)\s*\(\s*(\d+)\s*(?:з|из|\/)\s*\d+\s*\)/i);
+      const imgsLen = getUploadedPhotoImages().length;
+      if (m) return Math.max(parseInt(m[1], 10) || 0, imgsLen);
+      return imgsLen;
+    }
+    return getUploadedPhotoImages().length;
+  }
+
+  function getUploadedPhotoSrcs() {
+    return Array.from(
+      new Set(
+        getUploadedPhotoImages()
+          .map((im) => String(im.src || im.getAttribute('src') || '').trim())
+          .filter((s) => s.startsWith('http'))
+      )
+    ).slice(0, 15);
+  }
+
+  async function clearExistingPhotos() {
+    const scope = findPhotoSectionRoot();
+    if (!scope) return 0;
+    let removed = 0;
+    // 1. Check section-level trash icon (e.g. Prom `Зображення (3 з 10) [🗑]`)
+    const headerTrash = Array.from(scope.querySelectorAll('button, [role="button"], span')).find((b) => {
+      if (!isVisible(b)) return false;
+      const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.getAttribute('data-qaid') || ''} ${b.className || ''}`;
+      return /delete.?all|clear.?all|remove.?all|видалити\s+всі|удалить\s+все/i.test(meta);
+    });
+    if (headerTrash) {
+      agentClick(headerTrash, { allowNavigation: false });
+      await sleep(350);
+      await confirmModalIfOpen(true);
+      await sleep(300);
+      return 1;
+    }
+    // 2. Per-thumbnail remove/×/trash buttons inside photo block
+    for (let pass = 0; pass < 12; pass++) {
+      const imgs = getUploadedPhotoImages();
+      if (!imgs.length) break;
+      let clickedOne = false;
+      for (const im of imgs) {
+        const card = im.parentElement && im.parentElement.parentElement ? im.parentElement : im;
+        const delBtn = Array.from(card.querySelectorAll('button, [role="button"], a, span')).find((b) => {
+          if (b === im || !isVisible(b)) return false;
+          const t = (b.innerText || '').trim();
+          const meta = `${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.className || ''}`;
+          return /^[×✕x🗑]$/.test(t) || /remove|delete|trash|close|видал|удал/i.test(meta);
+        });
+        if (delBtn) {
+          agentClick(delBtn, { allowNavigation: false });
+          await sleep(180);
+          await confirmModalIfOpen(true);
+          removed++;
+          clickedOne = true;
+          break;
+        }
+      }
+      if (!clickedOne) break;
+    }
+    return removed;
+  }
+
+  async function uploadAgentPhotos(photosB64, photoMode = 'add', marketplace = 'universal') {
+    const list = Array.isArray(photosB64) ? photosB64.filter((p) => p && p.b64) : [];
+    if (!list.length) return { ok: false, photos_before: countUploadedPhotos(), photos_after: countUploadedPhotos(), uploaded_count: 0 };
+
+    const photosBefore = countUploadedPhotos();
+    if (String(photoMode || 'add').toLowerCase() === 'replace') {
+      showAgentHud('Заміна фото', 'Очищаю старі зображення...', 'info');
+      await clearExistingPhotos();
+      await sleep(300);
+    }
+
+    const baseCount = countUploadedPhotos();
+    showAgentHud('Завантаження фото', `Додаю ${list.length} верифікованих фото товару...`, 'info');
+
+    // Method 1: MAIN-world React/Prom uploader via background.js (handles React __reactProps$.onChange!)
+    let mainOk = false;
+    try {
+      const mResp = await askBackground({
+        type: 'UPLOAD_PHOTOS_MAIN_WORLD',
+        photos: list,
+      });
+      if (mResp && mResp.ok && Number(mResp.count || 0) > 0) {
+        mainOk = true;
+        await sleep(900);
+      }
+    } catch (_e) {}
+
+    // Method 2: Direct DOM <input type="file"> DataTransfer + Dropzone fallback (Zakupka, Rozetka, OLX, Shafa, Horoshop & Playwright!)
+    if (!mainOk || countUploadedPhotos() <= baseCount) {
+      const files = [];
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        try {
+          const bin = atob(p.b64 || '');
+          const bytes = new Uint8Array(bin.length);
+          for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+          files.push(new File([bytes], p.name || `photo_${i + 1}.jpg`, { type: p.mime || 'image/jpeg' }));
+        } catch (_fe) {}
+      }
+      if (files.length > 0) {
+        const scope = findPhotoSectionRoot();
+        const isBadInput = (inp) => {
+          if (!inp || inp.disabled) return true;
+          const acc = (inp.getAttribute('accept') || '').toLowerCase();
+          if (acc && !acc.includes('image') && !acc.includes('*') && /\.(csv|xls|xml|pdf|zip|doc|txt)/i.test(acc)) return true;
+          if (inp.closest && inp.closest('.cke, .ck-editor, .tox-tinymce, .ql-container, [class*="chat" i], [id*="chat" i]')) return true;
+          return false;
+        };
+        let inputs = scope
+          ? Array.from(scope.querySelectorAll('input[type="file"]')).filter((i) => !isBadInput(i))
+          : [];
+        if (!inputs.length) {
+          inputs = queryAllDeep('input[type="file"]').filter((i) => !isBadInput(i));
+        }
+
+        if (inputs.length > 0) {
+          const multiInp = inputs.find((i) => i.multiple) || inputs[0];
+          if (multiInp.multiple || files.length === 1 || inputs.length === 1) {
+            const dt = new DataTransfer();
+            for (const f of files) dt.items.add(f);
+            try {
+              Object.defineProperty(multiInp, 'files', { value: dt.files, configurable: true });
+            } catch (_e) {
+              try { multiInp.files = dt.files; } catch (_e2) {}
+            }
+            multiInp.dispatchEvent(new Event('input', { bubbles: true }));
+            multiInp.dispatchEvent(new Event('change', { bubbles: true }));
+            mainOk = true;
+          } else {
+            // Multiple single-file slots (e.g. OLX / Shafa slot inputs)
+            for (let k = 0; k < Math.min(files.length, inputs.length); k++) {
+              const dt = new DataTransfer();
+              dt.items.add(files[k]);
+              try { Object.defineProperty(inputs[k], 'files', { value: dt.files, configurable: true }); } catch (_e) { try { inputs[k].files = dt.files; } catch (_e2) {} }
+              inputs[k].dispatchEvent(new Event('input', { bubbles: true }));
+              inputs[k].dispatchEvent(new Event('change', { bubbles: true }));
+              await sleep(220);
+            }
+            mainOk = true;
+          }
+        } else if (scope) {
+          const dt = new DataTransfer();
+          for (const f of files) dt.items.add(f);
+          scope.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          scope.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          scope.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          mainOk = true;
+        }
+      }
+    }
+
+    // Wait up to 6s for marketplace thumbnails to render & stabilize
+    const deadline = Date.now() + 6000;
+    let photosAfter = countUploadedPhotos();
+    while (Date.now() < deadline) {
+      await sleep(350);
+      photosAfter = countUploadedPhotos();
+      if (photosAfter >= baseCount + list.length) break;
+    }
+
+    const addedDelta = Math.max(0, photosAfter - baseCount);
+    const ok = addedDelta > 0 || (mainOk && photosAfter > 0);
+    return {
+      ok,
+      photos_before: photosBefore,
+      photos_after: photosAfter,
+      uploaded_count: addedDelta || (ok ? list.length : 0),
+    };
+  }
+
   async function cmdInspectPage(payload) {
     if (payload.product_query && !payload._opened_product) {
       const found = await findAndOpenProduct(payload.product_query);
@@ -1392,6 +1607,9 @@
     const tRu = findTitleInput('ru');
     const dUk = findDescriptionEditor('uk');
     const pInp = findPriceInput();
+    const skuInp = queryAllDeep('input[type="text"], input:not([type])').find(
+      (el) => isVisible(el) && !isOutsideMainForm(el) && /(код\/артикул|артикул|\bsku\b|код\s+товар)/i.test(getFieldLabel(el))
+    );
     const readVal = (el) => (!el ? '' : el.tagName === 'IFRAME' ? ((el.contentDocument && el.contentDocument.body && el.contentDocument.body.innerText) || '') : el.isContentEditable ? (el.innerText || '') : (el.value || ''));
     const specs = [];
     const seenLbl = new Set();
@@ -1408,8 +1626,11 @@
       url: window.location.href,
       title_uk: readVal(tUk).trim(),
       title_ru: readVal(tRu).trim(),
+      sku: readVal(skuInp).trim(),
       description_uk_preview: readVal(dUk).trim().slice(0, 400),
       price: readVal(pInp).trim(),
+      photos_count: countUploadedPhotos(),
+      existing_photo_srcs: getUploadedPhotoSrcs(),
       fields_snapshot: specs,
     };
   }
@@ -1554,6 +1775,17 @@
       }
     }
 
+    // 9B. Upload verified exact-product photos (`add` or `replace`) if provided!
+    let photosBefore = null;
+    let photosAfter = null;
+    if (Array.isArray(payload.photos_b64) && payload.photos_b64.length > 0) {
+      const pRes = await uploadAgentPhotos(payload.photos_b64, ops.photo_mode || 'add', mp);
+      photosBefore = pRes.photos_before;
+      photosAfter = pRes.photos_after;
+      if (pRes.ok) applied.push(`photos_${ops.photo_mode || 'add'}=+${pRes.uploaded_count} (${photosBefore}->${photosAfter})`);
+      else failed.push('photos_upload');
+    }
+
     // 10. Scoped Vision fallback ONLY if something failed OR custom_goal was requested
     let visionHistory = [];
     if ((failed.length > 0 || ops.custom_goal) && !window.__cartoAppCancelled) {
@@ -1606,6 +1838,8 @@
       url: window.location.href,
       applied,
       failed,
+      photos_before: photosBefore,
+      photos_after: photosAfter,
       vision_steps: visionHistory,
       learned_count: compiledLessons.length,
     };

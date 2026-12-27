@@ -27,6 +27,10 @@ from .agent_knowledge import (
     get_marketplace_list_url,
     infer_marketplace_from_text,
 )
+from .agent_photo_finder import (
+    extract_product_donor_context,
+    find_exact_extra_photos_for_product,
+)
 
 if TYPE_CHECKING:
     from ..db import Database
@@ -263,6 +267,55 @@ def _build_tools() -> list[types.Tool]:
                         required=["targets_json"],
                     ),
                 ),
+                types.FunctionDeclaration(
+                    name="find_and_add_product_photos",
+                    description=(
+                        "Витягує точне джерело фото/інфи товару (`donor_url`, SKU, бренд, уже використані фото) із партії/логу "
+                        "(або знаходить точну сторінку саме цього товару на донорах), збирає додаткові чисті студійні фото "
+                        "БЕЗ водяних знаків і дублів та завантажує їх прямо у живу картку на маркетплейсі! "
+                        "Працює як для 1 товару, так і масово для ВСІХ товарів партії, де мало фоток."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "marketplace": types.Schema(type=types.Type.STRING),
+                            "batch_query": types.Schema(
+                                type=types.Type.STRING,
+                                description="Назва партії/логу (можна приблизну) або ID — щоб витягнути donor_url/SKU або обробити всю партію.",
+                            ),
+                            "product_query": types.Schema(
+                                type=types.Type.STRING,
+                                description="Назва або артикул конкретного товару (якщо правимо один товар).",
+                            ),
+                            "product_url": types.Schema(
+                                type=types.Type.STRING,
+                                description="Пряме посилання на редагування картки товару (якщо відоме).",
+                            ),
+                            "donor_url": types.Schema(
+                                type=types.Type.STRING,
+                                description="Явне посилання на сторінку-донор товару, з якої взяти додаткові фото (якщо вказано).",
+                            ),
+                            "target_photos": types.Schema(
+                                type=types.Type.INTEGER,
+                                description="Бажана загальна кількість фото на картці (1..10, за замовчуванням 5).",
+                            ),
+                            "add_count": types.Schema(
+                                type=types.Type.INTEGER,
+                                description="Скільки саме ДОДАТКОВИХ фото довантажити зверху (опційно, 1..8).",
+                            ),
+                            "only_if_fewer_than": types.Schema(
+                                type=types.Type.INTEGER,
+                                description="Для масової обробки партії: чіпати лише картки, де фото менше цього числа (за замовчуванням 4).",
+                            ),
+                            "mode": types.Schema(
+                                type=types.Type.STRING,
+                                description="'add' (за замовчуванням — додати нові до існуючих) або 'replace' (видалити старі й залити нові).",
+                            ),
+                            "save_after": types.Schema(type=types.Type.BOOLEAN),
+                            "start_url": types.Schema(type=types.Type.STRING),
+                        },
+                    ),
+                ),
             ]
         )
     ]
@@ -366,6 +419,9 @@ def _resolve_marketplace_and_url(
 def _format_batch_product_row(p: dict[str, Any]) -> dict[str, Any]:
     gen = p.get("generated") if isinstance(p.get("generated"), dict) else {}
     af = p.get("autofill_result") if isinstance(p.get("autofill_result"), dict) else {}
+    raw_imgs = list(p.get("raw_images") or [])
+    rem_imgs = list(gen.get("remote_images") or [])
+    loc_imgs = list(gen.get("local_images") or [])
     return {
         "id": int(p.get("id") or 0),
         "seq": int(p.get("seq_num") or 0),
@@ -373,6 +429,8 @@ def _format_batch_product_row(p: dict[str, Any]) -> dict[str, Any]:
         "title_ru": str(gen.get("title_ru") or ""),
         "raw_title": str(p.get("raw_title") or ""),
         "sku": str(gen.get("sku") or p.get("sku") or ""),
+        "donor_url": str(p.get("donor_url") or gen.get("source_url") or ""),
+        "photos_saved_count": max(len(loc_imgs), len(rem_imgs), len(raw_imgs)),
         "price": gen.get("price") if gen.get("price") is not None else p.get("raw_price"),
         "availability_status": str(gen.get("availability_status") or p.get("availability_status") or ""),
         "status": str(p.get("status") or ""),
@@ -403,6 +461,7 @@ async def _exec_tool(
     runner_hub: "RunnerHub",
     user_message: str = "",
     server_base_url: str = "",
+    engine: "GeminiCardEngine | None" = None,
 ) -> tuple[str, dict[str, Any]]:
     # 1. Exact + Fuzzy Batch & Log Search
     if name == "find_batch_and_logs":
@@ -776,6 +835,286 @@ async def _exec_tool(
         except Exception as exc:  # noqa: BLE001
             return "Помилка видалення товарів", {"ok": False, "error": str(exc)}
 
+    # 11. Donor-source exact product photo finder & live card uploader (single OR whole batch!)
+    if name == "find_and_add_product_photos":
+        bq = str(args.get("batch_query") or "").strip()
+        prod_q = str(args.get("product_query") or "").strip()
+        prod_url = str(args.get("product_url") or "").strip()
+        explicit_donor = str(args.get("donor_url") or "").strip()
+        target_photos = max(1, min(10, int(args.get("target_photos") or 5)))
+        raw_add_count = args.get("add_count")
+        explicit_add_count = max(1, min(8, int(raw_add_count))) if raw_add_count is not None and int(raw_add_count or 0) > 0 else 0
+        only_if_fewer = max(1, min(10, int(args.get("only_if_fewer_than") or target_photos)))
+        photo_mode = "replace" if str(args.get("mode") or "add").strip().lower() == "replace" else "add"
+        save_after = bool(args.get("save_after", True))
+        vision_auditor = getattr(engine, "audit_product_photos_vision", None) if engine is not None else None
+
+        # Gather target product descriptors (either from a matched batch OR single product / open card)
+        batch_obj = None
+        batch_logs: list[dict[str, Any]] = []
+        target_items: list[dict[str, Any]] = []
+
+        if bq:
+            all_batches = db.list_batches(license_id=None if is_owner else user_id)
+            matches = find_best_matching_batches(bq, all_batches, limit=3)
+            if matches:
+                batch_obj = matches[0]["batch"]
+                bid = int(batch_obj["id"])
+                batch_logs = db.get_batch_logs(bid, limit=200)
+                db_prods = db.list_batch_products(bid, status_filter="", limit=100)
+                if prod_q:
+                    # Narrow to the best matching product inside this batch
+                    pq_low = prod_q.lower()
+                    picked = None
+                    for p in db_prods:
+                        ctx = extract_product_donor_context(p, batch_logs)
+                        if (ctx["sku"] and ctx["sku"].lower() == pq_low) or (pq_low in ctx["title"].lower()) or (pq_low in ctx["raw_title"].lower()):
+                            picked = ctx
+                            break
+                    if picked:
+                        if explicit_donor:
+                            picked["donor_url"] = explicit_donor
+                        if prod_url:
+                            picked["product_url"] = prod_url
+                        target_items.append(picked)
+                else:
+                    for p in db_prods:
+                        if str(p.get("status") or "") in ("done", "review_needed", "error"):
+                            target_items.append(extract_product_donor_context(p, batch_logs))
+                    if not target_items:
+                        target_items = [extract_product_donor_context(p, batch_logs) for p in db_prods]
+
+        # If no batch was given, try to find matching product in user's recent batches to recover its exact donor_url!
+        if not target_items and (prod_q or prod_url):
+            recovered_ctx: dict[str, Any] | None = None
+            try:
+                recent_batches = db.list_batches(license_id=None if is_owner else user_id)[:15]
+                pq_low = prod_q.lower()
+                for rb in recent_batches:
+                    r_prods = db.list_batch_products(int(rb["id"]), status_filter="", limit=100)
+                    for rp in r_prods:
+                        ctx = extract_product_donor_context(rp)
+                        if (prod_url and ctx["product_url"] and ctx["product_url"] == prod_url) or (
+                            pq_low and (pq_low in ctx["title"].lower() or pq_low in ctx["raw_title"].lower() or (ctx["sku"] and ctx["sku"].lower() == pq_low))
+                        ):
+                            recovered_ctx = ctx
+                            batch_obj = rb
+                            break
+                    if recovered_ctx:
+                        break
+            except Exception:
+                recovered_ctx = None
+
+            if recovered_ctx:
+                if explicit_donor:
+                    recovered_ctx["donor_url"] = explicit_donor
+                if prod_url:
+                    recovered_ctx["product_url"] = prod_url
+                target_items.append(recovered_ctx)
+            else:
+                target_items.append(
+                    {
+                        "seq": 1,
+                        "title": prod_q,
+                        "raw_title": prod_q,
+                        "sku": "",
+                        "brand": "",
+                        "donor_url": explicit_donor,
+                        "product_url": prod_url,
+                        "existing_urls": [],
+                        "existing_local_paths": [],
+                    }
+                )
+
+        # Fallback: inspect currently open product card in Chrome if user gave neither batch_query nor product_query
+        mp_hint = str(args.get("marketplace") or (batch_obj.get("marketplace") if batch_obj else "") or "")
+        url_hint = str(args.get("start_url") or ((batch_obj.get("settings") or {}).get("target_admin_url") if batch_obj else "") or "")
+        mp, start_url, prefer_open_tab = _resolve_marketplace_and_url(
+            requested_mp=mp_hint,
+            requested_url=url_hint,
+            user_message=user_message,
+            user_id=user_id,
+            is_owner=is_owner,
+            db=db,
+            runner_hub=runner_hub,
+        )
+
+        if not target_items:
+            try:
+                insp = await runner_hub.dispatch_agent_command(
+                    license_id=user_id,
+                    command="inspect_page",
+                    payload={"marketplace": mp, "start_url": start_url, "prefer_open_tab": True},
+                    timeout_sec=60.0,
+                )
+                live_title = str((insp or {}).get("title_uk") or (insp or {}).get("title_ru") or "").strip()
+                live_sku = str((insp or {}).get("sku") or "").strip()
+                live_url = str((insp or {}).get("url") or "").strip()
+                live_srcs = list((insp or {}).get("existing_photo_srcs") or [])
+                if live_title or explicit_donor:
+                    target_items.append(
+                        {
+                            "seq": 1,
+                            "title": live_title,
+                            "raw_title": live_title,
+                            "sku": live_sku,
+                            "brand": "",
+                            "donor_url": explicit_donor,
+                            "product_url": live_url,
+                            "existing_urls": live_srcs,
+                            "existing_local_paths": [],
+                            "_live_photos_count": int((insp or {}).get("photos_count") or 0),
+                        }
+                    )
+            except Exception as exc:  # noqa: BLE001
+                return "Не вдалося визначити товар для фото", {"ok": False, "error": str(exc)}
+
+        if not target_items:
+            return "Не вказано товар або партію", {"ok": False, "error": "Вкажіть назву товару, посилання або партію/лог."}
+
+        is_batch_mode = len(target_items) > 1
+        succeeded = 0
+        skipped_enough = 0
+        failed = 0
+        details: list[dict[str, Any]] = []
+
+        for item in target_items[:50]:
+            if user_id in _ACTIVE_CANCELS:
+                break
+            p_title = item.get("title") or item.get("raw_title") or ""
+            p_url = item.get("product_url") or ""
+            direct_edit_url = (
+                p_url
+                if p_url and re.search(r"/(edit|update|goods|product|tovar)[/=-]?\d+", p_url, re.I)
+                else ""
+            )
+
+            # Inspect live card photo count first so we know exact missing count & live existing srcs
+            live_count = int(item.get("_live_photos_count") or 0)
+            live_srcs: list[str] = list(item.get("existing_urls") or [])
+            try:
+                insp_live = await runner_hub.dispatch_agent_command(
+                    license_id=user_id,
+                    command="inspect_page",
+                    payload={
+                        "marketplace": mp,
+                        "start_url": start_url,
+                        "product_query": p_title,
+                        "product_url": direct_edit_url,
+                        "prefer_open_tab": prefer_open_tab,
+                    },
+                    timeout_sec=75.0,
+                )
+                if isinstance(insp_live, dict) and insp_live.get("ok"):
+                    live_count = int(insp_live.get("photos_count") or 0)
+                    for s in insp_live.get("existing_photo_srcs") or []:
+                        if s and s not in live_srcs:
+                            live_srcs.append(s)
+                    if insp_live.get("url") and not direct_edit_url:
+                        direct_edit_url = str(insp_live["url"])
+                    if not p_title and insp_live.get("title_uk"):
+                        p_title = str(insp_live["title_uk"])
+            except Exception:
+                pass
+
+            if is_batch_mode and photo_mode == "add" and live_count >= only_if_fewer:
+                skipped_enough += 1
+                details.append({"seq": item.get("seq"), "title": p_title[:65], "status": "skipped_enough_photos", "photos_count": live_count})
+                continue
+
+            if photo_mode == "replace":
+                need_now = explicit_add_count or target_photos
+            elif explicit_add_count:
+                need_now = explicit_add_count
+            else:
+                need_now = max(1, target_photos - live_count)
+
+            # Find exact extra photos from original donor_url FIRST, then exact-product donor search!
+            found_res = await find_exact_extra_photos_for_product(
+                title=p_title,
+                sku=str(item.get("sku") or ""),
+                brand=str(item.get("brand") or ""),
+                donor_url=str(item.get("donor_url") or ""),
+                existing_urls=live_srcs,
+                existing_local_paths=list(item.get("existing_local_paths") or []),
+                need_count=need_now,
+                mode=photo_mode,
+                vision_auditor=vision_auditor,
+                server_base_url=server_base_url,
+            )
+
+            if not found_res.get("ok"):
+                failed += 1
+                details.append(
+                    {
+                        "seq": item.get("seq"),
+                        "title": p_title[:65],
+                        "ok": False,
+                        "donor_urls_used": found_res.get("donor_urls_used", []),
+                        "error": found_res.get("error") or "Не вдалося знайти додаткові фото цього товару.",
+                    }
+                )
+                continue
+
+            # Upload verified exact-product photos into the live card & save!
+            try:
+                up_res = await runner_hub.dispatch_agent_command(
+                    license_id=user_id,
+                    command="edit_product",
+                    payload={
+                        "marketplace": mp,
+                        "start_url": start_url,
+                        "product_query": p_title,
+                        "product_url": direct_edit_url,
+                        "image_urls": found_res.get("image_urls", []),
+                        "remote_images": found_res.get("remote_images", []),
+                        "max_photos": need_now,
+                        "operations": {"photo_mode": photo_mode},
+                        "save_after": save_after,
+                        "goal": f"Додати {found_res.get('found_count', need_now)} фото для «{p_title[:50]}»",
+                        "prefer_open_tab": prefer_open_tab,
+                        "max_steps": 6,
+                    },
+                    timeout_sec=180.0,
+                )
+                ok_one = bool(up_res and up_res.get("ok"))
+                if ok_one:
+                    succeeded += 1
+                else:
+                    failed += 1
+                details.append(
+                    {
+                        "seq": item.get("seq"),
+                        "title": p_title[:65],
+                        "ok": ok_one,
+                        "donor_urls_used": found_res.get("donor_urls_used", []),
+                        "photos_found": found_res.get("found_count", 0),
+                        "photos_before": (up_res or {}).get("photos_before", live_count),
+                        "photos_after": (up_res or {}).get("photos_after"),
+                        "saved": bool((up_res or {}).get("saved")),
+                        "error": (up_res or {}).get("error", ""),
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                details.append({"seq": item.get("seq"), "title": p_title[:65], "ok": False, "error": str(exc)})
+
+        lbl_out = (
+            f"Додав фото: {succeeded}/{len(target_items)} (пропущено достатньо: {skipped_enough})"
+            if is_batch_mode
+            else f"Фото для «{(target_items[0].get('title') or 'товару')[:32]}»: {'готово' if succeeded else 'помилка'}"
+        )
+        return lbl_out, {
+            "ok": succeeded > 0 and failed == 0,
+            "partial": succeeded > 0 and failed > 0,
+            "marketplace": mp,
+            "mode": photo_mode,
+            "succeeded": succeeded,
+            "skipped_enough": skipped_enough,
+            "failed": failed,
+            "details": details,
+        }
+
     return f"Невідомий інструмент {name}", {"error": f"Unknown tool: {name}"}
 
 
@@ -866,7 +1205,7 @@ async def stream_agent_chat(
         re.I,
     )
     action_request_rx = re.compile(
-        r"(зроб|виправ|поміня|змін|відкри|зайд|постав|додай|прибер|видал|проскан|двійник|дублікат|перевір|лог|парті|картк|товар|характер|наявн|заказ|опис|тег|назв|zakupka|shafa|prom|rozetka|olx|horoshop)",
+        r"(зроб|виправ|поміня|змін|відкри|зайд|постав|додай|подобавл|довантаж|прибер|видал|проскан|двійник|дублікат|перевір|лог|парті|картк|товар|характер|наявн|заказ|опис|тег|назв|фот|зображ|zakupka|shafa|prom|rozetka|olx|horoshop)",
         re.I,
     )
 
@@ -953,6 +1292,7 @@ async def stream_agent_chat(
                             runner_hub,
                             user_message=message,
                             server_base_url=server_base_url,
+                            engine=engine,
                         )
                         actions_log.append(label)
                         yield _sse({"type": "tool", "label": label})

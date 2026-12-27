@@ -1012,7 +1012,18 @@ async function handleAgentCommand(msg) {
 
     // 4C. Navigation-aware `edit_product` & `inspect_page` (up to 5 hops, preserving `is_list_tab`!)
     if (command === 'edit_product' || command === 'inspect_page') {
+      // Pre-fetch verified photos in background (bypasses page CORS) if AI agent requested photo upload!
+      let agentPhotosB64 = [];
       if (command === 'edit_product') {
+        const imgUrls = Array.isArray(payload.image_urls) ? payload.image_urls : [];
+        const remUrls = Array.isArray(payload.remote_images)
+          ? payload.remote_images
+          : payload.operations && Array.isArray(payload.operations.photo_urls)
+          ? payload.operations.photo_urls
+          : [];
+        if (imgUrls.length > 0 || remUrls.length > 0) {
+          agentPhotosB64 = await fetchPhotosAsBase64(imgUrls, remUrls, Number(payload.max_photos) || 8);
+        }
         await installSaveNetworkHook(tab.id);
       }
       let finalRes = { ok: false, error: 'Порожня відповідь AI-агента.' };
@@ -1023,6 +1034,7 @@ async function handleAgentCommand(msg) {
           Object.assign({}, payload, {
             _opened_product: navigatedForProduct,
             learned_lessons: learnedLessons,
+            photos_b64: agentPhotosB64,
           })
         );
         if (finalRes && finalRes.need_navigate) {
