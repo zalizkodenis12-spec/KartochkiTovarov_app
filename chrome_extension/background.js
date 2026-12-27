@@ -160,9 +160,12 @@ async function loadSavedConfig() {
 }
 
 let ecoSleeping = false;
+let connectPromise = null;
+let cancelRequested = false;
 
 async function hasOpenCartoAppTab() {
   try {
+    if (!activeConfig) await loadSavedConfig();
     if (!activeConfig || !activeConfig.serverHttpUrl) return false;
     const allTabs = await chrome.tabs.query({});
     return allTabs.some((t) => {
@@ -225,6 +228,19 @@ function scheduleReconnect(delayMs = 5000) {
 }
 
 async function connectWebSocket(forceReconnect = false) {
+  if (!forceReconnect && connectPromise) {
+    return await connectPromise;
+  }
+  const run = _connectWebSocketImpl(forceReconnect);
+  connectPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (connectPromise === run) connectPromise = null;
+  }
+}
+
+async function _connectWebSocketImpl(forceReconnect = false) {
   if (!activeConfig) {
     await loadSavedConfig();
   }
@@ -292,6 +308,7 @@ async function connectWebSocket(forceReconnect = false) {
       return;
     }
     if (mtype === 'cancel_job') {
+      cancelRequested = true;
       lastJobSummary = '⏸ Пауза';
       if (workingTabId !== null) {
         chrome.scripting
@@ -299,11 +316,13 @@ async function connectWebSocket(forceReconnect = false) {
             target: { tabId: workingTabId },
             func: () => {
               window.__cartoAppCancelled = true;
-              const hud = document.getElementById('__cartoapp_live_hud');
-              if (hud) {
-                hud.style.borderColor = '#f59e0b';
-                const sub = hud.querySelector('div:last-child');
-                if (sub) sub.textContent = 'Пауза — зупинено миттєво.';
+              for (const hid of ['__cartoapp_live_hud', '__cartoapp_agent_hud']) {
+                const hud = document.getElementById(hid);
+                if (hud) {
+                  hud.style.borderColor = '#f59e0b';
+                  const sub = hud.querySelector('div:last-child');
+                  if (sub) sub.textContent = 'Пауза — зупинено миттєво.';
+                }
               }
             },
           })
@@ -384,7 +403,7 @@ async function connectWebSocket(forceReconnect = false) {
     if (ev && ev.code !== 1000) {
       lastError = `Зʼєднання закрито (код ${ev.code})`;
     }
-    if (activeJobInFlight > 0 || (await hasOpenCartoAppTab())) {
+    if (isWithinBatchGraceWindow() || (await hasOpenCartoAppTab())) {
       scheduleReconnect(5000);
     } else {
       ecoSleeping = true;
@@ -401,26 +420,43 @@ function sendJson(obj) {
   }
 }
 
+const SELLER_CABINET_RE = {
+  zakupka: /zakupka\.com\/cabinet/i,
+  prom: /my\.prom\.ua/i,
+  bigl: /my\.(?:bigl|prom)\.ua/i,
+  rozetka: /seller\.rozetka\.com\.ua/i,
+  olx: /olx\.ua\/.*(?:myaccount|adding|editing)/i,
+  shafa: /shafa\.ua\/.*(?:\/my\/|\/new\b|\/edit)/i,
+  horoshop: /(?:admin\.horoshop\.ua|horoshop\.(?:ua|com)\/.*admin)/i,
+};
+
 async function collectOpenSellerTabs() {
   try {
     const winId = await findPreferredWindowId();
-    const tabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
+    // Search ALL non-incognito Chrome windows (seller cabinet is often in a 2nd window!), prioritizing preferred window + real seller cabinets!
+    const tabs = await chrome.tabs.query({});
     const out = [];
     for (const t of tabs) {
       if (!t || t.incognito || !t.url) continue;
-      for (const [mp, rx] of Object.entries(MARKETPLACE_DOMAIN_RE)) {
-        if (rx.test(t.url)) {
+      for (const [mp, cabRx] of Object.entries(SELLER_CABINET_RE)) {
+        const domRx = MARKETPLACE_DOMAIN_RE[mp];
+        const isCab = cabRx.test(t.url);
+        const isDom = domRx && domRx.test(t.url);
+        if (isCab || isDom) {
           out.push({
             marketplace: mp,
             url: t.url,
             title: String(t.title || '').slice(0, 80),
-            active: Boolean(t.active),
+            active: Boolean(t.active && (!winId || t.windowId === winId)),
+            is_cabinet: isCab,
+            _rank: (isCab ? 4 : 0) + (t.active ? 2 : 0) + (winId && t.windowId === winId ? 1 : 0),
           });
           break;
         }
       }
     }
-    return out;
+    out.sort((a, b) => b._rank - a._rank);
+    return out.map(({ _rank, ...clean }) => clean);
   } catch (_e) {
     return [];
   }
@@ -803,17 +839,41 @@ async function handleVisionTask(msg) {
 }
 
 /**
- * AI Agent v6.0 — Strictly Isolated Command Dispatcher.
+ * AI Agent v6.2 — Strictly Isolated Command Dispatcher.
  * Injects ONLY `ai_agent_runner.js` (NEVER touches `autofill_engine.js` or `handleAutofillJob`).
  * Uses isolated self-learning memory endpoints (`/api/runner/chat-agent-memory` & `/api/runner/chat-agent-learn`).
  */
-async function handleAgentCommand(msg) {
+let agentCommandQueue = Promise.resolve();
+
+function handleAgentCommand(msg) {
+  const next = agentCommandQueue.then(() => _handleAgentCommandImpl(msg), () => _handleAgentCommandImpl(msg));
+  agentCommandQueue = next.catch(() => {});
+  return next;
+}
+
+async function navigateTabClean(tabId, url) {
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: 'MAIN',
+      func: () => {
+        try { window.onbeforeunload = null; } catch (_e) {}
+      },
+    });
+  } catch (_e) {}
+  await safeTabCall(() => chrome.tabs.update(tabId, { url, active: true }));
+  return await waitForTabComplete(tabId, 25000, true);
+}
+
+async function _handleAgentCommandImpl(msg) {
   activeJobInFlight++;
+  cancelRequested = false;
   try {
     const command = String(msg.command || '').trim();
     const payload = msg.payload && typeof msg.payload === 'object' ? Object.assign({}, msg.payload) : {};
     const marketplace = String(payload.marketplace || 'universal').toLowerCase();
     const domainRe = MARKETPLACE_DOMAIN_RE[marketplace] || null;
+    const cabinetRe = SELLER_CABINET_RE[marketplace] || domainRe;
     const productUrl = String(payload.product_url || '').trim();
     let startUrl = String(
       payload.start_url || MARKETPLACE_LIST_URLS[marketplace] || MARKETPLACE_DEFAULT_URLS[marketplace] || ''
@@ -822,30 +882,34 @@ async function handleAgentCommand(msg) {
 
     let tab = null;
     const winId = await findPreferredWindowId();
-    const allTabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
+    const allTabs = (await chrome.tabs.query({})).filter((t) => t && !t.incognito && !t.pinned);
+    const sameWinTabs = winId ? allTabs.filter((t) => t.windowId === winId) : allTabs;
 
-    // 1. Resolve target seller tab without hijacking CartoApp UI tabs
+    // 1. Resolve target SELLER CABINET tab first (NEVER hijack public buyer tabs like prom.ua/p... when my.prom.ua is open!)
     if (domainRe) {
       if (workingTabId !== null) {
         try {
           const cand = await chrome.tabs.get(workingTabId);
-          if (cand && !cand.incognito && cand.url && domainRe.test(cand.url)) {
+          if (cand && !cand.incognito && !cand.pinned && cand.url && cabinetRe.test(cand.url)) {
             tab = cand;
           }
         } catch (_e) {}
       }
       if (!tab) {
-        tab = allTabs.find((t) => !t.incognito && t.active && t.url && domainRe.test(t.url)) || null;
-      }
-      if (!tab) {
-        tab = allTabs.find((t) => !t.incognito && t.url && domainRe.test(t.url)) || null;
+        tab =
+          sameWinTabs.find((t) => t.active && t.url && cabinetRe.test(t.url)) ||
+          sameWinTabs.find((t) => t.url && cabinetRe.test(t.url)) ||
+          allTabs.find((t) => t.url && cabinetRe.test(t.url)) ||
+          null;
       }
       // Preserve seller's custom subdomain on Zakupka / Horoshop if already open
       if (tab && tab.url && (marketplace === 'zakupka' || marketplace === 'horoshop')) {
         try {
           const curOrigin = new URL(tab.url).origin;
           if (marketplace === 'zakupka' && /zakupka\.com/i.test(curOrigin)) {
-            startUrl = `${curOrigin}/cabinet/tovary-foto/`;
+            if (!payload.start_url || /\/(?:new|create|add)/i.test(payload.start_url)) {
+              startUrl = `${curOrigin}/cabinet/tovary-foto/`;
+            }
           } else if (marketplace === 'horoshop' && !payload.start_url) {
             startUrl = `${curOrigin}/`;
           }
@@ -853,18 +917,10 @@ async function handleAgentCommand(msg) {
       }
     }
 
-    if (!tab && preferOpenTab) {
+    if (!tab && (preferOpenTab || !domainRe)) {
       tab =
-        allTabs.find(
-          (t) =>
-            !t.incognito &&
-            t.active &&
-            t.url &&
-            Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
-        ) ||
-        allTabs.find(
-          (t) => !t.incognito && t.url && Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
-        ) ||
+        sameWinTabs.find((t) => t.active && t.url && Object.values(SELLER_CABINET_RE).some((rx) => rx.test(t.url))) ||
+        allTabs.find((t) => t.url && Object.values(SELLER_CABINET_RE).some((rx) => rx.test(t.url))) ||
         null;
     }
 
@@ -878,81 +934,95 @@ async function handleAgentCommand(msg) {
     if (!tab || !tab.id) {
       return {
         ok: false,
-        error: `Не знайдено вкладки маркетплейсу (${marketplace}). Відкрийте кабінет продавця у Chrome.`,
+        error: `Не знайдено вкладки кабінету маркетплейсу (${marketplace}). Відкрийте кабінет продавця у Chrome.`,
       };
     }
 
     workingTabId = tab.id;
     await safeTabCall(() => chrome.tabs.update(tab.id, { active: true }));
-    await sleep(250);
+    await sleep(220);
 
-    // 2. Navigate cleanly to direct product_url OR catalog list URL when needed
+    // 2. Navigate cleanly to direct product_url OR catalog list URL when needed (with beforeunload suppression!)
     let navigatedForProduct = false;
+    const isListUrlRx = /\/(?:tovary-foto(?:\/all|\/page\d+)?|cms\/product(?:\/list|\/all)?|main\/goods(?:\/all)?|my\/clothes|myaccount)\/?(?:\?.*)?(?:#.*)?$/i;
+    const isBlankCreateRx = /\/(?:new|create|add|adding|add-product)\/?(?:\?.*)?$/i;
+    const isEditOrCreateRx = /\/(?:edit|update|create|new|add|adding|add-product)(?:\/|\?|$)/i;
+
     if ((command === 'edit_product' || command === 'inspect_page') && productUrl) {
-      const curBase = normalizeUrlNoHash(tab.url || '');
-      const tgtBase = normalizeUrlNoHash(productUrl);
-      if (curBase !== tgtBase) {
-        tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: productUrl, active: true }));
-        tab = await waitForTabComplete(tab.id, 25000, true);
+      if (normalizeUrlNoHash(tab.url || '') !== normalizeUrlNoHash(productUrl)) {
+        tab = await navigateTabClean(tab.id, productUrl);
         await sleep(350);
       }
       navigatedForProduct = true;
     } else if ((command === 'edit_product' || command === 'inspect_page') && payload.product_query && tab.url) {
-      const isListAlready = /\/(?:tovary-foto|cms\/product|main\/goods|my\/clothes|myaccount)\/?(?:\?.*)?$/i.test(tab.url);
-      const isBlankCreate = /\/(?:new|create|add|add-product)\/?(?:\?.*)?$/i.test(tab.url);
+      const isListAlready = isListUrlRx.test(tab.url);
+      const isBlankCreate = isBlankCreateRx.test(tab.url);
       if ((!isListAlready || isBlankCreate) && startUrl) {
-        const curBase = normalizeUrlNoHash(tab.url);
-        const listBase = normalizeUrlNoHash(startUrl);
-        if (isBlankCreate || curBase !== listBase) {
-          tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: startUrl, active: true }));
-          tab = await waitForTabComplete(tab.id, 25000, true);
+        if (isBlankCreate || normalizeUrlNoHash(tab.url) !== normalizeUrlNoHash(startUrl)) {
+          tab = await navigateTabClean(tab.id, startUrl);
           await sleep(350);
         }
       }
     } else if ((command === 'scan_catalog' || command === 'delete_products') && startUrl && tab.url) {
-      const isEditOrCreate = /\/(?:edit|create|new|add|add-product)(?:\/|\?|$)/i.test(tab.url);
-      const isSameDomain = !domainRe || domainRe.test(tab.url);
-      if (isEditOrCreate || !isSameDomain) {
-        tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: startUrl, active: true }));
-        tab = await waitForTabComplete(tab.id, 25000, true);
+      // ALWAYS navigate to products list if tab is on dashboard, /orders, /edit, /create, or wrong domain!
+      const isListAlready = isListUrlRx.test(tab.url);
+      const isEditOrCreate = isEditOrCreateRx.test(tab.url);
+      const isSameCabinet = !cabinetRe || cabinetRe.test(tab.url);
+      if (!isListAlready || isEditOrCreate || !isSameCabinet) {
+        tab = await navigateTabClean(tab.id, startUrl);
         await sleep(400);
       }
     }
 
     // 3. Fetch isolated chat-agent lessons from `chat_agent_lessons` (NEVER touches `agent_lessons`)
-    let domain = '';
-    try {
-      domain = new URL(tab.url || startUrl || 'https://localhost').hostname.replace(/^www\./i, '');
-    } catch (_e) {}
-    let learnedLessons = [];
-    if (domain && command === 'edit_product') {
+    const fetchAgentLessonsForUrl = async (urlStr) => {
       try {
+        const dom = new URL(urlStr || 'https://localhost').hostname.replace(/^www\./i, '');
+        if (!dom) return [];
         const mem = await getRunnerApi(
-          `/api/runner/chat-agent-memory?domain=${encodeURIComponent(domain)}&marketplace=${encodeURIComponent(marketplace)}`,
+          `/api/runner/chat-agent-memory?domain=${encodeURIComponent(dom)}&marketplace=${encodeURIComponent(marketplace)}`,
           6000
         );
-        if (mem && Array.isArray(mem.lessons)) {
-          learnedLessons = mem.lessons;
-        }
-      } catch (_e) {}
-    }
+        return mem && Array.isArray(mem.lessons) ? mem.lessons : [];
+      } catch (_e) {
+        return [];
+      }
+    };
+    let learnedLessons = command === 'edit_product' ? await fetchAgentLessonsForUrl(tab.url || startUrl) : [];
 
     const execAgentInTab = async (tabId, cmd, cmdPayload) => {
-      await chrome.scripting.executeScript({ target: { tabId }, files: ['ai_agent_runner.js'] });
-      const results = await chrome.scripting.executeScript({
-        target: { tabId },
-        func: (req) => {
-          if (typeof window.__cartoAiAgentExecute !== 'function') {
-            return { ok: false, error: 'ai_agent_runner.js не ініціалізував __cartoAiAgentExecute.' };
+      if (cancelRequested) return { ok: false, cancelled: true, error: 'Зупинено користувачем.' };
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, files: ['ai_agent_runner.js'] });
+        const results = await chrome.scripting.executeScript({
+          target: { tabId },
+          func: (req) => {
+            if (typeof window.__cartoAiAgentExecute !== 'function') {
+              return { ok: false, error: 'ai_agent_runner.js не ініціалізував __cartoAiAgentExecute.' };
+            }
+            return window.__cartoAiAgentExecute(req);
+          },
+          args: [{ command: cmd, payload: cmdPayload }],
+        });
+        return (results && results[0] && results[0].result) || { ok: false, error: 'Порожня відповідь вкладки.' };
+      } catch (execErr) {
+        // Classic form submit / pagination redirect aborts executeScript ("Frame was removed") -> treat as navigation settled!
+        const em = String(execErr && execErr.message ? execErr.message : execErr);
+        if (/frame.*removed|cannot access|no tab|navigation|back\/forward/i.test(em)) {
+          if (cmd === 'click_next_page') {
+            tab = await waitForTabComplete(tabId, 15000, false).catch(() => tab);
+            return { ok: true, navigated: true, url: (tab && tab.url) || '' };
           }
-          return window.__cartoAiAgentExecute(req);
-        },
-        args: [{ command: cmd, payload: cmdPayload }],
-      });
-      return (results && results[0] && results[0].result) || { ok: false, error: 'Порожня відповідь вкладки.' };
+          if (cmd === 'edit_product') {
+            tab = await waitForTabComplete(tabId, 15000, false).catch(() => tab);
+            return { ok: true, saved: true, navigated: true, url: (tab && tab.url) || '', applied: ['saved_with_redirect'], failed: [] };
+          }
+        }
+        throw execErr;
+      }
     };
 
-    // 4A. Multi-page catalog scanning (`scan_catalog`)
+    // 4A. Multi-page catalog scanning (`scan_catalog`) — preserves title-only duplicates & handles Zakupka tab switch!
     if (command === 'scan_catalog') {
       const maxPages = Math.max(1, Math.min(15, Number(payload.max_pages) || 6));
       const allItems = [];
@@ -960,12 +1030,20 @@ async function handleAgentCommand(msg) {
       let pagesScanned = 0;
       let lastUrl = tab.url || startUrl;
 
-      for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+      for (let pageIdx = 0; pageIdx < maxPages + 1; pageIdx++) {
+        if (cancelRequested) {
+          return { ok: false, cancelled: true, url: lastUrl, pages_scanned: pagesScanned, items: allItems };
+        }
         const pageRes = await execAgentInTab(
           tab.id,
           'scan_catalog',
-          Object.assign({}, payload, { _already_searched: pageIdx > 0 })
+          Object.assign({}, payload, { _already_searched: pagesScanned > 0 })
         );
+        if (pageRes && pageRes.need_navigate) {
+          tab = await navigateTabClean(tab.id, String(pageRes.need_navigate));
+          await sleep(400);
+          continue;
+        }
         if (!pageRes || pageRes.ok === false) {
           if (pagesScanned === 0) return pageRes || { ok: false, error: 'Не вдалося просканувати каталог.' };
           break;
@@ -973,19 +1051,25 @@ async function handleAgentCommand(msg) {
         pagesScanned++;
         lastUrl = pageRes.url || lastUrl;
         let newlyAdded = 0;
-        for (const item of Array.isArray(pageRes.items) ? pageRes.items : []) {
-          const key = String(item.id || item.url || (item.title || '').toLowerCase()).trim();
-          if (!key || seenKeys.has(key)) continue;
+        const pageItems = Array.isArray(pageRes.items) ? pageRes.items : [];
+        for (let rowIdx = 0; rowIdx < pageItems.length; rowIdx++) {
+          const item = pageItems[rowIdx];
+          // ONLY deduplicate across pages by real ID or URL — NEVER drop same-title duplicates without IDs!
+          const key = item.id
+            ? `id:${item.id}`
+            : item.url
+            ? `url:${item.url}`
+            : `p${pageIdx}:r${rowIdx}:${String(item.title || '').toLowerCase()}`;
+          if (seenKeys.has(key)) continue;
           seenKeys.add(key);
           allItems.push(item);
           newlyAdded++;
         }
-        if (pageIdx + 1 >= maxPages || !pageRes.has_next_page) break;
-        if (pageIdx > 0 && newlyAdded === 0) break;
+        if (pagesScanned >= maxPages || !pageRes.has_next_page) break;
+        if (pagesScanned > 1 && newlyAdded === 0) break;
 
         if (pageRes.next_page_url && normalizeUrlNoHash(pageRes.next_page_url) !== normalizeUrlNoHash(lastUrl)) {
-          tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: pageRes.next_page_url, active: true }));
-          tab = await waitForTabComplete(tab.id, 22000, true);
+          tab = await navigateTabClean(tab.id, pageRes.next_page_url);
           await sleep(400);
         } else if (pageRes.can_click_next) {
           const clickRes = await execAgentInTab(tab.id, 'click_next_page', {});
@@ -1012,15 +1096,15 @@ async function handleAgentCommand(msg) {
 
     // 4C. Navigation-aware `edit_product` & `inspect_page` (up to 5 hops, preserving `is_list_tab`!)
     if (command === 'edit_product' || command === 'inspect_page') {
-      // Pre-fetch verified photos in background (bypasses page CORS) if AI agent requested photo upload!
       let agentPhotosB64 = [];
       if (command === 'edit_product') {
         const imgUrls = Array.isArray(payload.image_urls) ? payload.image_urls : [];
-        const remUrls = Array.isArray(payload.remote_images)
-          ? payload.remote_images
-          : payload.operations && Array.isArray(payload.operations.photo_urls)
-          ? payload.operations.photo_urls
-          : [];
+        const remUrls =
+          Array.isArray(payload.remote_images) && payload.remote_images.length > 0
+            ? payload.remote_images
+            : payload.operations && Array.isArray(payload.operations.photo_urls)
+            ? payload.operations.photo_urls
+            : [];
         if (imgUrls.length > 0 || remUrls.length > 0) {
           agentPhotosB64 = await fetchPhotosAsBase64(imgUrls, remUrls, Number(payload.max_photos) || 8);
         }
@@ -1028,26 +1112,28 @@ async function handleAgentCommand(msg) {
       }
       let finalRes = { ok: false, error: 'Порожня відповідь AI-агента.' };
       for (let hop = 0; hop < 5; hop++) {
+        if (cancelRequested) {
+          return { ok: false, cancelled: true, error: 'Зупинено користувачем.' };
+        }
+        const includePhotos = command === 'edit_product' && (navigatedForProduct || !payload.product_query);
         finalRes = await execAgentInTab(
           tab.id,
           command,
           Object.assign({}, payload, {
             _opened_product: navigatedForProduct,
             learned_lessons: learnedLessons,
-            photos_b64: agentPhotosB64,
+            photos_b64: includePhotos ? agentPhotosB64 : [],
           })
         );
         if (finalRes && finalRes.need_navigate) {
           const nextUrl = String(finalRes.need_navigate);
-          // CRITICAL: If `is_list_tab` is true (e.g. Zakupka "Всі товари" or pagination page 2),
-          // keep `navigatedForProduct = false` so the next hop STILL searches for `product_query`!
           if (!finalRes.is_list_tab) {
             navigatedForProduct = true;
           }
-          tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: nextUrl, active: true }));
-          tab = await waitForTabComplete(tab.id, 25000, true);
+          tab = await navigateTabClean(tab.id, nextUrl);
           await sleep(400);
           if (command === 'edit_product') {
+            learnedLessons = await fetchAgentLessonsForUrl(tab.url || nextUrl);
             await installSaveNetworkHook(tab.id);
           }
           continue;
@@ -1055,10 +1141,18 @@ async function handleAgentCommand(msg) {
         break;
       }
 
+      // CRITICAL: Never return ok:true if we exhausted all 5 hops and still never opened the product!
+      if (finalRes && finalRes.need_navigate) {
+        return {
+          ok: false,
+          error: 'Перевищено ліміт переходів (5) під час пошуку/відкриття товару.',
+        };
+      }
+
       // Prom.ua / Bigl safe 2-step exit (`Зберегти, перейти до списку`) from background.js so reload never drops result
-      if (command === 'edit_product' && finalRes && finalRes.ok && finalRes.needs_prom_list_exit && tab && tab.id) {
+      if (command === 'edit_product' && finalRes && finalRes.ok && finalRes.needs_prom_list_exit && tab && tab.id && !cancelRequested) {
         try {
-          await chrome.scripting
+          const exitRes = await chrome.scripting
             .executeScript({
               target: { tabId: tab.id },
               func: () => {
@@ -1077,8 +1171,10 @@ async function handleAgentCommand(msg) {
               },
             })
             .catch(() => null);
-          await waitForTabComplete(tab.id, 12000, false).catch(() => null);
-          await sleep(400);
+          if (exitRes && exitRes[0] && exitRes[0].result) {
+            await waitForTabComplete(tab.id, 12000, true).catch(() => null);
+            await sleep(400);
+          }
         } catch (_e) {}
       }
 
@@ -1090,32 +1186,33 @@ async function handleAgentCommand(msg) {
         finalRes.saved &&
         (marketplace === 'shafa' || marketplace === 'olx') &&
         tab &&
-        tab.id
+        tab.id &&
+        !cancelRequested
       ) {
         try {
           await sleep(700);
-          const afterTab = await waitForTabComplete(tab.id, 8000, false).catch(() => null);
-          const afterUrl = (afterTab && afterTab.url) || '';
-          if (/promotion-packages|promotion|promote|upsell|confirm/i.test(afterUrl)) {
-            await chrome.scripting
-              .executeScript({
-                target: { tabId: tab.id },
-                func: () => {
-                  const promoRx =
-                    /^(опублікувати|опубликовать|продовжити|продолжить|зберегти|сохранить)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн)/i;
-                  const shortRx = /^(без\s+реклам[иы]|не\s+рекламувати|пропустити|пропустить)$/i;
-                  const hit = Array.from(document.querySelectorAll('button, a, [role="button"]')).find((el) => {
-                    const r = el.getBoundingClientRect();
-                    if (r.width < 20 || r.height < 16) return false;
-                    const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-                    return t && t.length <= 50 && (promoRx.test(t) || shortRx.test(t));
-                  });
-                  if (!hit) return false;
-                  hit.click();
-                  return true;
-                },
-              })
-              .catch(() => null);
+          await waitForTabComplete(tab.id, 8000, false).catch(() => null);
+          const skipRes = await chrome.scripting
+            .executeScript({
+              target: { tabId: tab.id },
+              func: () => {
+                const promoRx =
+                  /^(опублікувати|опубликовать|продовжити|продолжить|зберегти|сохранить)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн)/i;
+                const shortRx = /^(без\s+реклам[иы]|не\s+рекламувати|пропустити|пропустить)$/i;
+                const hit = Array.from(document.querySelectorAll('button, a, [role="button"]')).find((el) => {
+                  const r = el.getBoundingClientRect();
+                  if (r.width < 20 || r.height < 16) return false;
+                  const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                  return t && t.length <= 50 && (promoRx.test(t) || shortRx.test(t));
+                });
+                if (!hit) return false;
+                hit.click();
+                return true;
+              },
+            })
+            .catch(() => null);
+          if (skipRes && skipRes[0] && skipRes[0].result) {
+            await sleep(800);
           }
         } catch (_e) {}
       }
@@ -1183,16 +1280,16 @@ async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
       const timer = setTimeout(() => controller.abort(), 12000);
       try {
         let fetchUrl = item.url;
-        // CRITICAL: Rewrite http:// -> activeConfig.serverHttpUrl (https://) for /api/runner/media
+        // CRITICAL: Rewrite relative or http:// -> activeConfig.serverHttpUrl (https://) for /api/runner/media
         // so Render's 301 HTTP->HTTPS redirect NEVER strips the X-Runner-Token header!
         if (item.withToken && activeConfig && activeConfig.serverHttpUrl && /\/api\/runner\/media\b/i.test(fetchUrl)) {
           try {
-            const parsed = new URL(fetchUrl);
+            const parsed = new URL(fetchUrl, activeConfig.serverHttpUrl);
             fetchUrl = `${activeConfig.serverHttpUrl.replace(/\/+$/, '')}${parsed.pathname}${parsed.search}`;
           } catch (_ue) {}
         }
         const headers = {};
-        if (item.withToken && activeConfig && activeConfig.runnerToken) {
+        if (item.withToken && activeConfig && activeConfig.runnerToken && sameOrigin(fetchUrl, activeConfig.serverHttpUrl)) {
           headers['X-Runner-Token'] = activeConfig.runnerToken;
         }
         const resp = await fetch(fetchUrl, { headers, signal: controller.signal });
@@ -1206,13 +1303,21 @@ async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
         }
         const blob = await resp.blob();
         if (!blob || blob.size < 400 || blob.size > 12 * 1024 * 1024) return;
-        const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/jpeg';
+        const rawType = String(blob.type || '').toLowerCase();
+        if (/(text\/|application\/json|xml|svg|html)/i.test(rawType)) return;
         const buf = await blob.arrayBuffer();
+        const u8 = new Uint8Array(buf);
+        const isJpg = u8.length >= 3 && u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff;
+        const isPng = u8.length >= 4 && u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47;
+        const isGif = u8.length >= 4 && u8[0] === 0x47 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x38;
+        const isWebp = u8.length >= 12 && u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46 && u8[8] === 0x57 && u8[9] === 0x45 && u8[10] === 0x42 && u8[11] === 0x50;
+        if (!isJpg && !isPng && !isWebp && !isGif) return;
+        const mime = isPng ? 'image/png' : isWebp ? 'image/webp' : isGif ? 'image/gif' : 'image/jpeg';
         const digest = await crypto.subtle.digest('SHA-256', buf);
         const hashHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
         if (seenHashes.has(hashHex)) return;
         seenHashes.add(hashHex);
-        const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+        const ext = isPng ? 'png' : isWebp ? 'webp' : isGif ? 'gif' : 'jpg';
         out.push({
           name: `photo_${out.length + 1}.${ext}`,
           mime,
@@ -1233,8 +1338,8 @@ async function fetchPhotosAsBase64(imageUrls, remoteImages, maxPhotos) {
     if (out.length >= limit) break;
     await tryFetch(item);
   }
-  // Fallback to remoteList ONLY if localList yielded 0 usable images
-  if (out.length === 0 && localList.length > 0 && remoteList.length > 0) {
+  // Fallback / top-up from remoteList if localList yielded fewer than limit
+  if (out.length < limit && localList.length > 0 && remoteList.length > 0) {
     for (const u of remoteList) {
       if (out.length >= limit) break;
       await tryFetch({ url: u, withToken: false });
@@ -1754,27 +1859,35 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === 'SYNC_RUNNER') {
     (async () => {
+      if (!msg.runnerToken || typeof msg.runnerToken !== 'string') {
+        sendResponse({ connected: wsConnected, error: 'Missing runnerToken' });
+        return;
+      }
       const hwid = await getOrCreateHwid();
+      const nextUrl = String(msg.serverHttpUrl || 'https://cartoapp.onrender.com').replace(/\/+$/, '');
       const changed =
         !activeConfig ||
         activeConfig.runnerToken !== msg.runnerToken ||
-        activeConfig.serverHttpUrl !== String(msg.serverHttpUrl || 'https://cartoapp.onrender.com').replace(/\/+$/, '');
+        activeConfig.serverHttpUrl !== nextUrl;
       activeConfig = {
-        serverHttpUrl: String(msg.serverHttpUrl || 'https://cartoapp.onrender.com').replace(/\/+$/, ''),
+        serverHttpUrl: nextUrl,
         runnerToken: String(msg.runnerToken),
         displayName: String(msg.displayName || ''),
         hwid,
       };
-      await chrome.storage.local.set({
-        serverHttpUrl: activeConfig.serverHttpUrl,
-        runnerToken: activeConfig.runnerToken,
-        displayName: activeConfig.displayName,
-      });
+      if (changed) {
+        await chrome.storage.local.set({
+          serverHttpUrl: activeConfig.serverHttpUrl,
+          runnerToken: activeConfig.runnerToken,
+          displayName: activeConfig.displayName,
+        });
+      }
       if ((changed && activeJobInFlight === 0) || !wsConnected) {
         await connectWebSocket(changed && activeJobInFlight === 0);
       }
       sendResponse({
         connected: wsConnected,
+        connecting: Boolean(ws && ws.readyState === WebSocket.CONNECTING),
         serverHttpUrl: activeConfig.serverHttpUrl,
         displayName: activeConfig.displayName,
         browserInfo: BROWSER_INFO_LABEL,
@@ -1793,6 +1906,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       }
       sendResponse({
         connected: wsConnected,
+        connecting: Boolean(ws && ws.readyState === WebSocket.CONNECTING),
         serverHttpUrl: (activeConfig && activeConfig.serverHttpUrl) || '',
         displayName: (activeConfig && activeConfig.displayName) || '',
         browserInfo: BROWSER_INFO_LABEL,
@@ -2025,6 +2139,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             domain: String(msg.domain || ''),
             marketplace: String(msg.marketplace || 'universal'),
             lessons: Array.isArray(msg.lessons) ? msg.lessons : [],
+            lesson_outcomes: Array.isArray(msg.lesson_outcomes) ? msg.lesson_outcomes : [],
           },
           8000
         );
@@ -2219,43 +2334,36 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
                 fileInputs = Array.from(document.querySelectorAll('input[type="file"]')).filter((i) => !isBadInput(i));
               }
 
-              // Method 1: Set files + invoke React onChange directly in MAIN world!
+              // Method 1: Set files natively (no double-firing React onChange on top of native change!)
               if (fileInputs.length > 0) {
-                const targetInput = fileInputs[0];
+                const targetInput = fileInputs.find((i) => i.multiple) || fileInputs[0];
                 const dt = new DataTransfer();
                 for (const f of files) dt.items.add(f);
                 try {
-                  Object.defineProperty(targetInput, 'files', { value: dt.files, configurable: true });
+                  targetInput.files = dt.files;
                 } catch (_e) {
                   try {
-                    targetInput.files = dt.files;
+                    Object.defineProperty(targetInput, 'files', { value: dt.files, configurable: true });
                   } catch (_e2) {}
                 }
                 targetInput.dispatchEvent(new Event('input', { bubbles: true }));
                 targetInput.dispatchEvent(new Event('change', { bubbles: true }));
-                // Also fire React __reactProps$ onChange if React missed synthetic change
-                try {
-                  const pk = Object.keys(targetInput).find((k) => k.startsWith('__reactProps$'));
-                  if (pk && targetInput[pk] && typeof targetInput[pk].onChange === 'function') {
-                    targetInput[pk].onChange({
-                      target: targetInput,
-                      currentTarget: targetInput,
-                      nativeEvent: new Event('change'),
-                      preventDefault() {},
-                      stopPropagation() {},
-                    });
-                  }
-                } catch (_re) {}
                 return { ok: true, method: 'main_input', count: files.length };
               }
 
-              // Method 2: MAIN-world drop onto dropzone
+              // Method 2: MAIN-world drop onto innermost dropzone
               const zoneRoot = scopeRoot || document;
-              const dropZone = Array.from(zoneRoot.querySelectorAll('div, section, label')).find((el) => {
+              const dropCandidates = Array.from(zoneRoot.querySelectorAll('div, section, label')).filter((el) => {
                 const r = el.getBoundingClientRect();
                 if (r.width < 80 || r.height < 60) return false;
                 return /завантажте\s+файл|перетягніть\s+фото|загрузите\s+файл|додайте\s+скопійоване/i.test(el.textContent || '');
               });
+              dropCandidates.sort((a, b) => {
+                const ra = a.getBoundingClientRect();
+                const rb = b.getBoundingClientRect();
+                return ra.width * ra.height - rb.width * rb.height;
+              });
+              const dropZone = dropCandidates[0] || null;
               if (dropZone) {
                 const dt = new DataTransfer();
                 for (const f of files) dt.items.add(f);
@@ -2315,7 +2423,8 @@ chrome.tabs.onUpdated.addListener((_tabId, changeInfo, tab) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener(() => {
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (tabId === workingTabId) workingTabId = null;
   syncEcoConnectionState();
 });
 

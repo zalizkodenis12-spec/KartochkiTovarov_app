@@ -132,20 +132,34 @@ def get_marketplace_list_url(marketplace: str) -> str:
 
 def infer_marketplace_from_text(text: str) -> str:
     low = (text or "").lower()
-    if any(k in low for k in ("zakupka", "закупк")):
-        return "zakupka"
-    if any(k in low for k in ("shafa", "шаф")):
-        return "shafa"
-    if any(k in low for k in ("rozetka", "розетк")):
-        return "rozetka"
-    if any(k in low for k in ("olx", "олх")):
-        return "olx"
-    if any(k in low for k in ("horoshop", "хорошоп")):
-        return "horoshop"
-    if any(k in low for k in ("bigl", "бігл")):
-        return "bigl"
-    if any(k in low for k in ("prom", "пром")):
-        return "prom"
+    # 1. Explicit domains / URLs ALWAYS take highest priority (prevents "шафа" or "розетка" product nouns hijacking my.prom.ua!)
+    domain_checks = (
+        ("zakupka", r"zakupka\.com"),
+        ("shafa", r"shafa\.ua"),
+        ("rozetka", r"rozetka\.com\.ua"),
+        ("olx", r"olx\.ua"),
+        ("horoshop", r"horoshop\.(?:ua|com)"),
+        ("bigl", r"bigl\.ua"),
+        ("prom", r"(?:my\.)?prom\.ua"),
+    )
+    for mp, rx in domain_checks:
+        if re.search(rx, low):
+            return mp
+
+    # 2. Marketplace keywords with boundaries / marketplace preposition context
+    #    Avoids matching furniture "шафа" or wall socket "розетка" unless used as marketplace ("на шафі", "shafa", "на розетці", "rozetka")
+    kw_checks = (
+        ("zakupka", r"(?<![а-яіїєґa-z0-9])(?:zakupka|закупк[ауиіе]|закупці)(?![а-яіїєґa-z0-9])"),
+        ("horoshop", r"(?<![а-яіїєґa-z0-9])(?:horoshop|хорошоп[ауіе]?)(?![а-яіїєґa-z0-9])"),
+        ("olx", r"(?<![а-яіїєґa-z0-9])(?:olx|олх)(?![а-яіїєґa-z0-9])"),
+        ("bigl", r"(?<![а-яіїєґa-z0-9])(?:bigl|бігл[ауіе]?)(?![а-яіїєґa-z0-9])"),
+        ("prom", r"(?<![а-яіїєґa-z0-9])(?:prom(?:\.ua)?|пром(?:\.юа)?|промі|прому|промом)(?![а-яіїєґa-z0-9])"),
+        ("rozetka", r"(?:(?<![а-яіїєґa-z0-9])rozetka(?![а-яіїєґa-z0-9])|(?:на|в|у|для|з|із|по|кабінет|маркетплейс|каталог|парті[яюї]|лог)\s+розет[кц][а-яіїєґ]{0,3}(?![а-яіїєґa-z0-9]))"),
+        ("shafa", r"(?:(?<![а-яіїєґa-z0-9])shafa(?![а-яіїєґa-z0-9])|(?:на|в|у|для|з|із|по|кабінет|маркетплейс|каталог|парті[яюї]|лог)\s+шаф[іие](?![а-яіїєґa-z0-9]))"),
+    )
+    for mp, rx in kw_checks:
+        if re.search(rx, low):
+            return mp
     return ""
 
 
@@ -154,7 +168,7 @@ def infer_marketplace_from_text(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _norm_text(s: str) -> str:
-    low = (s or "").strip().lower()
+    low = (s or "").strip().lower().replace("_", " ")
     low = re.sub(r"[^\wа-яіїєґё0-9]+", " ", low, flags=re.IGNORECASE)
     return re.sub(r"\s+", " ", low).strip()
 
@@ -166,7 +180,7 @@ def find_best_matching_batches(
 ) -> list[dict[str, Any]]:
     """
     Finds batches matching `query`:
-      1. Exact ID match (if query is '#12' or '12')
+      1. Exact ID match ('#12', '12', 'партія #12', 'лог 12', '№12')
       2. Exact 1-to-1 title match (case-insensitive)
       3. Normalized title match / substring match
       4. Fuzzy similarity (rapidfuzz WRatio + token_set_ratio) handling typos like '20 товраів га пром' -> '20 товарів на пром'
@@ -176,8 +190,8 @@ def find_best_matching_batches(
     if not q_raw or not batches:
         return []
 
-    # 1. Explicit numeric batch id
-    m_id = re.fullmatch(r"#?(\d{1,7})", q_raw)
+    # 1. Explicit numeric batch id ('12', '#12', 'партія #12', 'лог №12')
+    m_id = re.fullmatch(r"(?:парті[яюї]|лог|batch)?\s*[#№]?\s*(\d{1,7})", q_raw, re.I)
     if m_id:
         bid = int(m_id.group(1))
         for b in batches:
@@ -203,7 +217,14 @@ def find_best_matching_batches(
         s_title_w = float(fuzz.WRatio(q_norm, t_norm)) if (q_norm and t_norm) else 0.0
         s_title_ts = float(fuzz.token_set_ratio(q_norm, t_norm)) if (q_norm and t_norm) else 0.0
         s_combo = float(fuzz.token_set_ratio(q_norm, combo_norm)) if (q_norm and combo_norm) else 0.0
-        substr_bonus = 8.0 if (q_norm and len(q_norm) >= 3 and (q_norm in t_norm or t_norm in q_norm)) else 0.0
+        substr_bonus = (
+            8.0
+            if (
+                (len(q_norm) >= 3 and q_norm in t_norm)
+                or (len(t_norm) >= 3 and t_norm in q_norm)
+            )
+            else 0.0
+        )
         score = min(99.0, max(s_title_w, s_title_ts * 0.96, s_combo * 0.88) + substr_bonus)
 
         if score >= 45.0:
@@ -229,9 +250,12 @@ _HOMOGLYPH_MAP = str.maketrans(
 
 
 def normalize_product_title_for_dup(title: str) -> str:
-    s = (title or "").strip().lower().translate(_HOMOGLYPH_MAP)
+    s = (title or "").strip().lower().replace("_", " ").translate(_HOMOGLYPH_MAP)
     s = re.sub(r"[^\wа-яіїєґё0-9]+", " ", s, flags=re.IGNORECASE)
     return re.sub(r"\s+", " ", s).strip()
+
+
+_PLACEHOLDER_SKUS = {"000", "0000", "111", "123", "1234", "12345", "n/a", "na", "none", "null", "нет", "немає", "test", "тест"}
 
 
 def find_catalog_duplicates(
@@ -289,11 +313,12 @@ def find_catalog_duplicates(
     sku_first: dict[str, int] = {}
     title_first: dict[str, int] = {}
     for i, it in enumerate(cleaned):
-        if len(it["_norm_sku"]) >= 3:
-            if it["_norm_sku"] in sku_first:
-                union(sku_first[it["_norm_sku"]], i)
+        nsku = it["_norm_sku"]
+        if len(nsku) >= 3 and nsku not in _PLACEHOLDER_SKUS:
+            if nsku in sku_first:
+                union(sku_first[nsku], i)
             else:
-                sku_first[it["_norm_sku"]] = i
+                sku_first[nsku] = i
         if len(it["_norm_title"]) >= 4:
             if it["_norm_title"] in title_first:
                 union(title_first[it["_norm_title"]], i)
@@ -301,7 +326,8 @@ def find_catalog_duplicates(
                 title_first[it["_norm_title"]] = i
 
     # 2. Careful fuzzy title grouping (only when numbers/capacities match identically!)
-    if n <= 600:
+    fuzzy_skipped = n > 600
+    if not fuzzy_skipped:
         for i in range(n):
             ti = cleaned[i]["_norm_title"]
             if len(ti) < 10:
@@ -335,7 +361,14 @@ def find_catalog_duplicates(
 
     def _keep_rank(it: dict[str, Any]) -> tuple[int, int, int, int]:
         st_low = it["status"].lower()
-        is_pub = 1 if any(w in st_low for w in ("опублік", "актив", "в наявн", "опублик")) and "чернет" not in st_low else 0
+        is_neg = any(
+            w in st_low
+            for w in (
+                "чернет", "черновик", "прихован", "скрыт", "неактив",
+                "немає в наявн", "нема в наявн", "нет в наличи", "відсутн", "отсутств", "архів", "архив",
+            )
+        )
+        is_pub = 1 if (not is_neg and any(w in st_low for w in ("опублік", "актив", "в наявн", "опублик"))) else 0
         has_p = 1 if it["has_photo"] else 0
         has_price = 1 if re.search(r"\d", it["price"]) else 0
         return (has_p, is_pub, has_price, -it["index"])
@@ -371,6 +404,7 @@ def find_catalog_duplicates(
         "unique_count": len(unique_items),
         "duplicate_groups_count": len(duplicate_groups),
         "extra_duplicates_count": total_extra_dups,
+        "fuzzy_skipped": fuzzy_skipped,
         "duplicate_groups": duplicate_groups,
         "unique_sample": unique_items[:30],
     }

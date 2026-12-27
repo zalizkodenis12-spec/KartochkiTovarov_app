@@ -440,47 +440,88 @@
     },
     async streamAgentChat(message, attachments, onEvent, sessionId = 0, signal = undefined) {
       const tok = getToken();
-      const resp = await fetch('/api/agent/chat/stream', {
-        method: 'POST',
-        signal,
-        headers: {
-          'Content-Type': 'application/json',
-          ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
-        },
-        body: JSON.stringify({
-          message: String(message || ''),
-          session_id: Number(sessionId || 0),
-          attachments: attachments || [],
-        }),
-      });
-      if (!resp.ok) {
-        const err = await resp.json().catch(() => ({}));
-        throw new Error(err.detail || `HTTP ${resp.status}`);
+      const ctrl = new AbortController();
+      const onOuterAbort = () => ctrl.abort();
+      if (signal) {
+        if (signal.aborted) ctrl.abort();
+        else signal.addEventListener('abort', onOuterAbort, { once: true });
       }
-      const reader = resp.body.getReader();
-      const dec = new TextDecoder('utf-8');
-      let buf = '';
-      const emitChunk = (chunk) => {
-        const line = chunk
-          .split('\n')
-          .find((l) => l.startsWith('data: '));
-        if (!line) return;
-        try {
-          const ev = JSON.parse(line.slice(6));
-          onEvent(ev);
-        } catch (_e) {}
+      let idleTimer = null;
+      const resetIdle = () => {
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          try { ctrl.abort(); } catch (_e) {}
+        }, 240000);
       };
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) {
-          buf += dec.decode();
-          if (buf.trim()) emitChunk(buf);
-          break;
+      resetIdle();
+      let reader = null;
+      try {
+        const resp = await fetch('/api/agent/chat/stream', {
+          method: 'POST',
+          signal: ctrl.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({
+            message: String(message || ''),
+            session_id: Number(sessionId || 0),
+            attachments: attachments || [],
+          }),
+        });
+        if (!resp.ok) {
+          let errMsg = `HTTP ${resp.status}`;
+          try {
+            const err = await resp.json();
+            if (Array.isArray(err && err.detail)) {
+              errMsg = err.detail.map((d) => (d && d.msg) || JSON.stringify(d)).join('; ');
+            } else if (err && err.detail) {
+              errMsg = String(err.detail);
+            }
+          } catch (_je) {}
+          if ((resp.status === 401 || resp.status === 403) && typeof unauthorizedHandler === 'function') {
+            unauthorizedHandler(errMsg);
+          }
+          throw new Error(errMsg);
         }
-        buf += dec.decode(value, { stream: true });
-        const parts = buf.split('\n\n');
-        buf = parts.pop() || '';
-        for (const chunk of parts) emitChunk(chunk);
+        if (!resp.body || typeof resp.body.getReader !== 'function') {
+          throw new Error('Порожня відповідь потоку від сервера');
+        }
+        reader = resp.body.getReader();
+        const dec = new TextDecoder('utf-8');
+        let buf = '';
+        const emitChunk = (chunk) => {
+          const dataLines = chunk
+            .split(/\r?\n/)
+            .filter((l) => /^data:/i.test(l))
+            .map((l) => l.replace(/^data:\s?/i, ''));
+          if (!dataLines.length) return;
+          const payloadStr = dataLines.join('\n').trim();
+          if (!payloadStr) return;
+          try {
+            const ev = JSON.parse(payloadStr);
+            onEvent(ev);
+          } catch (_e) {}
+        };
+        while (true) {
+          const { value, done } = await reader.read();
+          resetIdle();
+          if (done) {
+            buf += dec.decode();
+            if (buf.trim()) emitChunk(buf);
+            break;
+          }
+          buf += dec.decode(value, { stream: true });
+          const parts = buf.split(/\r?\n\r?\n/);
+          buf = parts.pop() || '';
+          for (const chunk of parts) emitChunk(chunk);
+        }
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+        if (signal) signal.removeEventListener('abort', onOuterAbort);
+        if (reader) {
+          try { await reader.cancel(); } catch (_ce) {}
+        }
       }
     },
   };

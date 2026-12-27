@@ -159,12 +159,16 @@ def _sanitize_result(raw: dict[str, Any], elements: list[dict[str, Any]]) -> dic
         text = str(a.get("text") or "")[:500]
         if act in ("type", "select") and not text.strip():
             continue
+        raw_dir = str(a.get("direction") or "").strip().lower()
+        if act == "scroll" and raw_dir not in ("up", "down"):
+            raw_dir = "up" if (y is not None and y < 450) else "down"
         actions_out.append(
             {
                 "action": act,
                 "id": el_id,
                 "x": x,
                 "y": y,
+                "direction": raw_dir if act == "scroll" else "",
                 "text": text,
                 "reason": str(a.get("reason") or "")[:200],
             }
@@ -198,26 +202,23 @@ def _shrink_screenshot(image_bytes: bytes, max_width: int = 1100) -> bytes:
     return image_bytes
 
 
+_VISION_WORKING_MODEL: str = ""
+
+
 def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: bytes, prefer_smart: bool = False) -> str:
+    global _VISION_WORKING_MODEL
     from google import genai
 
-    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=18000))
+    client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=22000))
     fast_image = _shrink_screenshot(image_bytes)
-    config = types.GenerateContentConfig(
-        temperature=0.15,
-        max_output_tokens=600,
-        response_mime_type="application/json",
-    )
-    primary_model = (model_name or "gemini-3.8-flash").strip()
-    if primary_model == "gemini-2.5-flash":
-        primary_model = "gemini-3.8-flash"
+    primary_model = (model_name or "gemini-2.5-flash").strip()
+    if primary_model in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+        primary_model = "gemini-2.5-flash"
     fallback_chain = []
-    # For interactive agent_goal / fix_errors, use the smarter primary_model (gemini-3.8-flash) FIRST
-    # so it accurately sees empty fields and clicks the right controls instead of hallucinating "done"!
     order = (
-        (primary_model, "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+        (_VISION_WORKING_MODEL, primary_model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
         if prefer_smart
-        else ("gemini-3.5-flash-lite", primary_model, "gemini-3.8-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash")
+        else (_VISION_WORKING_MODEL, "gemini-2.5-flash-lite", primary_model, "gemini-2.5-flash", "gemini-2.0-flash")
     )
     for m in order:
         if m and m not in fallback_chain:
@@ -228,19 +229,35 @@ def _call_vision_sync(api_key: str, model_name: str, prompt: str, image_bytes: b
     ]
     last_exc: Exception | None = None
     for target_model in fallback_chain:
+        cfg_kwargs: dict[str, Any] = {
+            "temperature": 0.15,
+            "max_output_tokens": 1024,
+            "response_mime_type": "application/json",
+        }
+        if "2.5" in target_model:
+            try:
+                cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            except Exception:
+                pass
+        config = types.GenerateContentConfig(**cfg_kwargs)
         for attempt in range(2):
             try:
                 resp = client.models.generate_content(model=target_model, contents=contents, config=config)
+                _VISION_WORKING_MODEL = target_model
                 return (resp.text or "").strip()
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
                 err_l = str(exc).lower()
+                if "thinking" in err_l and "thinking_config" in cfg_kwargs:
+                    cfg_kwargs.pop("thinking_config", None)
+                    config = types.GenerateContentConfig(**cfg_kwargs)
+                    continue
                 if ("503" in err_l or "unavailable" in err_l or "high demand" in err_l) and attempt < 1:
                     time.sleep(0.8)
                     continue
                 if any(
                     tok in err_l
-                    for tok in ("429", "resource_exhausted", "quota", "404", "not found", "no longer available", "504", "deadline", "503", "unavailable")
+                    for tok in ("429", "resource_exhausted", "quota", "404", "not found", "not supported", "no longer available", "504", "deadline", "503", "unavailable")
                 ):
                     break
                 raise
@@ -318,7 +335,9 @@ async def run_vision_step(
             _save_debug(image_bytes, task, result)
             return result
         except Exception as exc:  # noqa: BLE001
-            cd = 15.0 if len(candidates) == 1 else 65.0
+            err_l = str(exc).lower()
+            is_quota = any(tok in err_l for tok in ("429", "resource_exhausted", "quota", "rate"))
+            cd = (15.0 if len(candidates) == 1 else 65.0) if is_quota else 8.0
             engine._record_failure(kid, cooldown_sec=cd, err_msg=f"Vision: {exc}")
             last_err = f"Помилка Gemini Vision: {str(exc)[:160]}"
             continue

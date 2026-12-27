@@ -38,12 +38,94 @@ if TYPE_CHECKING:
     from ..runner_hub import RunnerHub
     from .gemini_engine import GeminiCardEngine
 
-# Per-user cancellation set so "Стоп" immediately aborts any running chat turn / bulk edit
-_ACTIVE_CANCELS: set[int] = set()
+# Per-user monotonically increasing run token so starting a new run supersedes any previous run
+# without accidentally un-cancelling an older turn that is still finishing a tool call!
+_ACTIVE_RUN_SEQ: dict[int, int] = {}
+_CANCELLED_UP_TO: dict[int, int] = {}
+_CHAT_WORKING_MODEL: str = ""
 
 
 def request_agent_cancel(user_id: int) -> None:
-    _ACTIVE_CANCELS.add(int(user_id))
+    uid = int(user_id)
+    cur = _ACTIVE_RUN_SEQ.get(uid, 0)
+    _CANCELLED_UP_TO[uid] = max(_CANCELLED_UP_TO.get(uid, 0), cur)
+
+
+def _start_agent_run(user_id: int) -> int:
+    uid = int(user_id)
+    nxt = _ACTIVE_RUN_SEQ.get(uid, 0) + 1
+    _ACTIVE_RUN_SEQ[uid] = nxt
+    return nxt
+
+
+def _is_run_cancelled(user_id: int, run_seq: int) -> bool:
+    uid = int(user_id)
+    if run_seq <= 0:
+        return False
+    return _CANCELLED_UP_TO.get(uid, 0) >= run_seq or _ACTIVE_RUN_SEQ.get(uid, 0) > run_seq
+
+
+def _safe_int(val: Any, default: int, lo: int = -10**9, hi: int = 10**9) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        m = re.search(r"-?\d+", str(val).strip())
+        if not m:
+            return default
+        return max(lo, min(hi, int(m.group(0))))
+    except Exception:
+        return default
+
+
+def _safe_bool(val: Any, default: bool = True) -> bool:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("false", "0", "no", "ні", "нет", "off"):
+        return False
+    if s in ("true", "1", "yes", "так", "да", "on"):
+        return True
+    return default
+
+
+def _norm_status_filter(val: Any, default: str = "") -> str:
+    if val is None:
+        return default
+    s = str(val).strip().lower()
+    if s in ("all", "*", "усі", "всі", "все"):
+        return ""
+    return s
+
+
+def _is_direct_edit_url(url: str) -> bool:
+    u = (url or "").strip()
+    if not u.startswith("http"):
+        return False
+    if re.search(r"/(?:create|new|add|adding|add-product)(?:/|\?|$)", u, re.I):
+        return False
+    return bool(
+        re.search(
+            r"(?:/(?:edit|update|products?|goods|tovar(?:y-foto)?|clothes|advert|items?)[/=-]?\d+|/\d+/edit|[?&](?:id|product_id|goods_id)=\d+)",
+            u,
+            re.I,
+        )
+    )
+
+
+def _rewrite_create_url_to_list(url: str, mp: str) -> str:
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if not re.search(r"/(?:create|new|add|adding|add-product)(?:/|\?|$)", u, re.I):
+        return u
+    m_orig = re.match(r"^(https?://[^/]+)", u)
+    if m_orig and mp == "zakupka":
+        return f"{m_orig.group(1)}/cabinet/tovary-foto/"
+    if m_orig and mp == "horoshop":
+        return f"{m_orig.group(1)}/"
+    return get_marketplace_list_url(mp) or u
 
 
 def _build_tools() -> list[types.Tool]:
@@ -327,9 +409,13 @@ async def _generate_with_retry(
     model: str,
     contents: Any,
     config: types.GenerateContentConfig,
+    user_id: int = 0,
+    run_seq: int = 0,
 ) -> Any:
     last_exc: Exception | None = None
-    for attempt in range(3):
+    for attempt in range(2):
+        if run_seq and _is_run_cancelled(user_id, run_seq):
+            raise asyncio.CancelledError()
         try:
             return await asyncio.to_thread(
                 client.models.generate_content,
@@ -340,9 +426,9 @@ async def _generate_with_retry(
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
             err_l = str(exc).lower()
-            is_transient = any(tok in err_l for tok in ("503", "unavailable", "high demand", "504", "deadline"))
-            if is_transient and attempt < 2:
-                await asyncio.sleep(1.2 * (attempt + 1))
+            is_transient = any(tok in err_l for tok in ("503", "unavailable", "high demand"))
+            if is_transient and attempt < 1:
+                await asyncio.sleep(1.2)
                 continue
             raise
     raise last_exc  # type: ignore[misc]
@@ -364,6 +450,8 @@ def _resolve_marketplace_and_url(
 
     runner = runner_hub.get_runner(user_id)
     open_tabs = list(getattr(runner, "open_tabs", []) or []) if runner else []
+    # Prefer the active tab first when auto-detecting open marketplace
+    open_tabs_sorted = sorted(open_tabs, key=lambda t: 0 if t.get("active") else 1)
 
     msg_mp = infer_marketplace_from_text(user_message)
     if not mp or mp == "universal":
@@ -371,14 +459,20 @@ def _resolve_marketplace_and_url(
             mp = infer_marketplace_from_text(start_url) or mp
         if (not mp or mp == "universal") and msg_mp:
             mp = msg_mp
-        if (not mp or mp == "universal") and open_tabs:
-            tab_mp = infer_marketplace_from_text(str(open_tabs[0].get("url") or ""))
-            if tab_mp:
-                mp = tab_mp
+        if (not mp or mp == "universal") and open_tabs_sorted:
+            for t in open_tabs_sorted:
+                tab_mp = infer_marketplace_from_text(str(t.get("url") or ""))
+                if tab_mp:
+                    mp = tab_mp
+                    break
+
+    # CRITICAL: Never pass a `/create` / `/new/` / `/add` form URL as a catalog list `start_url`!
+    if start_url and mp:
+        start_url = _rewrite_create_url_to_list(start_url, mp)
 
     prefer_open_tab = False
-    if open_tabs:
-        for t in open_tabs:
+    if open_tabs_sorted:
+        for t in open_tabs_sorted:
             tu = str(t.get("url") or "")
             if not tu:
                 continue
@@ -408,7 +502,7 @@ def _resolve_marketplace_and_url(
                             start_url = f"{m_orig.group(1)}/cabinet/tovary-foto/"
                             break
                     elif mp == "horoshop":
-                        start_url = bu
+                        start_url = _rewrite_create_url_to_list(bu, mp)
                         break
         if not start_url:
             start_url = get_marketplace_list_url(mp)
@@ -462,12 +556,13 @@ async def _exec_tool(
     user_message: str = "",
     server_base_url: str = "",
     engine: "GeminiCardEngine | None" = None,
+    run_seq: int = 0,
 ) -> tuple[str, dict[str, Any]]:
     # 1. Exact + Fuzzy Batch & Log Search
     if name == "find_batch_and_logs":
         q = str(args.get("query") or "").strip()
-        st_filter = str(args.get("status_filter") or "").strip().lower()
-        lim = max(1, min(200, int(args.get("limit") or 100)))
+        st_filter = _norm_status_filter(args.get("status_filter"), "")
+        lim = _safe_int(args.get("limit"), 100, 1, 200)
         all_batches = db.list_batches(license_id=None if is_owner else user_id)
         matches = find_best_matching_batches(q, all_batches, limit=5)
         if not matches:
@@ -678,9 +773,9 @@ async def _exec_tool(
         prod_q = str(args.get("product_query") or "").strip()
         prod_url = str(args.get("product_url") or "").strip()
         ops = _parse_json_arg(str(args.get("operations_json") or "{}"), {})
-        if not isinstance(ops, dict):
-            ops = {}
-        save_after = bool(args.get("save_after", True))
+        if not isinstance(ops, dict) or not ops:
+            return "Порожні правки", {"ok": False, "error": "operations_json порожній або некоректний JSON. Вкажіть хоча б одне поле для зміни."}
+        save_after = _safe_bool(args.get("save_after"), True)
         goal = str(args.get("goal") or user_message or "Відредагувати картку товару").strip()
         try:
             res = await runner_hub.dispatch_agent_command(
@@ -745,18 +840,15 @@ async def _exec_tool(
         succeeded = 0
         failed = 0
         details: list[dict[str, Any]] = []
+        cancelled = False
         for p in prods:
-            if user_id in _ACTIVE_CANCELS:
+            if _is_run_cancelled(user_id, run_seq):
+                cancelled = True
                 break
             row = _format_batch_product_row(p)
             prod_title = row["title_uk"] or row["raw_title"]
             prod_url = row["product_url"]
-            # Only pass direct product_url if it is an edit URL (not a /create or /list URL)
-            direct_edit_url = (
-                prod_url
-                if prod_url and re.search(r"/(edit|update|goods|product|tovar)[/=-]?\d+", prod_url, re.I)
-                else ""
-            )
+            direct_edit_url = prod_url if _is_direct_edit_url(prod_url) else ""
             try:
                 r = await runner_hub.dispatch_agent_command(
                     license_id=user_id,
@@ -794,8 +886,9 @@ async def _exec_tool(
                 details.append({"seq": row["seq"], "title": prod_title[:70], "ok": False, "error": str(exc)})
 
         return f"Масове редагування «{batch['title']}»: {succeeded}/{len(prods)} успішно", {
-            "ok": succeeded > 0 and failed == 0,
-            "partial": succeeded > 0 and failed > 0,
+            "ok": (not cancelled) and succeeded > 0 and failed == 0,
+            "cancelled": cancelled,
+            "partial": succeeded > 0 and (failed > 0 or cancelled),
             "batch_id": bid,
             "batch_title": batch["title"],
             "marketplace": mp,
@@ -816,9 +909,10 @@ async def _exec_tool(
             db=db,
             runner_hub=runner_hub,
         )
-        targets = _parse_json_arg(str(args.get("targets_json") or "[]"), [])
-        if not isinstance(targets, list) or not targets:
-            return "Не вказано товарів для видалення", {"ok": False, "error": "targets_json порожній."}
+        raw_targets = _parse_json_arg(str(args.get("targets_json") or "[]"), [])
+        targets = [t for t in raw_targets if isinstance(t, dict)][:50] if isinstance(raw_targets, list) else []
+        if not targets:
+            return "Не вказано товарів для видалення", {"ok": False, "error": "targets_json порожній або не містить об'єктів."}
         try:
             res = await runner_hub.dispatch_agent_command(
                 license_id=user_id,
@@ -826,12 +920,14 @@ async def _exec_tool(
                 payload={
                     "marketplace": mp,
                     "start_url": start_url,
-                    "targets": targets[:50],
+                    "targets": targets,
                     "prefer_open_tab": prefer_open_tab,
                 },
                 timeout_sec=180.0,
             )
             return f"Видаляю {len(targets)} товар(ів) на {mp.upper()}", res if isinstance(res, dict) else {"ok": False}
+        except asyncio.CancelledError:
+            return "Видалення зупинено", {"ok": False, "cancelled": True}
         except Exception as exc:  # noqa: BLE001
             return "Помилка видалення товарів", {"ok": False, "error": str(exc)}
 
@@ -841,12 +937,11 @@ async def _exec_tool(
         prod_q = str(args.get("product_query") or "").strip()
         prod_url = str(args.get("product_url") or "").strip()
         explicit_donor = str(args.get("donor_url") or "").strip()
-        target_photos = max(1, min(10, int(args.get("target_photos") or 5)))
-        raw_add_count = args.get("add_count")
-        explicit_add_count = max(1, min(8, int(raw_add_count))) if raw_add_count is not None and int(raw_add_count or 0) > 0 else 0
-        only_if_fewer = max(1, min(10, int(args.get("only_if_fewer_than") or target_photos)))
+        target_photos = _safe_int(args.get("target_photos"), 5, 1, 10)
+        explicit_add_count = _safe_int(args.get("add_count"), 0, 0, 8)
+        only_if_fewer = _safe_int(args.get("only_if_fewer_than"), 4, 1, 10)
         photo_mode = "replace" if str(args.get("mode") or "add").strip().lower() == "replace" else "add"
-        save_after = bool(args.get("save_after", True))
+        save_after = _safe_bool(args.get("save_after"), True)
         vision_auditor = getattr(engine, "audit_product_photos_vision", None) if engine is not None else None
 
         # Gather target product descriptors (either from a matched batch OR single product / open card)
@@ -978,44 +1073,51 @@ async def _exec_tool(
         failed = 0
         details: list[dict[str, Any]] = []
 
+        cancelled = False
         for item in target_items[:50]:
-            if user_id in _ACTIVE_CANCELS:
+            if _is_run_cancelled(user_id, run_seq):
+                cancelled = True
                 break
             p_title = item.get("title") or item.get("raw_title") or ""
             p_url = item.get("product_url") or ""
-            direct_edit_url = (
-                p_url
-                if p_url and re.search(r"/(edit|update|goods|product|tovar)[/=-]?\d+", p_url, re.I)
-                else ""
-            )
+            direct_edit_url = p_url if _is_direct_edit_url(p_url) else ""
 
-            # Inspect live card photo count first so we know exact missing count & live existing srcs
+            # Inspect live card photo count first (skip if we ALREADY inspected the open tab above!)
+            already_inspected = "_live_photos_count" in item
             live_count = int(item.get("_live_photos_count") or 0)
             live_srcs: list[str] = list(item.get("existing_urls") or [])
-            try:
-                insp_live = await runner_hub.dispatch_agent_command(
-                    license_id=user_id,
-                    command="inspect_page",
-                    payload={
-                        "marketplace": mp,
-                        "start_url": start_url,
-                        "product_query": p_title,
-                        "product_url": direct_edit_url,
-                        "prefer_open_tab": prefer_open_tab,
-                    },
-                    timeout_sec=75.0,
-                )
-                if isinstance(insp_live, dict) and insp_live.get("ok"):
-                    live_count = int(insp_live.get("photos_count") or 0)
-                    for s in insp_live.get("existing_photo_srcs") or []:
-                        if s and s not in live_srcs:
-                            live_srcs.append(s)
-                    if insp_live.get("url") and not direct_edit_url:
-                        direct_edit_url = str(insp_live["url"])
-                    if not p_title and insp_live.get("title_uk"):
-                        p_title = str(insp_live["title_uk"])
-            except Exception:
-                pass
+            if not already_inspected:
+                try:
+                    insp_live = await runner_hub.dispatch_agent_command(
+                        license_id=user_id,
+                        command="inspect_page",
+                        payload={
+                            "marketplace": mp,
+                            "start_url": start_url,
+                            "product_query": p_title,
+                            "product_url": direct_edit_url,
+                            "prefer_open_tab": prefer_open_tab,
+                        },
+                        timeout_sec=75.0,
+                    )
+                    if isinstance(insp_live, dict) and insp_live.get("ok"):
+                        live_count = int(insp_live.get("photos_count") or 0)
+                        for s in insp_live.get("existing_photo_srcs") or []:
+                            if s and s not in live_srcs:
+                                live_srcs.append(s)
+                        if insp_live.get("url") and not direct_edit_url:
+                            direct_edit_url = str(insp_live["url"])
+                        if not p_title and insp_live.get("title_uk"):
+                            p_title = str(insp_live["title_uk"])
+                except RuntimeError as conn_err:
+                    # Chrome disconnected — fail immediately instead of wasting 30s scraping donors!
+                    if "не підключене" in str(conn_err).lower():
+                        return "Chrome-розширення не підключене", {"ok": False, "error": str(conn_err)}
+                except asyncio.CancelledError:
+                    cancelled = True
+                    break
+                except Exception:
+                    pass
 
             if is_batch_mode and photo_mode == "add" and live_count >= only_if_fewer:
                 skipped_enough += 1
@@ -1105,8 +1207,9 @@ async def _exec_tool(
             else f"Фото для «{(target_items[0].get('title') or 'товару')[:32]}»: {'готово' if succeeded else 'помилка'}"
         )
         return lbl_out, {
-            "ok": succeeded > 0 and failed == 0,
-            "partial": succeeded > 0 and failed > 0,
+            "ok": (not cancelled) and (succeeded > 0 or skipped_enough > 0) and failed == 0,
+            "cancelled": cancelled,
+            "partial": succeeded > 0 and (failed > 0 or cancelled),
             "marketplace": mp,
             "mode": photo_mode,
             "succeeded": succeeded,
@@ -1154,9 +1257,13 @@ async def stream_agent_chat(
     runner_hub: "RunnerHub",
     server_base_url: str = "",
 ) -> AsyncIterator[str]:
+    global _CHAT_WORKING_MODEL
     user_id = int(user["id"])
-    _ACTIVE_CANCELS.discard(user_id)
+    run_seq = _start_agent_run(user_id)
     is_owner = str(user.get("role") or "") == "owner"
+
+    def _sse(obj: dict[str, Any]) -> str:
+        return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
 
     session_obj: dict[str, Any] | None = None
     sid = int(session_id or 0)
@@ -1172,167 +1279,270 @@ async def stream_agent_chat(
         if meta["mime"].startswith("image/") and raw_b64 and len(raw_b64) <= 600_000:
             meta["b64"] = raw_b64 if raw_b64.startswith("data:") else f"data:{meta['mime']};base64,{raw_b64}"
         saved_att_meta.append(meta)
-    db.add_chat_message(user_id, "user", message, attachments=saved_att_meta, session_id=sid)
-
-    def _sse(obj: dict[str, Any]) -> str:
-        return f"data: {json.dumps(obj, ensure_ascii=False)}\n\n"
+    user_msg = db.add_chat_message(user_id, "user", message, attachments=saved_att_meta, session_id=sid)
+    user_msg_id = int(user_msg.get("id") or 0)
 
     yield _sse({"type": "thinking", "session_id": sid, "session": session_obj})
 
+    # Sanitize chat history so Gemini ALWAYS receives valid alternating user/model turns starting with user!
     history_rows = db.list_chat_messages(user_id, session_id=sid, limit=24)
-    contents: list[types.Content] = []
-    for row in history_rows[:-1]:
+    raw_turns: list[tuple[str, list[types.Part]]] = []
+    for row in history_rows:
+        if user_msg_id and int(row.get("id") or 0) == user_msg_id:
+            continue
+        txt = str(row.get("content") or "").strip()
+        if not txt:
+            continue
         role = "model" if row["role"] == "assistant" else "user"
-        if row["content"]:
-            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=row["content"])]))
-    contents.append(types.Content(role="user", parts=_build_user_parts(message, attachments)))
+        raw_turns.append((role, [types.Part.from_text(text=txt)]))
+    raw_turns.append(("user", _build_user_parts(message, attachments)))
+
+    # Strip leading model turns & merge consecutive same-role turns (prevents HTTP 400 INVALID_ARGUMENT!)
+    while raw_turns and raw_turns[0][0] != "user":
+        raw_turns.pop(0)
+    contents: list[types.Content] = []
+    for role, parts in raw_turns:
+        if contents and contents[-1].role == role:
+            contents[-1].parts.extend(parts)
+        else:
+            contents.append(types.Content(role=role, parts=list(parts)))
 
     system_instruction = build_seller_expert_system_prompt()
     tools = _build_tools()
     actions_log: list[str] = []
     final_text = ""
 
-    candidates = engine._get_candidate_keys()
-    if not candidates:
-        err_msg = "Не додано жодного активного Gemini API-ключа (вкладка «Захист & API» або `GEMINI_API_KEY`)."
-        saved = db.add_chat_message(user_id, "assistant", err_msg, session_id=sid)
-        yield _sse({"type": "delta", "text": err_msg})
-        yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
-        return
+    try:
+        candidates = engine._get_candidate_keys()
+        if not candidates:
+            err_msg = "Не додано жодного активного Gemini API-ключа (вкладка «Захист & API» або `GEMINI_API_KEY`)."
+            saved = db.add_chat_message(user_id, "assistant", err_msg, session_id=sid)
+            yield _sse({"type": "delta", "text": err_msg})
+            yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
+            return
 
-    fake_promise_rx = re.compile(
-        r"(запускаю\s+виконання|виконую\s+в\s+браузер|зараз\s+зробл|переходжу\s+до|застосовую\s+змін|починаю\s+скануван|зараз\s+відкрию|зараз\s+перевір)",
-        re.I,
-    )
-    action_request_rx = re.compile(
-        r"(зроб|виправ|поміня|змін|відкри|зайд|постав|додай|подобавл|довантаж|прибер|видал|проскан|двійник|дублікат|перевір|лог|парті|картк|товар|характер|наявн|заказ|опис|тег|назв|фот|зображ|zakupka|shafa|prom|rozetka|olx|horoshop)",
-        re.I,
-    )
-
-    last_exc: Exception | None = None
-    succeeded = False
-    for key in candidates:
-        kid = int(key["id"])
-        client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=45000))
-        primary_model = str(key.get("model_name") or "gemini-3.8-flash").strip()
-        if primary_model == "gemini-2.5-flash":
-            primary_model = "gemini-3.8-flash"
-        models_to_try: list[str] = []
-        for m in (primary_model, "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash-lite"):
-            if m and m not in models_to_try:
-                models_to_try.append(m)
-        cfg = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            tools=tools,
-            temperature=0.35,
+        fake_promise_rx = re.compile(
+            r"(запускаю\s+виконання|виконую\s+в\s+браузер|зараз\s+зробл|зараз\s+відкрию|починаю\s+скануван|застосовую\s+змін)",
+            re.I,
         )
-        for model_name in models_to_try:
-            round_contents = list(contents)
-            forced_tool_count = 0
-            try:
-                for _round in range(60):
-                    if user_id in _ACTIVE_CANCELS:
-                        final_text = "Зупинено користувачем."
-                        succeeded = True
-                        break
-                    resp = await _generate_with_retry(
-                        client,
-                        model=model_name,
-                        contents=round_contents,
-                        config=cfg,
-                    )
-                    if user_id in _ACTIVE_CANCELS:
-                        final_text = "Зупинено користувачем."
-                        succeeded = True
-                        break
-                    fcalls = list(getattr(resp, "function_calls", None) or [])
-                    if not fcalls:
-                        draft_txt = (resp.text or "").strip()
-                        # Guard on ANY round (not just round 0!): NEVER allow fake promises without real tool call!
-                        looks_like_fake_promise = bool(fake_promise_rx.search(draft_txt))
-                        first_turn_needs_action = _round == 0 and bool(action_request_rx.search(message or "")) and not re.search(
-                            r"^(як\s+|що\s+таке|порад|підкажи\s+як|чому\s+)", (message or "").strip(), re.I
-                        )
-                        if forced_tool_count < 2 and (looks_like_fake_promise or first_turn_needs_action):
-                            forced_tool_count += 1
-                            force_cfg = types.GenerateContentConfig(
-                                system_instruction=system_instruction,
-                                tools=tools,
-                                tool_config=types.ToolConfig(
-                                    function_calling_config=types.FunctionCallingConfig(mode="ANY")
-                                ),
-                                temperature=0.25,
-                            )
-                            resp = await _generate_with_retry(
+        # Require imperative action verbs (never bare consulting nouns like "які теги краще на Shafa?")
+        action_request_rx = re.compile(
+            r"(?<![а-яіїєґa-z])(зроб|виправ|поміня|змін[иі]|відкри[йт]|зайд[иі]|постав|додай|подобавл|довантаж|прибер|видал|проскан|перевір|знайд[иі]\s+(?:двійник|дублікат|лог|парті|фот|товар)|почист|онови|запусти|зупини)",
+            re.I,
+        )
+        consulting_q_rx = re.compile(
+            r"(^(?:як\s+|що\s+таке|порад|підкажи|чому\s+|які\s+|скільки\s+)|порадь|що\s+краще|як\s+краще|чим\s+відрізн)",
+            re.I,
+        )
+
+        # Keep round_contents OUTSIDE key/model loops so mid-turn fallback NEVER re-executes mutating browser tools!
+        round_contents = list(contents)
+        last_exc: Exception | None = None
+        succeeded = False
+        cancelled_by_user = False
+
+        for key in candidates:
+            kid = int(key["id"])
+            client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=45000))
+            primary_model = str(key.get("model_name") or "gemini-2.5-flash").strip()
+            if primary_model in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
+                primary_model = "gemini-2.5-flash"
+            cached_engine_model = str(getattr(engine, "_WORKING_MODEL_CACHE", "") or "").strip()
+            models_to_try: list[str] = []
+            for m in (_CHAT_WORKING_MODEL, cached_engine_model, primary_model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"):
+                if m and m not in models_to_try:
+                    models_to_try.append(m)
+            cfg = types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                tools=tools,
+                temperature=0.35,
+            )
+            for model_name in models_to_try:
+                forced_tool_count = 0
+                try:
+                    for _round in range(60):
+                        if _is_run_cancelled(user_id, run_seq):
+                            final_text = "Зупинено користувачем."
+                            cancelled_by_user = True
+                            succeeded = True
+                            break
+
+                        # Stream SSE keepalive comment every 10s while waiting for Gemini response
+                        gen_task = asyncio.create_task(
+                            _generate_with_retry(
                                 client,
                                 model=model_name,
                                 contents=round_contents,
-                                config=force_cfg,
+                                config=cfg,
+                                user_id=user_id,
+                                run_seq=run_seq,
                             )
-                            fcalls = list(getattr(resp, "function_calls", None) or [])
+                        )
+                        while not gen_task.done():
+                            done_set, _ = await asyncio.wait({gen_task}, timeout=10.0)
+                            if not done_set:
+                                if _is_run_cancelled(user_id, run_seq):
+                                    gen_task.cancel()
+                                    break
+                                yield ": ping\n\n"
+                        if _is_run_cancelled(user_id, run_seq):
+                            final_text = "Зупинено користувачем."
+                            cancelled_by_user = True
+                            succeeded = True
+                            break
+                        resp = await gen_task
+                        _CHAT_WORKING_MODEL = model_name
+                        engine._record_success(kid)
+
+                        fcalls = list(getattr(resp, "function_calls", None) or [])
                         if not fcalls:
+                            draft_txt = (resp.text or "").strip()
+                            msg_clean = (message or "").strip()
+                            looks_like_fake_promise = (not actions_log) and bool(fake_promise_rx.search(draft_txt))
+                            first_turn_needs_action = (
+                                _round == 0
+                                and not actions_log
+                                and bool(action_request_rx.search(msg_clean))
+                                and not bool(consulting_q_rx.search(msg_clean))
+                            )
+                            if forced_tool_count < 2 and (looks_like_fake_promise or first_turn_needs_action):
+                                forced_tool_count += 1
+                                force_cfg = types.GenerateContentConfig(
+                                    system_instruction=system_instruction,
+                                    tools=tools,
+                                    tool_config=types.ToolConfig(
+                                        function_calling_config=types.FunctionCallingConfig(mode="ANY")
+                                    ),
+                                    temperature=0.25,
+                                )
+                                resp = await _generate_with_retry(
+                                    client,
+                                    model=model_name,
+                                    contents=round_contents,
+                                    config=force_cfg,
+                                    user_id=user_id,
+                                    run_seq=run_seq,
+                                )
+                                if _is_run_cancelled(user_id, run_seq):
+                                    final_text = "Зупинено користувачем."
+                                    cancelled_by_user = True
+                                    succeeded = True
+                                    break
+                                fcalls = list(getattr(resp, "function_calls", None) or [])
+                            if not fcalls:
+                                final_text = (resp.text or "").strip()
+                                break
+
+                        cand_content = resp.candidates[0].content if resp.candidates else None
+                        if not cand_content:
                             final_text = (resp.text or "").strip()
                             break
-
-                    cand_content = resp.candidates[0].content if resp.candidates else None
-                    if cand_content:
                         round_contents.append(cand_content)
 
-                    fn_response_parts: list[types.Part] = []
-                    for fc in fcalls:
-                        fname = str(fc.name or "")
-                        fargs = dict(fc.args or {})
-                        label, tool_res = await _exec_tool(
-                            fname,
-                            fargs,
-                            user_id,
-                            is_owner,
-                            db,
-                            orchestrator,
-                            runner_hub,
-                            user_message=message,
-                            server_base_url=server_base_url,
-                            engine=engine,
-                        )
-                        actions_log.append(label)
-                        yield _sse({"type": "tool", "label": label})
-                        fn_response_parts.append(
-                            types.Part.from_function_response(name=fname, response=tool_res)
-                        )
-                    round_contents.append(types.Content(role="user", parts=fn_response_parts))
+                        fn_response_parts: list[types.Part] = []
+                        for fc in fcalls:
+                            if _is_run_cancelled(user_id, run_seq):
+                                cancelled_by_user = True
+                                break
+                            fname = str(fc.name or "")
+                            fargs = dict(fc.args or {})
 
-                engine._record_success(kid)
-                succeeded = True
-                break
-            except Exception as exc:  # noqa: BLE001
-                last_exc = exc
-                err_l = str(exc).lower()
-                if model_name != models_to_try[-1] and any(
-                    tok in err_l
-                    for tok in ("429", "resource_exhausted", "quota", "404", "not found", "no longer available", "504", "deadline", "503", "unavailable")
-                ):
-                    continue
-                is_transient = any(tok in err_l for tok in ("503", "unavailable", "high demand", "504", "deadline"))
-                cd = 5.0 if is_transient else (15.0 if len(candidates) == 1 else 65.0)
-                engine._record_failure(kid, cooldown_sec=cd, err_msg=f"ChatAgent: {exc}")
-                break
-        if succeeded:
-            break
+                            # Run tool inside a task with SSE `: ping` keepalive every 10s so Render NEVER drops long tasks!
+                            async def _run_tool_safe(_fn=fname, _fa=fargs) -> tuple[str, dict[str, Any]]:
+                                try:
+                                    return await _exec_tool(
+                                        _fn,
+                                        _fa,
+                                        user_id,
+                                        is_owner,
+                                        db,
+                                        orchestrator,
+                                        runner_hub,
+                                        user_message=message,
+                                        server_base_url=server_base_url,
+                                        engine=engine,
+                                        run_seq=run_seq,
+                                    )
+                                except asyncio.CancelledError:
+                                    return "Зупинено користувачем", {"ok": False, "cancelled": True}
+                                except Exception as tool_exc:  # noqa: BLE001
+                                    return f"Помилка інструменту {_fn}", {"ok": False, "error": str(tool_exc)[:300]}
 
-    if not succeeded:
-        err_txt = f"⚠️ Усі ключі Gemini повернули помилку: {str(last_exc)[:220]}"
-        saved = db.add_chat_message(user_id, "assistant", err_txt, actions=actions_log, session_id=sid)
-        yield _sse({"type": "delta", "text": err_txt})
+                            tool_task = asyncio.create_task(_run_tool_safe())
+                            while not tool_task.done():
+                                done_set, _ = await asyncio.wait({tool_task}, timeout=10.0)
+                                if not done_set:
+                                    if _is_run_cancelled(user_id, run_seq):
+                                        tool_task.cancel()
+                                        break
+                                    yield ": ping\n\n"
+                            try:
+                                label, tool_res = await tool_task
+                            except asyncio.CancelledError:
+                                label, tool_res = "Зупинено користувачем", {"ok": False, "cancelled": True}
+                                cancelled_by_user = True
+
+                            actions_log.append(label)
+                            yield _sse({"type": "tool", "label": label})
+                            fn_response_parts.append(
+                                types.Part.from_function_response(name=fname, response=tool_res)
+                            )
+                            if cancelled_by_user:
+                                break
+                        if cancelled_by_user:
+                            final_text = "Зупинено користувачем."
+                            succeeded = True
+                            break
+                        round_contents.append(types.Content(role="user", parts=fn_response_parts))
+
+                    succeeded = True
+                    break
+                except asyncio.CancelledError:
+                    final_text = "Зупинено користувачем."
+                    cancelled_by_user = True
+                    succeeded = True
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    err_l = str(exc).lower()
+                    if model_name != models_to_try[-1] and any(
+                        tok in err_l
+                        for tok in ("429", "resource_exhausted", "quota", "404", "not found", "not supported", "no longer available", "504", "deadline", "503", "unavailable")
+                    ):
+                        continue
+                    is_transient = any(tok in err_l for tok in ("503", "unavailable", "high demand", "504", "deadline"))
+                    cd = 5.0 if is_transient else (15.0 if len(candidates) == 1 else 65.0)
+                    engine._record_failure(kid, cooldown_sec=cd, err_msg=f"ChatAgent: {exc}")
+                    break
+            if succeeded:
+                break
+
+        if not succeeded:
+            err_txt = f"⚠️ Усі ключі Gemini повернули помилку: {str(last_exc)[:220]}"
+            saved = db.add_chat_message(user_id, "assistant", err_txt, actions=actions_log, session_id=sid)
+            yield _sse({"type": "delta", "text": err_txt})
+            yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
+            return
+
+        if not final_text:
+            final_text = "Виконав усі заплановані кроки. Якщо потрібно щось уточнити або продовжити — напиши."
+
+        chunk_size = 24
+        for i in range(0, len(final_text), chunk_size):
+            yield _sse({"type": "delta", "text": final_text[i : i + chunk_size]})
+            await asyncio.sleep(0.012)
+
+        saved = db.add_chat_message(user_id, "assistant", final_text, actions=actions_log, session_id=sid)
         yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
-        return
-
-    if not final_text:
-        final_text = "Готово! Якщо потрібно щось уточнити або доробити — напиши."
-
-    chunk_size = 24
-    for i in range(0, len(final_text), chunk_size):
-        yield _sse({"type": "delta", "text": final_text[i : i + chunk_size]})
-        await asyncio.sleep(0.012)
-
-    saved = db.add_chat_message(user_id, "assistant", final_text, actions=actions_log, session_id=sid)
-    yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
+    except asyncio.CancelledError:
+        stop_txt = "Зупинено користувачем."
+        saved = db.add_chat_message(user_id, "assistant", stop_txt, actions=actions_log, session_id=sid)
+        yield _sse({"type": "delta", "text": stop_txt})
+        yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
+    except Exception as fatal_exc:  # noqa: BLE001
+        err_txt = f"⚠️ Внутрішня помилка AI-агента: {str(fatal_exc)[:220]}"
+        try:
+            saved = db.add_chat_message(user_id, "assistant", err_txt, actions=actions_log, session_id=sid)
+        except Exception:
+            saved = None
+        yield _sse({"type": "error", "error": err_txt, "message": saved, "session_id": sid, "session": session_obj})

@@ -34,6 +34,7 @@ class ConnectedRunner:
     browser_info: str = ""
     open_tabs: list[dict[str, Any]] = field(default_factory=list)
     pending_jobs: dict[str, asyncio.Future] = field(default_factory=dict)
+    pending_job_kinds: dict[str, str] = field(default_factory=dict)
 
     @property
     def kind(self) -> str:
@@ -58,6 +59,7 @@ class RunnerHub:
     async def register(
         self, license_id: int, display_name: str, hwid: str, websocket: WebSocket
     ) -> ConnectedRunner:
+        old_ws_to_close: WebSocket | None = None
         async with self._lock:
             old = self._runners.get(license_id)
             new_kind = "extension" if str(hwid or "").startswith("ext_") else "python"
@@ -77,10 +79,9 @@ class RunnerHub:
                 for fut in old.pending_jobs.values():
                     if not fut.done():
                         fut.set_exception(RuntimeError("Runner reconnected."))
-                try:
-                    await old.websocket.close(code=1000)
-                except Exception:
-                    pass
+                old.pending_jobs.clear()
+                old.pending_job_kinds.clear()
+                old_ws_to_close = old.websocket
             runner = ConnectedRunner(
                 license_id=license_id,
                 display_name=display_name,
@@ -88,7 +89,12 @@ class RunnerHub:
                 websocket=websocket,
             )
             self._runners[license_id] = runner
-            return runner
+        if old_ws_to_close is not None:
+            try:
+                await asyncio.wait_for(old_ws_to_close.close(code=1000), timeout=2.0)
+            except Exception:
+                pass
+        return runner
 
     async def unregister(self, license_id: int, websocket: WebSocket) -> None:
         async with self._lock:
@@ -118,7 +124,10 @@ class RunnerHub:
                     pass
 
     def get_runner(self, license_id: int) -> ConnectedRunner | None:
-        return self._runners.get(license_id)
+        r = self._runners.get(license_id)
+        if r and (int(time.time()) - int(r.last_heartbeat)) > (self.STALE_AFTER_SEC * 2):
+            return None
+        return r
 
     def list_connected(self, license_id: int | None = None) -> list[dict[str, Any]]:
         items = []
@@ -150,6 +159,7 @@ class RunnerHub:
         elif msg_type == "job_result":
             job_id = str(data.get("job_id", ""))
             fut = runner.pending_jobs.pop(job_id, None)
+            runner.pending_job_kinds.pop(job_id, None)
             if fut and not fut.done():
                 fut.set_result(data.get("result") or {})
 
@@ -195,6 +205,7 @@ class RunnerHub:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
         runner.pending_jobs[job_id] = fut
+        runner.pending_job_kinds[job_id] = "autofill"
         try:
             await runner.websocket.send_json(
                 {
@@ -209,20 +220,28 @@ class RunnerHub:
             return await asyncio.wait_for(fut, timeout=timeout_sec)
         finally:
             runner.pending_jobs.pop(job_id, None)
+            runner.pending_job_kinds.pop(job_id, None)
 
-    async def cancel_active_jobs(self, license_id: int) -> None:
-        """Immediately aborts any in-flight autofill job on the connected Chrome extension/runner."""
+    async def cancel_active_jobs(self, license_id: int, kind: str | None = None) -> None:
+        """Immediately aborts in-flight jobs on the connected Chrome extension/runner (optionally scoped by kind: 'agent'|'autofill')."""
         runner = self._runners.get(license_id)
         if not runner:
             return
         try:
-            await runner.websocket.send_json({"type": "cancel_job"})
+            payload: dict[str, Any] = {"type": "cancel_job"}
+            if kind:
+                payload["job_kind"] = kind
+            await asyncio.wait_for(runner.websocket.send_json(payload), timeout=2.0)
         except Exception:
             pass
         for job_id, fut in list(runner.pending_jobs.items()):
+            j_kind = runner.pending_job_kinds.get(job_id, "")
+            if kind and j_kind and j_kind != kind:
+                continue
             if not fut.done():
                 fut.cancel()
             runner.pending_jobs.pop(job_id, None)
+            runner.pending_job_kinds.pop(job_id, None)
 
     async def send_manual_continue(self, license_id: int) -> bool:
         runner = self._runners.get(license_id)
@@ -285,13 +304,14 @@ class RunnerHub:
         Routed in Chrome extension directly to standalone `ai_agent_runner.js`
         (never touches batch `autofill_job` or `autofill_engine.js`).
         """
-        runner = self._runners.get(license_id)
+        runner = self.get_runner(license_id)
         if not runner or runner.kind != "extension":
             raise RuntimeError("Chrome-розширення CartoApp не підключене у вашому браузері.")
         job_id = uuid.uuid4().hex
         loop = asyncio.get_running_loop()
         fut: asyncio.Future = loop.create_future()
         runner.pending_jobs[job_id] = fut
+        runner.pending_job_kinds[job_id] = "agent"
         try:
             await runner.websocket.send_json(
                 {
@@ -302,8 +322,18 @@ class RunnerHub:
                 }
             )
             return await asyncio.wait_for(fut, timeout=timeout_sec)
+        except asyncio.TimeoutError:
+            try:
+                await asyncio.wait_for(
+                    runner.websocket.send_json({"type": "cancel_job", "job_kind": "agent"}),
+                    timeout=1.5,
+                )
+            except Exception:
+                pass
+            raise RuntimeError(f"Таймаут виконання команди агента «{command}» ({int(timeout_sec)}с).")
         finally:
             runner.pending_jobs.pop(job_id, None)
+            runner.pending_job_kinds.pop(job_id, None)
 
 
 def build_windows_runner_zip(server_base_url: str, runner_token: str, display_name: str) -> bytes:

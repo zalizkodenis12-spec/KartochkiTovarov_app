@@ -1333,42 +1333,51 @@ class Database:
         marketplace: str = "",
         min_confidence: float = 0.35,
         limit: int = 60,
+        license_id: int | None = None,
     ) -> list[dict[str, Any]]:
         norm_dom = self._normalize_domain(domain)
         mp = (marketplace or "").strip().lower()
         lim = max(1, min(int(limit), 200))
+        lic_clause = " AND (license_id = ? OR license_id IS NULL)" if license_id is not None else ""
+        lic_params: tuple[Any, ...] = (int(license_id),) if license_id is not None else ()
         with self._lock, self._connect() as conn:
             if mp and mp != "universal":
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT * FROM chat_agent_lessons
-                    WHERE (domain = ? OR marketplace = ?) AND confidence >= ?
+                    WHERE (domain = ? OR marketplace = ?) AND confidence >= ?{lic_clause}
                     ORDER BY CASE WHEN domain = ? THEN 0 ELSE 1 END,
                              confidence DESC, times_succeeded DESC, updated_at DESC
                     LIMIT ?
                     """,
-                    (norm_dom, mp, float(min_confidence), norm_dom, lim),
+                    (norm_dom, mp, float(min_confidence), *lic_params, norm_dom, lim),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """
+                    f"""
                     SELECT * FROM chat_agent_lessons
-                    WHERE domain = ? AND confidence >= ?
+                    WHERE domain = ? AND confidence >= ?{lic_clause}
                     ORDER BY confidence DESC, times_succeeded DESC, updated_at DESC
                     LIMIT ?
                     """,
-                    (norm_dom, float(min_confidence), lim),
+                    (norm_dom, float(min_confidence), *lic_params, lim),
                 ).fetchall()
             return [self._hydrate_chat_agent_lesson(r) for r in rows]
 
     def record_chat_agent_lesson_outcome(
-        self, lesson_id: int, succeeded: bool
+        self, lesson_id: int, succeeded: bool, license_id: int | None = None
     ) -> dict[str, Any] | None:
         now = int(time.time())
         with self._lock, self._connect() as conn:
-            existing = conn.execute(
-                "SELECT * FROM chat_agent_lessons WHERE id = ?", (int(lesson_id),)
-            ).fetchone()
+            if license_id is not None:
+                existing = conn.execute(
+                    "SELECT * FROM chat_agent_lessons WHERE id = ? AND (license_id = ? OR license_id IS NULL)",
+                    (int(lesson_id), int(license_id)),
+                ).fetchone()
+            else:
+                existing = conn.execute(
+                    "SELECT * FROM chat_agent_lessons WHERE id = ?", (int(lesson_id),)
+                ).fetchone()
             if not existing:
                 return None
             old_conf = float(existing["confidence"])

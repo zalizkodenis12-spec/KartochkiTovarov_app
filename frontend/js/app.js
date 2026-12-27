@@ -291,9 +291,13 @@
   }
 
   let _extSyncDone = false;
-  function syncChromeExtensionRunner() {
+  let _lastExtSyncPostTs = 0;
+  function syncChromeExtensionRunner(force = false) {
     const tok = state.user && state.user.runner_token;
     if (!tok) return;
+    const now = Date.now();
+    if (!force && now - _lastExtSyncPostTs < 15000) return;
+    _lastExtSyncPostTs = now;
     try {
       window.postMessage(
         {
@@ -303,7 +307,7 @@
           runnerToken: tok,
           displayName: (state.user && state.user.display_name) || '',
         },
-        '*'
+        window.location.origin
       );
     } catch (_e) {}
   }
@@ -311,8 +315,11 @@
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || ev.data.source !== 'CARTOAPP_EXT') return;
     if (ev.data.type === 'EXT_STATUS') {
-      if (!ev.data.connected && state.user && state.user.runner_token) {
-        syncChromeExtensionRunner();
+      if (!ev.data.connected) {
+        _extSyncDone = false;
+        if (!ev.data.connecting && state.user && state.user.runner_token) {
+          syncChromeExtensionRunner(false);
+        }
       } else if (ev.data.connected && !_extSyncDone) {
         _extSyncDone = true;
         refreshBrowserAndRunners();
@@ -369,6 +376,14 @@
   }
 
   function handleLogout(reason = '') {
+    try {
+      stopAgentCurrentRun();
+      agentQueuedPrompts.length = 0;
+      agentPendingAttachments.length = 0;
+      currentAgentSessionId = 0;
+      const chatBox = $('#agentChatMessages');
+      if (chatBox) chatBox.innerHTML = '';
+    } catch (_e) {}
     api.setToken('');
     closeProductModal();
     showGatekeeper(reason);
@@ -400,7 +415,7 @@
     } else if (tabId === 'browser') {
       refreshBrowserAndRunners();
     } else if (tabId === 'agent') {
-      loadAgentChatHistory();
+      if (!agentChatBusy) loadAgentChatHistory();
     } else if (tabId === 'finance') {
       loadFinanceData();
     } else if (tabId === 'vault') {
@@ -2450,12 +2465,17 @@
   let agentChatBusy = false;
 
   function renderAgentMarkdown(md) {
-    let s = esc(String(md || ''));
-    s = s.replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
-    s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+    // Extract fenced code blocks BEFORE inline bold/italic & line splitting so code stays intact!
+    const codeBlocks = [];
+    let s = esc(String(md || '')).replace(/```(?:\w+)?\r?\n?([\s\S]*?)```/g, (_m, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(`<pre><code>${code}</code></pre>`);
+      return `\n@@CODEBLOCK_${idx}@@\n`;
+    });
+    s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
-    const lines = s.split('\n');
+    const lines = s.split(/\r?\n/);
     const out = [];
     let listTag = '';
     const closeList = () => {
@@ -2465,6 +2485,12 @@
       }
     };
     for (const line of lines) {
+      const cbMatch = line.trim().match(/^@@CODEBLOCK_(\d+)@@$/);
+      if (cbMatch) {
+        closeList();
+        out.push(codeBlocks[Number(cbMatch[1])] || '');
+        continue;
+      }
       const ul = line.match(/^\s*[-*•]\s+(.+)$/);
       const ol = line.match(/^\s*\d+\.\s+(.+)$/);
       if (ul) {
@@ -2710,11 +2736,19 @@
     sb.setAttribute('aria-hidden', open ? 'false' : 'true');
   }
 
+  let agentHistoryReqSeq = 0;
+  let agentSessionsReqSeq = 0;
+  let agentRunSeq = 0;
+  let agentActiveRunPromise = null;
+  let agentUserStopped = false;
+
   async function loadAgentSessionsList() {
     const listEl = $('#agentSessionsList');
     if (!listEl) return [];
+    const reqId = ++agentSessionsReqSeq;
     try {
       const res = await api.listAgentChatSessions();
+      if (reqId !== agentSessionsReqSeq) return [];
       const sessions = (res && res.sessions) || [];
       listEl.innerHTML = '';
       if (sessions.length === 0) {
@@ -2725,20 +2759,26 @@
         const oval = document.createElement('div');
         oval.className = `agent-session-oval${Number(s.id) === Number(currentAgentSessionId) ? ' active' : ''}`;
         oval.innerHTML = `<span class="agent-session-title">${esc(s.title || 'Чат')}</span><button type="button" class="agent-session-del" title="Видалити">×</button>`;
-        oval.querySelector('.agent-session-title').onclick = () => {
+        oval.querySelector('.agent-session-title').onclick = async () => {
+          if (agentChatBusy) await stopAgentCurrentRun();
+          agentQueuedPrompts.length = 0;
+          renderAgentQueueBar();
           currentAgentSessionId = Number(s.id);
           toggleAgentSidebar(false);
           loadAgentChatHistory(currentAgentSessionId);
-          loadAgentSessionsList();
         };
         oval.querySelector('.agent-session-del').onclick = async (e) => {
           e.stopPropagation();
+          if (Number(currentAgentSessionId) === Number(s.id) && agentChatBusy) {
+            await stopAgentCurrentRun();
+          }
           await api.deleteAgentChatSession(s.id).catch(() => {});
           if (Number(currentAgentSessionId) === Number(s.id)) {
             currentAgentSessionId = 0;
             loadAgentChatHistory(0);
+          } else {
+            loadAgentSessionsList();
           }
-          loadAgentSessionsList();
         };
         listEl.appendChild(oval);
       }
@@ -2751,6 +2791,9 @@
   async function loadAgentChatHistory(sessionId = currentAgentSessionId) {
     const box = $('#agentChatMessages');
     if (!box) return;
+    const reqId = ++agentHistoryReqSeq;
+    const scrollBtn = $('#agentScrollBottomBtn');
+    if (scrollBtn) scrollBtn.classList.remove('visible');
     loadAgentSessionsList();
     if (!sessionId) {
       box.innerHTML = '<div class="agent-empty"><h3>З чого почнемо?</h3></div>';
@@ -2759,6 +2802,7 @@
     }
     try {
       const res = await api.getAgentChatHistory(sessionId);
+      if (reqId !== agentHistoryReqSeq) return;
       const msgs = (res && res.messages) || [];
       box.innerHTML = '';
       if (msgs.length === 0) {
@@ -2797,6 +2841,7 @@
   }
 
   async function stopAgentCurrentRun() {
+    agentUserStopped = true;
     if (agentAbortController) {
       try {
         agentAbortController.abort();
@@ -2847,17 +2892,27 @@
         const [picked] = agentQueuedPrompts.splice(idx, 1);
         renderAgentQueueBar();
         if (agentChatBusy) {
+          const prevRun = agentActiveRunPromise;
           await stopAgentCurrentRun();
-          setTimeout(() => runAgentPrompt(picked.text, picked.atts || []), 120);
-        } else {
-          runAgentPrompt(picked.text, picked.atts || []);
+          if (prevRun) await prevRun.catch(() => {});
         }
+        runAgentPrompt(picked.text, picked.atts || []);
       };
       bar.appendChild(row);
     });
   }
 
-  async function runAgentPrompt(text, atts) {
+  function runAgentPrompt(text, atts) {
+    const p = _runAgentPromptInner(text, atts);
+    agentActiveRunPromise = p;
+    return p;
+  }
+
+  async function _runAgentPromptInner(text, atts) {
+    const mySeq = ++agentRunSeq;
+    const runStartSessionId = currentAgentSessionId;
+    agentUserStopped = false;
+
     setAgentEmptyMode(false);
     appendUserMessageNode({ content: text, attachments: atts });
     const box = $('#agentChatMessages');
@@ -2866,16 +2921,20 @@
     box.scrollTop = box.scrollHeight;
 
     agentChatBusy = true;
-    agentAbortController = new AbortController();
+    const myAbort = new AbortController();
+    agentAbortController = myAbort;
     updateAgentActionButton();
     let acc = '';
     let wasAborted = false;
+    let gotDone = false;
     try {
       await api.streamAgentChat(
         text,
         atts,
         (ev) => {
-          if (ev.session_id && !currentAgentSessionId) {
+          if (mySeq !== agentRunSeq) return;
+          const wasNearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 95;
+          if (ev.session_id && !runStartSessionId && !currentAgentSessionId) {
             currentAgentSessionId = Number(ev.session_id);
           }
           if (ev.type === 'tool' && ev.label) {
@@ -2884,19 +2943,26 @@
             acc += ev.text;
             aiNode._setRawText(acc);
           } else if (ev.type === 'error') {
+            gotDone = true;
             const errMsg = ev.error || 'Невідома помилка агента';
             acc += (acc ? '\n\n' : '') + `Помилка: ${errMsg}`;
             aiNode._setRawText(acc);
-          } else if (ev.type === 'done' && ev.message) {
-            aiNode.dataset.msgId = String(ev.message.id || '');
-            if (!acc && ev.message.content) aiNode._setRawText(ev.message.content);
+          } else if (ev.type === 'done') {
+            gotDone = true;
+            if (ev.message) {
+              aiNode.dataset.msgId = String(ev.message.id || '');
+              if (!acc && ev.message.content) aiNode._setRawText(ev.message.content);
+            }
             loadAgentSessionsList();
           }
-          box.scrollTop = box.scrollHeight;
+          if (wasNearBottom) box.scrollTop = box.scrollHeight;
         },
-        currentAgentSessionId,
-        agentAbortController.signal
+        runStartSessionId,
+        myAbort.signal
       );
+      if (mySeq === agentRunSeq && !gotDone && !acc) {
+        aiNode._setRawText('Зʼєднання з агентом перервано до завершення відповіді. Спробуйте ще раз.');
+      }
     } catch (err) {
       if (err && err.name === 'AbortError') {
         wasAborted = true;
@@ -2905,13 +2971,15 @@
         aiNode._setRawText(`Помилка: ${err.message || 'Не вдалося отримати відповідь'}`);
       }
     } finally {
-      agentChatBusy = false;
-      agentAbortController = null;
-      updateAgentActionButton();
-      if (!wasAborted && agentQueuedPrompts.length > 0) {
-        const nextItem = agentQueuedPrompts.shift();
-        renderAgentQueueBar();
-        if (nextItem) runAgentPrompt(nextItem.text, nextItem.atts || []);
+      if (mySeq === agentRunSeq) {
+        agentChatBusy = false;
+        agentAbortController = null;
+        updateAgentActionButton();
+        if (!wasAborted && !agentUserStopped && agentQueuedPrompts.length > 0) {
+          const nextItem = agentQueuedPrompts.shift();
+          renderAgentQueueBar();
+          if (nextItem) runAgentPrompt(nextItem.text, nextItem.atts || []);
+        }
       }
     }
   }

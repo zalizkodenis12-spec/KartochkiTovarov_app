@@ -46,8 +46,9 @@ def _normalize_img_url_key(url: str) -> str:
         p = urlparse(s)
         host = (p.netloc or "").lower().removeprefix("www.")
         path = (p.path or "").strip().lower().rstrip("/")
-        # Strip common CDN resize path segments (e.g. /big/, /small/, /original/, /w640_h640/)
+        # Strip common CDN resize path segments AND Prom.ua inline `_w640_h640_` size tokens!
         norm_path = re.sub(r"/(?:w\d+_h\d+|big|small|medium|large|original|goods/images/\w+)/", "/", path)
+        norm_path = re.sub(r"_w\d+_h\d+(?=_|\.)", "", norm_path)
         return f"{host}{norm_path}"
     except Exception:
         return s.lower()
@@ -57,7 +58,8 @@ def _img_filename_stem(url: str) -> str:
     """Extracts a meaningful numeric/hash stem (len >= 6) from image filename for cross-size dedup."""
     try:
         name = Path(urlparse(url).path).stem.lower()
-        # Strip trailing size suffixes like _600x600 or -big
+        # Strip trailing/inline size suffixes like _600x600, _w200_h200_, -big
+        name = re.sub(r"_w\d+_h\d+", "", name)
         name = re.sub(r"(?:[_-](?:\d+x\d+|big|small|thumb|medium|orig|preview))+$", "", name)
         if len(name) >= 6 and name not in ("image", "photo", "picture", "product", "default", "noimage"):
             return name
@@ -206,9 +208,8 @@ async def find_exact_extra_photos_for_product(
     # 1. Exact original donor_url FIRST (highest precision!)
     if clean_donor.startswith("http"):
         try:
-            allow_loc = allow_local_for_tests or ("127.0.0.1" in clean_donor or "localhost" in clean_donor)
             scraped = await asyncio.wait_for(
-                scrape_donor_url(clean_donor, allow_local_for_tests=allow_loc),
+                scrape_donor_url(clean_donor, allow_local_for_tests=allow_local_for_tests),
                 timeout=12.0,
             )
             if scraped:
@@ -240,21 +241,30 @@ async def find_exact_extra_photos_for_product(
 
             async def _scrape_one(u: str):
                 try:
-                    allow_loc = allow_local_for_tests or ("127.0.0.1" in u or "localhost" in u)
                     sc = await asyncio.wait_for(
-                        scrape_donor_url(u, allow_local_for_tests=allow_loc),
+                        scrape_donor_url(u, allow_local_for_tests=allow_local_for_tests),
                         timeout=9.0,
                     )
                     if not sc or not sc.raw_images:
                         return None
+                    cand_text = f"{sc.raw_title or ''} {sc.sku or ''}".strip()
                     score = score_exact_product_match(
                         query=clean_title,
+                        candidate_text=cand_text,
                         sku=clean_sku,
                         candidate_title=sc.raw_title or "",
-                        candidate_sku=sc.sku or "",
-                        candidate_url=u,
                     )
-                    if score >= 55:
+                    # Seller-SKU mismatch fallback (matches orchestrator.py:383-391)
+                    if score == -50 and clean_sku:
+                        sc_fb = score_exact_product_match(
+                            query=clean_title,
+                            candidate_text=sc.raw_title or "",
+                            sku="",
+                            candidate_title=sc.raw_title or "",
+                        )
+                        if sc_fb >= 12:
+                            score = min(sc_fb, 18)
+                    if score >= 12:
                         return (score, u, sc)
                 except Exception:
                     return None
@@ -287,9 +297,6 @@ async def find_exact_extra_photos_for_product(
     # 3. Prepare, clean, deduplicate & Vision-verify (ZERO watermarks!)
     search_q = " ".join(x for x in [clean_title, clean_sku] if x).strip()
     key_seed = f"agent_{int(time.time())}_{hashlib.md5((search_q or clean_donor).encode('utf-8')).hexdigest()[:8]}"
-    allow_local_img = allow_local_for_tests or any(
-        ("127.0.0.1" in u or "localhost" in u) for u in candidate_images
-    )
     # Request a couple extra so perceptual dedup against existing local files still leaves `want` fresh photos
     existing_sigs = _load_existing_signatures(existing_local_paths or []) if clean_mode == "add" else []
     fetch_cap = min(10, want + (len(existing_sigs) if existing_sigs else 0))
@@ -300,15 +307,16 @@ async def find_exact_extra_photos_for_product(
         search_query=search_q,
         settings=photo_settings,
         product_key=key_seed,
-        allow_local_for_tests=allow_local_img,
-        search_enabled=search_enabled and len(candidate_images) < want,
+        allow_local_for_tests=allow_local_for_tests,
+        search_enabled=search_enabled,
         vision_auditor=vision_auditor,
         product_title=clean_title or search_q,
     )
 
-    # 4. Perceptual dedup against existing local images already on the card (when mode == "add")
+    # 4. Perceptual dedup against existing local images already on the card (keep remote_imgs in lockstep!)
     final_local_paths: list[str] = []
-    for lp in local_paths:
+    final_remote_urls: list[str] = []
+    for idx_lp, lp in enumerate(local_paths):
         if len(final_local_paths) >= want:
             break
         if existing_sigs:
@@ -322,8 +330,11 @@ async def find_exact_extra_photos_for_product(
             except Exception:
                 pass
         final_local_paths.append(lp)
+        if idx_lp < len(remote_imgs) and str(remote_imgs[idx_lp]).startswith("http"):
+            final_remote_urls.append(str(remote_imgs[idx_lp]))
 
-    final_remote_urls = [u for u in remote_imgs if u.startswith("http")][:want]
+    if not final_local_paths and remote_imgs:
+        final_remote_urls = [u for u in remote_imgs if str(u).startswith("http")][:want]
     base = (server_base_url or "").strip().rstrip("/")
     final_image_urls = (
         [f"{base}/api/runner/media?path={quote(p)}" for p in final_local_paths]

@@ -14,15 +14,17 @@
       {
         source: 'CARTOAPP_EXT',
         type: 'EXT_STATUS',
-        installed: true,
+        installed: status ? status.installed !== false : true,
         connected: Boolean(status && status.connected),
+        connecting: Boolean(status && status.connecting),
         serverUrl: (status && status.serverHttpUrl) || '',
         browserInfo: (status && status.browserInfo) || 'Chrome-розширення CartoApp',
       },
-      '*'
+      window.location.origin
     );
   }
 
+  let pingTimer = null;
   function pingExtensionStatus() {
     try {
       chrome.runtime.sendMessage({ type: 'GET_STATUS' }, (resp) => {
@@ -30,7 +32,11 @@
         announceToPage(resp || { connected: false });
       });
     } catch (_e) {
-      // Extension reloaded
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      announceToPage({ installed: false, connected: false });
     }
   }
 
@@ -50,7 +56,8 @@
           },
           (resp) => {
             if (chrome.runtime.lastError) return;
-            announceToPage(resp || { connected: false });
+            // Only announce if connected (avoids infinite SYNC_RUNNER <-> EXT_STATUS loop while WS is connecting!)
+            if (resp && resp.connected) announceToPage(resp);
           }
         );
       } catch (_e) {}
@@ -61,5 +68,5 @@
 
   // Notify immediately on load and keep MV3 service worker warm while CartoApp tab is open
   pingExtensionStatus();
-  setInterval(pingExtensionStatus, 10000);
+  pingTimer = setInterval(pingExtensionStatus, 10000);
 })();

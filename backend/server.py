@@ -183,8 +183,11 @@ def _get_real_client_ip(request: Request) -> str:
 
 
 def create_app(db_instance: Database | None = None) -> FastAPI:
+    from .ai.gemini_engine import GeminiCardEngine
+
     db = db_instance or Database()
     orchestrator = BatchOrchestrator(db)
+    shared_gemini_engine = GeminiCardEngine(db)
 
     debug_docs = os.getenv("DWS_DEBUG", "0") == "1"
     app = FastAPI(
@@ -891,12 +894,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             raise HTTPException(status_code=401, detail=err)
         if len(body.screenshot_b64) > 6_000_000:
             raise HTTPException(status_code=413, detail="Скріншот завеликий.")
-        from .ai.gemini_engine import GeminiCardEngine
         from .ai.vision_agent import run_vision_step
 
-        engine = GeminiCardEngine(db)
         return await run_vision_step(
-            engine,
+            shared_gemini_engine,
             task=body.task,
             screenshot_b64=body.screenshot_b64,
             elements=body.elements,
@@ -1043,7 +1044,9 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         lic, err = db.authenticate_runner_token(rtok)
         if not lic:
             raise HTTPException(status_code=401, detail=err)
-        lessons = db.get_chat_agent_lessons(domain=domain, marketplace=marketplace, limit=60)
+        lessons = db.get_chat_agent_lessons(
+            domain=domain, marketplace=marketplace, limit=60, license_id=int(lic["id"])
+        )
         return {"ok": True, "lessons": lessons}
 
     @app.post("/api/runner/chat-agent-learn")
@@ -1060,8 +1063,11 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         for item in body.lessons:
             if not isinstance(item, dict):
                 continue
+            item_domain = str(item.get("domain") or body.domain or "").strip()
+            if not item_domain:
+                continue
             saved_lesson = db.upsert_chat_agent_lesson(
-                domain=str(item.get("domain") or body.domain),
+                domain=item_domain,
                 marketplace=str(item.get("marketplace") or body.marketplace),
                 task_kind=str(item.get("task_kind") or item.get("rule_type") or "edit_field"),
                 field_role=str(item.get("field_role") or ""),
@@ -1082,7 +1088,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             except (ValueError, TypeError):
                 continue
             updated = db.record_chat_agent_lesson_outcome(
-                lesson_id, succeeded=bool(outcome.get("succeeded", True))
+                lesson_id, succeeded=bool(outcome.get("succeeded", True)), license_id=lid_user
             )
             if updated is not None and not any(s.get("id") == updated.get("id") for s in saved):
                 saved.append(updated)
@@ -1175,7 +1181,7 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
         uid = int(user["id"])
         request_agent_cancel(uid)
-        await runner_hub.cancel_active_jobs(uid)
+        await runner_hub.cancel_active_jobs(uid, kind="agent")
         return {"ok": True}
 
     @app.post("/api/agent/chat/stream")
@@ -1185,16 +1191,14 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(get_current_user),
     ) -> StreamingResponse:
         from .ai.chat_agent import stream_agent_chat
-        from .ai.gemini_engine import GeminiCardEngine
 
-        engine = GeminiCardEngine(db)
         gen = stream_agent_chat(
             user=user,
             message=body.message,
             attachments=body.attachments,
             session_id=body.session_id,
             db=db,
-            engine=engine,
+            engine=shared_gemini_engine,
             orchestrator=orchestrator,
             runner_hub=runner_hub,
             server_base_url=_resolve_public_base_url(request),
@@ -1411,9 +1415,10 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
             return
         try:
             while True:
-                msg = await websocket.receive_json()
-                await runner_hub.handle_message(runner, msg)
-        except WebSocketDisconnect:
+                msg = await asyncio.wait_for(websocket.receive_json(), timeout=65.0)
+                if isinstance(msg, dict):
+                    await runner_hub.handle_message(runner, msg)
+        except (WebSocketDisconnect, asyncio.TimeoutError):
             pass
         except Exception:
             pass
