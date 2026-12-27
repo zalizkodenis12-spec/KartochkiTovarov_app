@@ -1032,6 +1032,62 @@ def create_app(db_instance: Database | None = None) -> FastAPI:
 
         return {"ok": True, "saved_count": len(saved), "lessons": saved}
 
+    # STRICTLY ISOLATED AI Chat Agent Self-Learning Endpoints (`chat_agent_lessons` ONLY!)
+    @app.get("/api/runner/chat-agent-memory")
+    async def api_runner_chat_agent_memory(
+        request: Request,
+        domain: str = Query(default=""),
+        marketplace: str = Query(default="universal"),
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        lessons = db.get_chat_agent_lessons(domain=domain, marketplace=marketplace, limit=60)
+        return {"ok": True, "lessons": lessons}
+
+    @app.post("/api/runner/chat-agent-learn")
+    async def api_runner_chat_agent_learn(
+        body: RunnerAgentLearnRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        rtok = request.headers.get("X-Runner-Token", "").strip()
+        lic, err = db.authenticate_runner_token(rtok)
+        if not lic:
+            raise HTTPException(status_code=401, detail=err)
+        lid_user = int(lic["id"])
+        saved: list[dict[str, Any]] = []
+        for item in body.lessons:
+            if not isinstance(item, dict):
+                continue
+            saved_lesson = db.upsert_chat_agent_lesson(
+                domain=str(item.get("domain") or body.domain),
+                marketplace=str(item.get("marketplace") or body.marketplace),
+                task_kind=str(item.get("task_kind") or item.get("rule_type") or "edit_field"),
+                field_role=str(item.get("field_role") or ""),
+                selector_hint=str(item.get("selector_hint") or ""),
+                action=item.get("action") if isinstance(item.get("action"), dict) else (
+                    item.get("fix_action") if isinstance(item.get("fix_action"), dict) else None
+                ),
+                note=str(item.get("note") or ""),
+                license_id=lid_user,
+                succeeded=bool(item.get("succeeded", True)),
+            )
+            saved.append(saved_lesson)
+        for outcome in body.lesson_outcomes:
+            if not isinstance(outcome, dict) or outcome.get("lesson_id") is None:
+                continue
+            try:
+                lesson_id = int(outcome["lesson_id"])
+            except (ValueError, TypeError):
+                continue
+            updated = db.record_chat_agent_lesson_outcome(
+                lesson_id, succeeded=bool(outcome.get("succeeded", True))
+            )
+            if updated is not None and not any(s.get("id") == updated.get("id") for s in saved):
+                saved.append(updated)
+        return {"ok": True, "saved_count": len(saved), "lessons": saved}
+
     @app.get("/api/agent/lessons")
     async def api_agent_lessons(
         user: dict[str, Any] = Depends(get_current_user),

@@ -31,7 +31,8 @@ const MARKETPLACE_LIST_URLS = {
   bigl: 'https://my.prom.ua/cms/product',
   rozetka: 'https://seller.rozetka.com.ua/main/goods',
   olx: 'https://www.olx.ua/uk/myaccount/',
-  shafa: '',
+  shafa: 'https://shafa.ua/uk/my/clothes',
+  horoshop: 'https://admin.horoshop.ua/',
 };
 
 const existingCatalogCache = new Map(); // cacheKey -> { ts, items: [{title, sku}] }
@@ -327,6 +328,17 @@ async function connectWebSocket(forceReconnect = false) {
       const jobId = msg.job_id;
       const startUrl = String(msg.start_url || MARKETPLACE_DEFAULT_URLS.zakupka);
       const res = await handleLaunchTab(startUrl);
+      sendJson({ type: 'job_result', job_id: jobId, result: res });
+      return;
+    }
+    if (mtype === 'agent_command') {
+      const jobId = msg.job_id;
+      let res;
+      try {
+        res = await handleAgentCommand(msg);
+      } catch (err) {
+        res = { ok: false, error: String(err && err.message ? err.message : err) };
+      }
       sendJson({ type: 'job_result', job_id: jobId, result: res });
       return;
     }
@@ -788,6 +800,322 @@ async function handleVisionTask(msg) {
     break;
   }
   return finalResult;
+}
+
+/**
+ * AI Agent v6.0 — Strictly Isolated Command Dispatcher.
+ * Injects ONLY `ai_agent_runner.js` (NEVER touches `autofill_engine.js` or `handleAutofillJob`).
+ * Uses isolated self-learning memory endpoints (`/api/runner/chat-agent-memory` & `/api/runner/chat-agent-learn`).
+ */
+async function handleAgentCommand(msg) {
+  activeJobInFlight++;
+  try {
+    const command = String(msg.command || '').trim();
+    const payload = msg.payload && typeof msg.payload === 'object' ? Object.assign({}, msg.payload) : {};
+    const marketplace = String(payload.marketplace || 'universal').toLowerCase();
+    const domainRe = MARKETPLACE_DOMAIN_RE[marketplace] || null;
+    const productUrl = String(payload.product_url || '').trim();
+    let startUrl = String(
+      payload.start_url || MARKETPLACE_LIST_URLS[marketplace] || MARKETPLACE_DEFAULT_URLS[marketplace] || ''
+    ).trim();
+    const preferOpenTab = Boolean(payload.prefer_open_tab);
+
+    let tab = null;
+    const winId = await findPreferredWindowId();
+    const allTabs = await chrome.tabs.query(winId ? { windowId: winId } : {});
+
+    // 1. Resolve target seller tab without hijacking CartoApp UI tabs
+    if (domainRe) {
+      if (workingTabId !== null) {
+        try {
+          const cand = await chrome.tabs.get(workingTabId);
+          if (cand && !cand.incognito && cand.url && domainRe.test(cand.url)) {
+            tab = cand;
+          }
+        } catch (_e) {}
+      }
+      if (!tab) {
+        tab = allTabs.find((t) => !t.incognito && t.active && t.url && domainRe.test(t.url)) || null;
+      }
+      if (!tab) {
+        tab = allTabs.find((t) => !t.incognito && t.url && domainRe.test(t.url)) || null;
+      }
+      // Preserve seller's custom subdomain on Zakupka / Horoshop if already open
+      if (tab && tab.url && (marketplace === 'zakupka' || marketplace === 'horoshop')) {
+        try {
+          const curOrigin = new URL(tab.url).origin;
+          if (marketplace === 'zakupka' && /zakupka\.com/i.test(curOrigin)) {
+            startUrl = `${curOrigin}/cabinet/tovary-foto/`;
+          } else if (marketplace === 'horoshop' && !payload.start_url) {
+            startUrl = `${curOrigin}/`;
+          }
+        } catch (_e) {}
+      }
+    }
+
+    if (!tab && preferOpenTab) {
+      tab =
+        allTabs.find(
+          (t) =>
+            !t.incognito &&
+            t.active &&
+            t.url &&
+            Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
+        ) ||
+        allTabs.find(
+          (t) => !t.incognito && t.url && Object.values(MARKETPLACE_DOMAIN_RE).some((rx) => rx.test(t.url))
+        ) ||
+        null;
+    }
+
+    if (!tab) {
+      const openUrl = productUrl || startUrl;
+      if (openUrl) {
+        tab = await ensureSellerTab(openUrl, { forceFresh: false });
+      }
+    }
+
+    if (!tab || !tab.id) {
+      return {
+        ok: false,
+        error: `Не знайдено вкладки маркетплейсу (${marketplace}). Відкрийте кабінет продавця у Chrome.`,
+      };
+    }
+
+    workingTabId = tab.id;
+    await safeTabCall(() => chrome.tabs.update(tab.id, { active: true }));
+    await sleep(250);
+
+    // 2. Navigate cleanly to direct product_url OR catalog list URL when needed
+    let navigatedForProduct = false;
+    if ((command === 'edit_product' || command === 'inspect_page') && productUrl) {
+      const curBase = normalizeUrlNoHash(tab.url || '');
+      const tgtBase = normalizeUrlNoHash(productUrl);
+      if (curBase !== tgtBase) {
+        tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: productUrl, active: true }));
+        tab = await waitForTabComplete(tab.id, 25000, true);
+        await sleep(350);
+      }
+      navigatedForProduct = true;
+    } else if ((command === 'edit_product' || command === 'inspect_page') && payload.product_query && tab.url) {
+      const isListAlready = /\/(?:tovary-foto|cms\/product|main\/goods|my\/clothes|myaccount)\/?(?:\?.*)?$/i.test(tab.url);
+      const isBlankCreate = /\/(?:new|create|add|add-product)\/?(?:\?.*)?$/i.test(tab.url);
+      if ((!isListAlready || isBlankCreate) && startUrl) {
+        const curBase = normalizeUrlNoHash(tab.url);
+        const listBase = normalizeUrlNoHash(startUrl);
+        if (isBlankCreate || curBase !== listBase) {
+          tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: startUrl, active: true }));
+          tab = await waitForTabComplete(tab.id, 25000, true);
+          await sleep(350);
+        }
+      }
+    } else if ((command === 'scan_catalog' || command === 'delete_products') && startUrl && tab.url) {
+      const isEditOrCreate = /\/(?:edit|create|new|add|add-product)(?:\/|\?|$)/i.test(tab.url);
+      const isSameDomain = !domainRe || domainRe.test(tab.url);
+      if (isEditOrCreate || !isSameDomain) {
+        tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: startUrl, active: true }));
+        tab = await waitForTabComplete(tab.id, 25000, true);
+        await sleep(400);
+      }
+    }
+
+    // 3. Fetch isolated chat-agent lessons from `chat_agent_lessons` (NEVER touches `agent_lessons`)
+    let domain = '';
+    try {
+      domain = new URL(tab.url || startUrl || 'https://localhost').hostname.replace(/^www\./i, '');
+    } catch (_e) {}
+    let learnedLessons = [];
+    if (domain && command === 'edit_product') {
+      try {
+        const mem = await getRunnerApi(
+          `/api/runner/chat-agent-memory?domain=${encodeURIComponent(domain)}&marketplace=${encodeURIComponent(marketplace)}`,
+          6000
+        );
+        if (mem && Array.isArray(mem.lessons)) {
+          learnedLessons = mem.lessons;
+        }
+      } catch (_e) {}
+    }
+
+    const execAgentInTab = async (tabId, cmd, cmdPayload) => {
+      await chrome.scripting.executeScript({ target: { tabId }, files: ['ai_agent_runner.js'] });
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: (req) => {
+          if (typeof window.__cartoAiAgentExecute !== 'function') {
+            return { ok: false, error: 'ai_agent_runner.js не ініціалізував __cartoAiAgentExecute.' };
+          }
+          return window.__cartoAiAgentExecute(req);
+        },
+        args: [{ command: cmd, payload: cmdPayload }],
+      });
+      return (results && results[0] && results[0].result) || { ok: false, error: 'Порожня відповідь вкладки.' };
+    };
+
+    // 4A. Multi-page catalog scanning (`scan_catalog`)
+    if (command === 'scan_catalog') {
+      const maxPages = Math.max(1, Math.min(15, Number(payload.max_pages) || 6));
+      const allItems = [];
+      const seenKeys = new Set();
+      let pagesScanned = 0;
+      let lastUrl = tab.url || startUrl;
+
+      for (let pageIdx = 0; pageIdx < maxPages; pageIdx++) {
+        const pageRes = await execAgentInTab(
+          tab.id,
+          'scan_catalog',
+          Object.assign({}, payload, { _already_searched: pageIdx > 0 })
+        );
+        if (!pageRes || pageRes.ok === false) {
+          if (pagesScanned === 0) return pageRes || { ok: false, error: 'Не вдалося просканувати каталог.' };
+          break;
+        }
+        pagesScanned++;
+        lastUrl = pageRes.url || lastUrl;
+        let newlyAdded = 0;
+        for (const item of Array.isArray(pageRes.items) ? pageRes.items : []) {
+          const key = String(item.id || item.url || (item.title || '').toLowerCase()).trim();
+          if (!key || seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          allItems.push(item);
+          newlyAdded++;
+        }
+        if (pageIdx + 1 >= maxPages || !pageRes.has_next_page) break;
+        if (pageIdx > 0 && newlyAdded === 0) break;
+
+        if (pageRes.next_page_url && normalizeUrlNoHash(pageRes.next_page_url) !== normalizeUrlNoHash(lastUrl)) {
+          tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: pageRes.next_page_url, active: true }));
+          tab = await waitForTabComplete(tab.id, 22000, true);
+          await sleep(400);
+        } else if (pageRes.can_click_next) {
+          const clickRes = await execAgentInTab(tab.id, 'click_next_page', {});
+          if (!clickRes || !clickRes.ok) break;
+          tab = await waitForTabComplete(tab.id, 15000, false).catch(() => tab);
+          await sleep(450);
+        } else {
+          break;
+        }
+      }
+
+      return {
+        ok: true,
+        url: lastUrl,
+        pages_scanned: pagesScanned,
+        items: allItems,
+      };
+    }
+
+    // 4B. Safe product / duplicate deletion (`delete_products`)
+    if (command === 'delete_products') {
+      return await execAgentInTab(tab.id, 'delete_products', payload);
+    }
+
+    // 4C. Navigation-aware `edit_product` & `inspect_page` (up to 5 hops, preserving `is_list_tab`!)
+    if (command === 'edit_product' || command === 'inspect_page') {
+      if (command === 'edit_product') {
+        await installSaveNetworkHook(tab.id);
+      }
+      let finalRes = { ok: false, error: 'Порожня відповідь AI-агента.' };
+      for (let hop = 0; hop < 5; hop++) {
+        finalRes = await execAgentInTab(
+          tab.id,
+          command,
+          Object.assign({}, payload, {
+            _opened_product: navigatedForProduct,
+            learned_lessons: learnedLessons,
+          })
+        );
+        if (finalRes && finalRes.need_navigate) {
+          const nextUrl = String(finalRes.need_navigate);
+          // CRITICAL: If `is_list_tab` is true (e.g. Zakupka "Всі товари" or pagination page 2),
+          // keep `navigatedForProduct = false` so the next hop STILL searches for `product_query`!
+          if (!finalRes.is_list_tab) {
+            navigatedForProduct = true;
+          }
+          tab = await safeTabCall(() => chrome.tabs.update(tab.id, { url: nextUrl, active: true }));
+          tab = await waitForTabComplete(tab.id, 25000, true);
+          await sleep(400);
+          if (command === 'edit_product') {
+            await installSaveNetworkHook(tab.id);
+          }
+          continue;
+        }
+        break;
+      }
+
+      // Prom.ua / Bigl safe 2-step exit (`Зберегти, перейти до списку`) from background.js so reload never drops result
+      if (command === 'edit_product' && finalRes && finalRes.ok && finalRes.needs_prom_list_exit && tab && tab.id) {
+        try {
+          await chrome.scripting
+            .executeScript({
+              target: { tabId: tab.id },
+              func: () => {
+                const rx = /(зберегти,?\s*перейти\s+до\s+списку|сохранить,?\s*перейти\s+к\s+списку)/i;
+                const els = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+                const hit = els.find((el) => {
+                  const r = el.getBoundingClientRect();
+                  if (r.width < 20 || r.height < 16) return false;
+                  const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                  return rx.test(t) && t.length <= 50;
+                });
+                if (!hit) return false;
+                hit.scrollIntoView({ behavior: 'instant', block: 'center' });
+                hit.click();
+                return true;
+              },
+            })
+            .catch(() => null);
+          await waitForTabComplete(tab.id, 12000, false).catch(() => null);
+          await sleep(400);
+        } catch (_e) {}
+      }
+
+      // OLX / Shafa post-save promo-upsell skip ("Опублікувати без реклами" / "Пропустити")
+      if (
+        command === 'edit_product' &&
+        finalRes &&
+        finalRes.ok &&
+        finalRes.saved &&
+        (marketplace === 'shafa' || marketplace === 'olx') &&
+        tab &&
+        tab.id
+      ) {
+        try {
+          await sleep(700);
+          const afterTab = await waitForTabComplete(tab.id, 8000, false).catch(() => null);
+          const afterUrl = (afterTab && afterTab.url) || '';
+          if (/promotion-packages|promotion|promote|upsell|confirm/i.test(afterUrl)) {
+            await chrome.scripting
+              .executeScript({
+                target: { tabId: tab.id },
+                func: () => {
+                  const promoRx =
+                    /^(опублікувати|опубликовать|продовжити|продолжить|зберегти|сохранить)\s+(без\s+реклам|без\s+просуван|без\s+продвижен|безкоштовн|бесплатн)/i;
+                  const shortRx = /^(без\s+реклам[иы]|не\s+рекламувати|пропустити|пропустить)$/i;
+                  const hit = Array.from(document.querySelectorAll('button, a, [role="button"]')).find((el) => {
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 20 || r.height < 16) return false;
+                    const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    return t && t.length <= 50 && (promoRx.test(t) || shortRx.test(t));
+                  });
+                  if (!hit) return false;
+                  hit.click();
+                  return true;
+                },
+              })
+              .catch(() => null);
+          }
+        } catch (_e) {}
+      }
+
+      return finalRes;
+    }
+
+    return { ok: false, error: `Невідома команда AI-агента: ${command}` };
+  } finally {
+    activeJobInFlight = Math.max(0, activeJobInFlight - 1);
+    lastJobFinishedTs = Date.now();
+  }
 }
 
 async function handleLaunchTab(startUrl) {
@@ -1649,6 +1977,49 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         translated: resp && typeof resp.translated === 'string' ? resp.translated : '',
         error: resp && resp.error ? resp.error : '',
       });
+    })();
+    return true;
+  }
+
+  // AI Agent v6.0: Strictly Isolated Self-Learning Memory Fetch (`chat_agent_lessons`)
+  if (msg.type === 'GET_CHAT_AGENT_MEMORY') {
+    (async () => {
+      try {
+        const domain = encodeURIComponent(String(msg.domain || ''));
+        const marketplace = encodeURIComponent(String(msg.marketplace || 'universal'));
+        const resp = await getRunnerApi(
+          `/api/runner/chat-agent-memory?domain=${domain}&marketplace=${marketplace}`,
+          8000
+        );
+        sendResponse({
+          ok: Boolean(resp && resp.ok !== false),
+          lessons: resp && Array.isArray(resp.lessons) ? resp.lessons : [],
+          error: resp && resp.error ? resp.error : '',
+        });
+      } catch (err) {
+        sendResponse({ ok: false, lessons: [], error: String(err && err.message ? err.message : err) });
+      }
+    })();
+    return true;
+  }
+
+  // AI Agent v6.0: Strictly Isolated Self-Learning Save (`chat_agent_lessons`)
+  if (msg.type === 'SAVE_CHAT_AGENT_LESSON') {
+    (async () => {
+      try {
+        const resp = await postRunnerApi(
+          '/api/runner/chat-agent-learn',
+          {
+            domain: String(msg.domain || ''),
+            marketplace: String(msg.marketplace || 'universal'),
+            lessons: Array.isArray(msg.lessons) ? msg.lessons : [],
+          },
+          8000
+        );
+        sendResponse(resp);
+      } catch (err) {
+        sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
+      }
     })();
     return true;
   }

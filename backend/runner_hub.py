@@ -273,6 +273,38 @@ class RunnerHub:
         finally:
             runner.pending_jobs.pop(job_id, None)
 
+    async def dispatch_agent_command(
+        self,
+        license_id: int,
+        command: str,
+        payload: dict[str, Any],
+        timeout_sec: float = 180.0,
+    ) -> dict[str, Any]:
+        """
+        STRICTLY ISOLATED AI Chat Agent WebSocket dispatcher.
+        Routed in Chrome extension directly to standalone `ai_agent_runner.js`
+        (never touches batch `autofill_job` or `autofill_engine.js`).
+        """
+        runner = self._runners.get(license_id)
+        if not runner or runner.kind != "extension":
+            raise RuntimeError("Chrome-розширення CartoApp не підключене у вашому браузері.")
+        job_id = uuid.uuid4().hex
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        runner.pending_jobs[job_id] = fut
+        try:
+            await runner.websocket.send_json(
+                {
+                    "type": "agent_command",
+                    "job_id": job_id,
+                    "command": str(command or "").strip(),
+                    "payload": payload or {},
+                }
+            )
+            return await asyncio.wait_for(fut, timeout=timeout_sec)
+        finally:
+            runner.pending_jobs.pop(job_id, None)
+
 
 def build_windows_runner_zip(server_base_url: str, runner_token: str, display_name: str) -> bytes:
     """

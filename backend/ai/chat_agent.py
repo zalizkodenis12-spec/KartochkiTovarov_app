@@ -1,12 +1,13 @@
 """
-CartoApp In-App AI Agent (Gemini-like Chat + Live Tool Execution + Browser Vision Control).
-
-Streams SSE events:
-  - {"type": "thinking"}
-  - {"type": "tool", "label": "..."}
-  - {"type": "delta", "text": "..."}
-  - {"type": "done", "message": {...}}
-  - {"type": "error", "error": "..."}
+CartoApp AI Agent v6.0 — Isolated Autonomous Marketplace Seller & Browser Controller.
+100% isolated from batch autofill (`orchestrator.py` / `autofill_engine.js`):
+  - Exact + Fuzzy batch/log lookup (`find_batch_and_logs`)
+  - Full product inspection & surgical editing on ALL 6 marketplaces (Prom, Rozetka, Zakupka, OLX, Shafa, Horoshop)
+  - Bulk editing across every product in a named batch/log (`bulk_edit_batch_products`)
+  - Live marketplace catalog scanner & deterministic duplicate ("двійники") auditor (`scan_marketplace_catalog`)
+  - Safe duplicate/product removal (`delete_marketplace_products`)
+  - Dedicated agent-only self-learning (`chat_agent_lessons` table — NEVER touches batch autofill memory!)
+  - Deep Ukrainian marketplace seller consulting knowledge (`agent_knowledge.py`)
 """
 from __future__ import annotations
 
@@ -19,12 +20,21 @@ from typing import TYPE_CHECKING, Any, AsyncIterator
 from google import genai
 from google.genai import types
 
+from .agent_knowledge import (
+    build_seller_expert_system_prompt,
+    find_best_matching_batches,
+    find_catalog_duplicates,
+    get_marketplace_list_url,
+    infer_marketplace_from_text,
+)
+
 if TYPE_CHECKING:
     from ..db import Database
     from ..orchestrator import BatchOrchestrator
     from ..runner_hub import RunnerHub
     from .gemini_engine import GeminiCardEngine
 
+# Per-user cancellation set so "Стоп" immediately aborts any running chat turn / bulk edit
 _ACTIVE_CANCELS: set[int] = set()
 
 
@@ -33,114 +43,238 @@ def request_agent_cancel(user_id: int) -> None:
 
 
 def _build_tools() -> list[types.Tool]:
-    decls = [
-        types.FunctionDeclaration(
-            name="list_batches",
-            description="Повертає список останніх партій користувача (id, назва, маркетплейс, статус, скільки готово/помилок).",
-            parameters=types.Schema(type=types.Type.OBJECT, properties={}),
-        ),
-        types.FunctionDeclaration(
-            name="get_batch_details",
-            description="Отримує деталі партії: налаштування, останні логи і список товарів зі статусами та помилками.",
-            parameters=types.Schema(
-                type=types.Type.OBJECT,
-                properties={
-                    "batch_id": types.Schema(type=types.Type.INTEGER, description="ID партії"),
-                },
-                required=["batch_id"],
-            ),
-        ),
-        types.FunctionDeclaration(
-            name="control_batch",
-            description="Керування партією: 'start' (запустити/відновити), 'pause' (пауза), 'retry_failed' (повернути помилкові в чергу).",
-            parameters=types.Schema(
-                type=types.Type.OBJECT,
-                properties={
-                    "batch_id": types.Schema(type=types.Type.INTEGER),
-                    "action": types.Schema(type=types.Type.STRING, enum=["start", "pause", "retry_failed"]),
-                },
-                required=["batch_id", "action"],
-            ),
-        ),
-        types.FunctionDeclaration(
-            name="get_browser_status",
-            description="Перевіряє, чи підключене Chrome-розширення CartoApp у браузері користувача.",
-            parameters=types.Schema(type=types.Type.OBJECT, properties={}),
-        ),
-        types.FunctionDeclaration(
-            name="run_browser_task",
-            description=(
-                "Виконує завдання прямо в живому браузері Chrome користувача за допомогою ЗОРУ (скріншоти + кліки/введення). "
-                "Використовуй, коли треба відкрити кабінет, змінити категорію/опис/характеристики товару, додати фото чи перевірити сторінку."
-            ),
-            parameters=types.Schema(
-                type=types.Type.OBJECT,
-                properties={
-                    "goal": types.Schema(
-                        type=types.Type.STRING,
-                        description="Чітка інструкція, що саме зробити на сторінці (українською).",
+    return [
+        types.Tool(
+            function_declarations=[
+                types.FunctionDeclaration(
+                    name="find_batch_and_logs",
+                    description=(
+                        "Шукає партію/лог користувача в реальному часі за точною або приблизною назвою "
+                        "(наприклад '20 товарів на пром', підтримує опечатки!). Повертає знайдену партію, "
+                        "УСІ її товари (назва, SKU, ціна, статус, збережений product_url, помилки) та повні логи виконання."
                     ),
-                    "start_url": types.Schema(
-                        type=types.Type.STRING,
-                        description="URL, який треба відкрити (необов'язково, якщо вже відкрито потрібну вкладку).",
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "query": types.Schema(
+                                type=types.Type.STRING,
+                                description="Назва партії/логу або її ID (напр. '20 товарів на пром' або '17').",
+                            ),
+                            "status_filter": types.Schema(
+                                type=types.Type.STRING,
+                                description="Опційно фільтр товарів: '' (усі), 'done', 'error', 'queued'.",
+                            ),
+                            "limit": types.Schema(
+                                type=types.Type.INTEGER,
+                                description="Макс. кількість товарів у відповіді (за замовчуванням 100).",
+                            ),
+                        },
+                        required=["query"],
                     ),
-                    "marketplace": types.Schema(
-                        type=types.Type.STRING,
-                        description="Назва маркетплейсу: shafa, prom, rozetka, zakupka, olx, horoshop, bigl, opencart, universal.",
+                ),
+                types.FunctionDeclaration(
+                    name="list_batches",
+                    description="Отримати список усіх останніх партій товарів користувача (ID, назва, маркетплейс, клієнт, статуси, кількість).",
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "limit": types.Schema(type=types.Type.INTEGER, description="Кількість партій (до 50)."),
+                        },
                     ),
-                    "product_query": types.Schema(
-                        type=types.Type.STRING,
-                        description="Назва (або частина назви) конкретного товару, який треба знайти й відкрити у списку товарів маркетплейсу (без зайвих слів).",
+                ),
+                types.FunctionDeclaration(
+                    name="get_batch_details",
+                    description="Отримати детальні логи та список товарів конкретної партії за batch_id (з URL збережених карток, SKU, цінами, помилками).",
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "batch_id": types.Schema(type=types.Type.INTEGER, description="ID партії"),
+                            "status_filter": types.Schema(type=types.Type.STRING, description="Опційно: done | error | queued"),
+                            "limit": types.Schema(type=types.Type.INTEGER, description="Макс. товарів (за замовчуванням 100)"),
+                            "offset": types.Schema(type=types.Type.INTEGER, description="Зсув для пагінації"),
+                        },
+                        required=["batch_id"],
                     ),
-                    "field_updates_json": types.Schema(
-                        type=types.Type.STRING,
-                        description='JSON-обʼєкт пар "Назва поля": "Значення" для миттєвого скрипта (напр. {"Гарантийный срок": "1 мес.", "Собственное производство": "true", "Состояние": "новый", "Страна производства": "Україна", "Наличие": "Под заказ", "Срок доставки": "3"}).',
+                ),
+                types.FunctionDeclaration(
+                    name="control_batch",
+                    description="Керувати партією: запустити ('start'), поставити на паузу ('pause') або повернути помилкові в чергу ('retry_failed').",
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "batch_id": types.Schema(type=types.Type.INTEGER),
+                            "action": types.Schema(type=types.Type.STRING, enum=["start", "pause", "retry_failed"]),
+                        },
+                        required=["batch_id", "action"],
                     ),
-                    "save_after": types.Schema(
-                        type=types.Type.BOOLEAN,
-                        description="true, якщо після заповнення/змін потрібно зберегти картку товару.",
+                ),
+                types.FunctionDeclaration(
+                    name="get_browser_status",
+                    description="Перевірити підключення Chrome-розширення та побачити відкриті вкладки кабінетів маркетплейсів (open_tabs).",
+                    parameters=types.Schema(type=types.Type.OBJECT, properties={}),
+                ),
+                types.FunctionDeclaration(
+                    name="scan_marketplace_catalog",
+                    description=(
+                        "Сканує живий каталог товарів у відкритому кабінеті маркетплейсу (Prom, Zakupka, Rozetka, OLX, Shafa, Horoshop) "
+                        "по сторінках або за пошуковим запитом. Автоматично знаходить ДВІЙНИКІВ (дублікати за назвою/SKU) та повертає "
+                        "повний структурований звіт (які товари мають двійники, який оригінал лишити, які дублі видаляти, а які унікальні)."
                     ),
-                },
-                required=["goal"],
-            ),
-        ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "marketplace": types.Schema(
+                                type=types.Type.STRING,
+                                description="prom | zakupka | rozetka | olx | shafa | horoshop | bigl",
+                            ),
+                            "search_query": types.Schema(
+                                type=types.Type.STRING,
+                                description="Опційно: пошуковий запит у кабінеті (якщо треба перевірити конкретний товар/бренд). Порожньо = весь каталог.",
+                            ),
+                            "max_pages": types.Schema(
+                                type=types.Type.INTEGER,
+                                description="Скільки сторінок каталогу просканувати (1..15, за замовчуванням 6).",
+                            ),
+                            "find_duplicates": types.Schema(
+                                type=types.Type.BOOLEAN,
+                                description="Чи запускати автоматичний пошук двійників (за замовчуванням true).",
+                            ),
+                            "start_url": types.Schema(
+                                type=types.Type.STRING,
+                                description="Опційно URL списку товарів (якщо нестандартний домен магазину, напр. shop.zakupka.com).",
+                            ),
+                        },
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="inspect_marketplace_page",
+                    description=(
+                        "Прочитати живий стан відкритої сторінки товару (або спершу знайти та відкрити конкретний товар у кабінеті) "
+                        "у режимі ТІЛЬКИ ЧИТАННЯ: бачить назву UA/RU, опис, ціну, наявність, видимість, теги та всі характеристики."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "marketplace": types.Schema(type=types.Type.STRING),
+                            "product_query": types.Schema(type=types.Type.STRING, description="Назва/SKU товару для відкриття (якщо ще не відкритий)."),
+                            "product_url": types.Schema(type=types.Type.STRING, description="Пряме посилання на картку редагування (якщо відоме з логу!)."),
+                            "start_url": types.Schema(type=types.Type.STRING),
+                        },
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="edit_marketplace_product",
+                    description=(
+                        "Відкриває конкретний товар у кабінеті маркетплейсу (за прямим product_url або знаходячи його в каталозі через пошук/пагінацію) "
+                        "і виконує БУДЬ-ЯКІ правки: зміна/очищення характеристик (дропдауни, числа, чекбокси, мультиселект [+], кошик '__CLEAR__'), "
+                        "зміна наявності + терміну днів, ціни, видимості, назви UA/RU, опису UA/RU, пошукових тегів (додати/замінити/очистити), габаритів, "
+                        "плюс Vision-допідстраховка та самонавчання агента. Після правок коректно зберігає картку."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "marketplace": types.Schema(
+                                type=types.Type.STRING,
+                                description="prom | zakupka | rozetka | olx | shafa | horoshop | bigl | universal",
+                            ),
+                            "product_query": types.Schema(
+                                type=types.Type.STRING,
+                                description="Точна назва або SKU товару, який треба відкрити у списку (якщо не передано product_url).",
+                            ),
+                            "product_url": types.Schema(
+                                type=types.Type.STRING,
+                                description="Прямий URL редагування товару (напр. з поля product_url у find_batch_and_logs — миттєво відкриває потрібну картку!).",
+                            ),
+                            "operations_json": types.Schema(
+                                type=types.Type.STRING,
+                                description=(
+                                    "JSON-об'єкт точних правок. Підтримувані ключі: "
+                                    "title_uk, title_ru, description_uk, description_ru, price, "
+                                    "availability ('in_stock'|'on_order'|'out_of_stock'), preorder_days (int), stock_quantity (int|'__CLEAR__'), "
+                                    "visibility ('published'|'draft'|'hidden'), "
+                                    "keywords_uk (масив або об'єкт {mode:'add'|'replace'|'clear', items:[...]}), "
+                                    "keywords_ru (аналогічно), "
+                                    "specs ({'Назва характеристики': 'Значення' або ['опція1','опція2'] для [+] або '__CLEAR__' щоб очистити/прибрати!}), "
+                                    "dimensions ({width_cm, height_cm, length_cm, weight_kg}), "
+                                    "custom_goal (довільна текстова мета для Vision-допідстраховки)."
+                                ),
+                            ),
+                            "save_after": types.Schema(
+                                type=types.Type.BOOLEAN,
+                                description="Зберегти картку після внесення правок (за замовчуванням true).",
+                            ),
+                            "goal": types.Schema(
+                                type=types.Type.STRING,
+                                description="Короткий опис задачі українською для Vision-страховки та журналу.",
+                            ),
+                            "start_url": types.Schema(type=types.Type.STRING),
+                        },
+                        required=["operations_json"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="bulk_edit_batch_products",
+                    description=(
+                        "Масове редагування УСІХ (або відфільтрованих) товарів із конкретної партії/логу за її назвою або ID! "
+                        "Автоматично відкриває кожен товар по черзі (за product_url або пошуком по назві), застосовує operations_json, "
+                        "зберігає картку і переходить до наступного. Ідеально для завдань на кшталт 'у лозі 20 товарів на пром поміняй наявність/характеристику/теги'."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "batch_query": types.Schema(
+                                type=types.Type.STRING,
+                                description="Назва партії/логу (підтримує неточну назву) або її числовий ID.",
+                            ),
+                            "operations_json": types.Schema(
+                                type=types.Type.STRING,
+                                description="JSON-об'єкт правок (такий самий формат як у edit_marketplace_product).",
+                            ),
+                            "status_filter": types.Schema(
+                                type=types.Type.STRING,
+                                description="Які товари з партії правити: 'done' (за замовчуванням — вже створені) або '' (усі).",
+                            ),
+                            "max_items": types.Schema(
+                                type=types.Type.INTEGER,
+                                description="Ліміт товарів за один прохід (1..100, за замовчуванням 50).",
+                            ),
+                            "save_after": types.Schema(type=types.Type.BOOLEAN),
+                            "goal": types.Schema(type=types.Type.STRING),
+                        },
+                        required=["batch_query", "operations_json"],
+                    ),
+                ),
+                types.FunctionDeclaration(
+                    name="delete_marketplace_products",
+                    description=(
+                        "Безпечно видаляє вказані товари (наприклад, знайдені двійники) у живому кабінеті маркетплейсу "
+                        "із підтвердженням діалогу видалення та перевіркою зникнення зі списку."
+                    ),
+                    parameters=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "marketplace": types.Schema(type=types.Type.STRING),
+                            "targets_json": types.Schema(
+                                type=types.Type.STRING,
+                                description="JSON-масив цілей для видалення: [{\"id\":\"...\", \"url\":\"...\", \"title\":\"...\", \"sku\":\"...\"}]",
+                            ),
+                            "start_url": types.Schema(type=types.Type.STRING),
+                        },
+                        required=["targets_json"],
+                    ),
+                ),
+            ]
+        )
     ]
-    return [types.Tool(function_declarations=decls)]
 
 
-_MARKETPLACE_CABINET_URLS: dict[str, str] = {
-    "zakupka": "https://zakupka.com/cabinet/tovary-foto/",
-    "prom": "https://my.prom.ua/cms/product",
-    "bigl": "https://my.prom.ua/cms/product",
-    "rozetka": "https://seller.rozetka.com.ua/main/goods",
-    "olx": "https://www.olx.ua/uk/myaccount/",
-    "shafa": "https://shafa.ua/uk/my/clothes",
-    "horoshop": "https://admin.horoshop.ua/",
-}
-
-
-def _infer_marketplace(text: str, fallback_mp: str = "universal") -> str:
-    low = (text or "").lower()
-    if any(k in low for k in ("zakupka", "закупк")):
-        return "zakupka"
-    if any(k in low for k in ("shafa", "шаф")):
-        return "shafa"
-    if any(k in low for k in ("rozetka", "розетк")):
-        return "rozetka"
-    if any(k in low for k in ("olx", "олх")):
-        return "olx"
-    if any(k in low for k in ("bigl", "бігл")):
-        return "bigl"
-    if any(k in low for k in ("prom.ua", "пром", "my.prom")):
-        return "prom"
-    if any(k in low for k in ("horoshop", "хорошоп")):
-        return "horoshop"
-    if "opencart" in low:
-        return "opencart"
-    return fallback_mp
-
-
-async def _generate_with_retry(client: genai.Client, model: str, contents: Any, config: Any) -> Any:
+async def _generate_with_retry(
+    client: genai.Client,
+    *,
+    model: str,
+    contents: Any,
+    config: types.GenerateContentConfig,
+) -> Any:
     last_exc: Exception | None = None
     for attempt in range(3):
         try:
@@ -153,15 +287,110 @@ async def _generate_with_retry(client: genai.Client, model: str, contents: Any, 
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
             err_l = str(exc).lower()
-            is_transient = any(
-                tok in err_l
-                for tok in ("503", "unavailable", "high demand", "504", "deadline", "overloaded")
-            )
+            is_transient = any(tok in err_l for tok in ("503", "unavailable", "high demand", "504", "deadline"))
             if is_transient and attempt < 2:
-                await asyncio.sleep(1.5 * (attempt + 1))
+                await asyncio.sleep(1.2 * (attempt + 1))
                 continue
             raise
     raise last_exc  # type: ignore[misc]
+
+
+def _resolve_marketplace_and_url(
+    *,
+    requested_mp: str,
+    requested_url: str,
+    user_message: str,
+    user_id: int,
+    is_owner: bool,
+    db: "Database",
+    runner_hub: "RunnerHub",
+) -> tuple[str, str, bool]:
+    """Resolves marketplace + cabinet list URL intelligently from explicit args, open Chrome tabs, and recent batches."""
+    mp = (requested_mp or "").strip().lower()
+    start_url = (requested_url or "").strip()
+
+    runner = runner_hub.get_runner(user_id)
+    open_tabs = list(getattr(runner, "open_tabs", []) or []) if runner else []
+
+    msg_mp = infer_marketplace_from_text(user_message)
+    if not mp or mp == "universal":
+        if start_url:
+            mp = infer_marketplace_from_text(start_url) or mp
+        if (not mp or mp == "universal") and msg_mp:
+            mp = msg_mp
+        if (not mp or mp == "universal") and open_tabs:
+            tab_mp = infer_marketplace_from_text(str(open_tabs[0].get("url") or ""))
+            if tab_mp:
+                mp = tab_mp
+
+    prefer_open_tab = False
+    if open_tabs:
+        for t in open_tabs:
+            tu = str(t.get("url") or "")
+            if not tu:
+                continue
+            if mp and infer_marketplace_from_text(tu) == mp:
+                prefer_open_tab = True
+                if not start_url:
+                    # Preserve seller custom subdomain (e.g. deniswebstudio.zakupka.com)
+                    m_orig = re.match(r"^(https?://[^/]+)", tu)
+                    if m_orig and mp == "zakupka":
+                        start_url = f"{m_orig.group(1)}/cabinet/tovary-foto/"
+                    elif m_orig and mp == "horoshop":
+                        start_url = f"{m_orig.group(1)}/"
+                    else:
+                        start_url = get_marketplace_list_url(mp) or tu
+                break
+
+    if not start_url and mp and mp != "universal":
+        # Check recent batch target_admin_url for custom domains (Zakupka / Horoshop)
+        recent = db.list_batches(license_id=None if is_owner else user_id)[:20]
+        for b in recent:
+            if str(b.get("marketplace") or "").lower() == mp:
+                bu = str((b.get("settings") or {}).get("target_admin_url") or "").strip()
+                if bu.startswith("http"):
+                    if mp == "zakupka":
+                        m_orig = re.match(r"^(https?://[^/]+)", bu)
+                        if m_orig:
+                            start_url = f"{m_orig.group(1)}/cabinet/tovary-foto/"
+                            break
+                    elif mp == "horoshop":
+                        start_url = bu
+                        break
+        if not start_url:
+            start_url = get_marketplace_list_url(mp)
+
+    return mp or "universal", start_url, prefer_open_tab
+
+
+def _format_batch_product_row(p: dict[str, Any]) -> dict[str, Any]:
+    gen = p.get("generated") if isinstance(p.get("generated"), dict) else {}
+    af = p.get("autofill_result") if isinstance(p.get("autofill_result"), dict) else {}
+    return {
+        "id": int(p.get("id") or 0),
+        "seq": int(p.get("seq_num") or 0),
+        "title_uk": str(gen.get("title_uk") or p.get("raw_title") or ""),
+        "title_ru": str(gen.get("title_ru") or ""),
+        "raw_title": str(p.get("raw_title") or ""),
+        "sku": str(gen.get("sku") or p.get("sku") or ""),
+        "price": gen.get("price") if gen.get("price") is not None else p.get("raw_price"),
+        "availability_status": str(gen.get("availability_status") or p.get("availability_status") or ""),
+        "status": str(p.get("status") or ""),
+        "product_url": str(af.get("product_url") or ""),
+        "filled_fields_count": len(af.get("filled_fields") or []) if isinstance(af.get("filled_fields"), list) else 0,
+        "warnings": list(af.get("warnings") or [])[:5],
+        "error": str(p.get("error_message") or ""),
+    }
+
+
+def _parse_json_arg(raw_str: str, default: Any) -> Any:
+    s = (raw_str or "").strip()
+    if not s:
+        return default
+    try:
+        return json.loads(s)
+    except Exception:
+        return default
 
 
 async def _exec_tool(
@@ -175,13 +404,60 @@ async def _exec_tool(
     user_message: str = "",
     server_base_url: str = "",
 ) -> tuple[str, dict[str, Any]]:
+    # 1. Exact + Fuzzy Batch & Log Search
+    if name == "find_batch_and_logs":
+        q = str(args.get("query") or "").strip()
+        st_filter = str(args.get("status_filter") or "").strip().lower()
+        lim = max(1, min(200, int(args.get("limit") or 100)))
+        all_batches = db.list_batches(license_id=None if is_owner else user_id)
+        matches = find_best_matching_batches(q, all_batches, limit=5)
+        if not matches:
+            return f"Лог «{q}» не знайдено", {
+                "found": False,
+                "query": q,
+                "available_recent_batches": [
+                    {"id": b["id"], "title": b["title"], "marketplace": b["marketplace"], "total": b["total_items"]}
+                    for b in all_batches[:15]
+                ],
+            }
+        top = matches[0]
+        b = top["batch"]
+        bid = int(b["id"])
+        logs = db.get_batch_logs(bid, limit=80)
+        prods = db.list_batch_products(bid, status_filter=st_filter, limit=lim)
+        return f"Знайшов лог #{bid} «{b['title']}» ({top['match_type']}, {top['score']}%)", {
+            "found": True,
+            "match_type": top["match_type"],
+            "match_score": top["score"],
+            "batch": {
+                "id": bid,
+                "title": b["title"],
+                "marketplace": b["marketplace"],
+                "client_name": b.get("client_name") or "",
+                "status": b["status"],
+                "total": b["total_items"],
+                "done": b["done_items"],
+                "failed": b["failed_items"],
+                "target_admin_url": str((b.get("settings") or {}).get("target_admin_url") or ""),
+            },
+            "other_candidates": [
+                {"id": m["batch"]["id"], "title": m["batch"]["title"], "score": m["score"]}
+                for m in matches[1:4]
+            ],
+            "products": [_format_batch_product_row(p) for p in prods],
+            "logs": [{"level": l["level"], "msg": l["message"]} for l in logs[-50:]],
+        }
+
+    # 2. List batches
     if name == "list_batches":
-        rows = db.list_batches(license_id=None if is_owner else user_id)[:25]
+        lim = max(1, min(50, int(args.get("limit") or 40)))
+        rows = db.list_batches(license_id=None if is_owner else user_id)[:lim]
         slim = [
             {
                 "id": b["id"],
                 "title": b["title"],
                 "marketplace": b["marketplace"],
+                "client_name": b.get("client_name") or "",
                 "status": b["status"],
                 "target_admin_url": str((b.get("settings") or {}).get("target_admin_url") or ""),
                 "total": b["total_items"],
@@ -190,36 +466,36 @@ async def _exec_tool(
             }
             for b in rows
         ]
-        return "Переглядаю список партій", {"batches": slim}
+        return f"Читаю список партій ({len(slim)})", {"batches": slim}
 
+    # 3. Get batch details
     if name == "get_batch_details":
         bid = int(args.get("batch_id") or 0)
+        st_filter = str(args.get("status_filter") or "").strip().lower()
+        lim = max(1, min(200, int(args.get("limit") or 100)))
+        off = max(0, int(args.get("offset") or 0))
         b = db.get_batch(bid)
         if not b or (not is_owner and int(b["license_id"]) != user_id):
             return f"Партію #{bid} не знайдено", {"error": "Партію не знайдено або немає доступу."}
-        logs = db.get_batch_logs(bid, limit=40)
-        prods = db.list_batch_products(bid, limit=40)
-        slim_prods = [
-            {
-                "seq": p["seq_num"],
-                "title": (p.get("generated") or {}).get("title_uk") or p.get("raw_title"),
-                "status": p["status"],
-                "error": p.get("error_message") or "",
-            }
-            for p in prods
-        ]
-        return f"Читаю логи та товари партії #{bid}", {
+        logs = db.get_batch_logs(bid, limit=80)
+        prods = db.list_batch_products(bid, status_filter=st_filter, limit=lim, offset=off)
+        return f"Читаю логи та товари партії #{bid} ({len(prods)} шт.)", {
             "batch": {
                 "id": b["id"],
                 "title": b["title"],
                 "marketplace": b["marketplace"],
+                "client_name": b.get("client_name") or "",
                 "status": b["status"],
+                "total": b["total_items"],
+                "done": b["done_items"],
+                "failed": b["failed_items"],
                 "target_admin_url": str((b.get("settings") or {}).get("target_admin_url") or ""),
             },
-            "logs": [{"level": l["level"], "msg": l["message"]} for l in logs[-25:]],
-            "products": slim_prods,
+            "logs": [{"level": l["level"], "msg": l["message"]} for l in logs[-50:]],
+            "products": [_format_batch_product_row(p) for p in prods],
         }
 
+    # 4. Control batch
     if name == "control_batch":
         bid = int(args.get("batch_id") or 0)
         act = str(args.get("action") or "")
@@ -227,6 +503,8 @@ async def _exec_tool(
         if not b or (not is_owner and int(b["license_id"]) != user_id):
             return f"Партію #{bid} не знайдено", {"error": "Партію не знайдено."}
         if act == "start":
+            if b.get("export_file_path"):
+                db.update_batch_status(bid, b["status"], export_file_path="")
             await orchestrator.start_batch(bid, server_base_url=server_base_url)
             return f"Запускаю партію #{bid}", {"ok": True, "status": "running"}
         if act == "pause":
@@ -234,9 +512,12 @@ async def _exec_tool(
             return f"Ставлю партію #{bid} на паузу", {"ok": True, "status": "paused"}
         if act == "retry_failed":
             cnt = db.reset_failed_products(bid)
+            db.update_batch_status(bid, "queued", export_file_path="")
+            db.add_batch_log(bid, f"AI-Агент повернув у чергу помилкових товарів: {cnt}.", "info")
             return f"Повертаю помилкові товари партії #{bid} ({cnt})", {"ok": True, "reset_count": cnt}
         return "Невідома дія", {"error": "Невідома дія"}
 
+    # 5. Browser status
     if name == "get_browser_status":
         runner = runner_hub.get_runner(user_id)
         if runner and runner.kind == "extension":
@@ -248,125 +529,271 @@ async def _exec_tool(
             }
         return "Перевіряю підключення Chrome", {"connected": False, "error": "Chrome-розширення не підключене."}
 
-    if name == "run_browser_task":
-        goal = str(args.get("goal") or "").strip()
-        start_url = str(args.get("start_url") or "").strip()
-        mp = str(args.get("marketplace") or "universal").strip().lower()
-        product_query = str(args.get("product_query") or "").strip()
-        save_after = bool(args.get("save_after", False))
-        field_updates: dict[str, Any] = {}
-        raw_fu = args.get("field_updates_json") or args.get("field_updates")
-        if isinstance(raw_fu, dict):
-            field_updates = raw_fu
-        elif isinstance(raw_fu, str) and raw_fu.strip():
-            try:
-                parsed_fu = json.loads(raw_fu)
-                if isinstance(parsed_fu, dict):
-                    field_updates = parsed_fu
-            except Exception:
-                pass
-        if not save_after and re.search(r"(зберег|сохран|опублік|опублик|закри|выйт|вийти)", goal, re.I):
-            save_after = True
-        has_explicit_url_in_user = bool(re.search(r"https?://", user_message or "", re.I))
-        has_explicit_url = start_url.lower().startswith(("http://", "https://"))
-        is_web_search = bool(
-            re.search(
-                r"(?:в\s+(?:інтернет|гугл|google|мереж)|пошукай\s+в\s+гугл|google\.com|на\s+сторонн)",
-                f"{user_message} {goal}",
-                re.I,
-            )
+    # 6. Scan marketplace catalog & find duplicates ("двійники")
+    if name == "scan_marketplace_catalog":
+        mp, start_url, prefer_open_tab = _resolve_marketplace_and_url(
+            requested_mp=str(args.get("marketplace") or ""),
+            requested_url=str(args.get("start_url") or ""),
+            user_message=user_message,
+            user_id=user_id,
+            is_owner=is_owner,
+            db=db,
+            runner_hub=runner_hub,
         )
-        explicit_user_mp = _infer_marketplace(user_message or "", "")
-        runner = runner_hub.get_runner(user_id)
-        open_tabs = list(getattr(runner, "open_tabs", []) or []) if runner else []
-        prefer_open_tab = False
-
-        if not explicit_user_mp and not has_explicit_url_in_user and not is_web_search and open_tabs:
-            # User didn't name a marketplace or URL (e.g. "зайди в карточку NFC Facebook") ->
-            # ALWAYS override any LLM-guessed marketplace/start_url with the ACTUALLY OPEN seller tab!
-            active_tab = next((t for t in open_tabs if t.get("active")), None) or open_tabs[0]
-            open_mp = str(active_tab.get("marketplace") or "").strip().lower()
-            if open_mp:
-                mp = open_mp
-                prefer_open_tab = True
-                has_explicit_url = False
-                start_url = ""
-        elif explicit_user_mp:
-            mp = explicit_user_mp
-        elif not mp or mp == "universal":
-            mp = _infer_marketplace(f"{goal} {start_url}", "universal")
-
-        if has_explicit_url:
-            # Explicit URL provided (e.g. supplier site, Google, 1688, etc.): keep it and don't hijack with recent batch!
-            pass
-        elif is_web_search and mp == "universal":
-            start_url = "https://www.google.com/"
-        else:
-            recent_batches = db.list_batches(license_id=None if is_owner else user_id)[:10]
-            if (not mp or mp == "universal") and recent_batches:
-                mp = str(recent_batches[0].get("marketplace") or "universal").strip().lower()
-            # Prefer the exact target_admin_url saved in the batch/log (converting /new/, /create, /add, /edit/123 -> list URL for editing)
-            batch_url = ""
-            for b in recent_batches:
-                if str(b.get("marketplace") or "").lower() == mp:
-                    u = str((b.get("settings") or {}).get("target_admin_url") or "").strip()
-                    if u.lower().startswith(("http://", "https://")):
-                        u_clean = u.split("?", 1)[0].split("#", 1)[0]
-                        batch_url = re.sub(
-                            r"/(?:new|create|add|add-product|edit(?:/[^/]+)?)/?$",
-                            "/",
-                            u_clean,
-                            flags=re.I,
-                        )
-                        break
-            # Derive the list URL directly from the open tab's subdomain (e.g. deniswebstudio.zakupka.com)!
-            open_for_mp = next((t for t in open_tabs if str(t.get("marketplace") or "").lower() == mp), None)
-            open_tab_list_url = ""
-            if open_for_mp and open_for_mp.get("url"):
-                ou = str(open_for_mp["url"]).split("?", 1)[0].split("#", 1)[0]
-                open_tab_list_url = re.sub(
-                    r"/(?:new|create|add|add-product|edit(?:/[^/]+)?)/?$",
-                    "/",
-                    ou,
-                    flags=re.I,
-                )
-            start_url = open_tab_list_url or batch_url or _MARKETPLACE_CABINET_URLS.get(mp, "")
-
-        label = f"Виконую в Chrome ({mp}): {goal[:68]}"
+        search_q = str(args.get("search_query") or "").strip()
+        max_pages = max(1, min(15, int(args.get("max_pages") or 6)))
+        find_dups = bool(args.get("find_duplicates", True))
         try:
-            res = await runner_hub.dispatch_vision_task(
+            res = await runner_hub.dispatch_agent_command(
                 license_id=user_id,
-                goal=goal,
-                start_url=start_url,
-                marketplace=mp,
-                max_steps=6,
-                product_query=product_query,
-                field_updates=field_updates,
-                save_after=save_after,
-                prefer_open_tab=prefer_open_tab,
+                command="scan_catalog",
+                payload={
+                    "marketplace": mp,
+                    "start_url": start_url,
+                    "search_query": search_q,
+                    "max_pages": max_pages,
+                    "prefer_open_tab": prefer_open_tab,
+                },
+                timeout_sec=180.0,
             )
-            return label, res
+            items = list(res.get("items") or []) if isinstance(res, dict) else []
+            out: dict[str, Any] = {
+                "ok": bool(res and res.get("ok", True)),
+                "marketplace": mp,
+                "pages_scanned": int(res.get("pages_scanned") or 1) if isinstance(res, dict) else 0,
+                "total_items": len(items),
+                "url": str(res.get("url") or start_url) if isinstance(res, dict) else start_url,
+            }
+            if res and res.get("error"):
+                out["error"] = res["error"]
+            if find_dups and items:
+                dup_report = find_catalog_duplicates(items)
+                out["duplicate_report"] = dup_report
+            else:
+                out["items"] = items[:120]
+            return f"Проскановано каталог {mp.upper()} ({len(items)} товарів)", out
         except Exception as exc:  # noqa: BLE001
-            return label, {"ok": False, "error": str(exc)}
+            return "Помилка сканування каталогу", {"ok": False, "error": str(exc)}
 
-    return name, {"error": "Unknown tool"}
+    # 7. Inspect live marketplace page (read-only)
+    if name == "inspect_marketplace_page":
+        mp, start_url, prefer_open_tab = _resolve_marketplace_and_url(
+            requested_mp=str(args.get("marketplace") or ""),
+            requested_url=str(args.get("start_url") or ""),
+            user_message=user_message,
+            user_id=user_id,
+            is_owner=is_owner,
+            db=db,
+            runner_hub=runner_hub,
+        )
+        prod_q = str(args.get("product_query") or "").strip()
+        prod_url = str(args.get("product_url") or "").strip()
+        try:
+            res = await runner_hub.dispatch_agent_command(
+                license_id=user_id,
+                command="inspect_page",
+                payload={
+                    "marketplace": mp,
+                    "start_url": start_url,
+                    "product_query": prod_q,
+                    "product_url": prod_url,
+                    "prefer_open_tab": prefer_open_tab,
+                },
+                timeout_sec=90.0,
+            )
+            return f"Оглядаю сторінку ({mp.upper()})", res if isinstance(res, dict) else {"ok": False}
+        except Exception as exc:  # noqa: BLE001
+            return "Помилка огляду сторінки", {"ok": False, "error": str(exc)}
+
+    # 8. Edit single marketplace product
+    if name == "edit_marketplace_product":
+        mp, start_url, prefer_open_tab = _resolve_marketplace_and_url(
+            requested_mp=str(args.get("marketplace") or ""),
+            requested_url=str(args.get("start_url") or ""),
+            user_message=user_message,
+            user_id=user_id,
+            is_owner=is_owner,
+            db=db,
+            runner_hub=runner_hub,
+        )
+        prod_q = str(args.get("product_query") or "").strip()
+        prod_url = str(args.get("product_url") or "").strip()
+        ops = _parse_json_arg(str(args.get("operations_json") or "{}"), {})
+        if not isinstance(ops, dict):
+            ops = {}
+        save_after = bool(args.get("save_after", True))
+        goal = str(args.get("goal") or user_message or "Відредагувати картку товару").strip()
+        try:
+            res = await runner_hub.dispatch_agent_command(
+                license_id=user_id,
+                command="edit_product",
+                payload={
+                    "marketplace": mp,
+                    "start_url": start_url,
+                    "product_query": prod_q,
+                    "product_url": prod_url,
+                    "operations": ops,
+                    "save_after": save_after,
+                    "goal": goal,
+                    "prefer_open_tab": prefer_open_tab,
+                    "max_steps": 10,
+                },
+                timeout_sec=210.0,
+            )
+            lbl_target = prod_q[:36] or prod_url[-28:] or mp.upper()
+            return f"Редагую товар: {lbl_target}", res if isinstance(res, dict) else {"ok": False}
+        except Exception as exc:  # noqa: BLE001
+            return "Помилка редагування товару", {"ok": False, "error": str(exc)}
+
+    # 9. Bulk edit ALL products from a named batch/log
+    if name == "bulk_edit_batch_products":
+        bq = str(args.get("batch_query") or "").strip()
+        raw_st = args.get("status_filter")
+        st_filter = "done" if raw_st is None else str(raw_st).strip().lower()
+        if st_filter in ("all", "*", "усі", "всі"):
+            st_filter = ""
+        max_items = max(1, min(100, int(args.get("max_items") or 50)))
+        save_after = bool(args.get("save_after", True))
+        goal = str(args.get("goal") or user_message or "Масове редагування партії").strip()
+        ops = _parse_json_arg(str(args.get("operations_json") or "{}"), {})
+        if not isinstance(ops, dict) or not ops:
+            return "Порожні правки", {"ok": False, "error": "operations_json порожній або некоректний JSON."}
+
+        all_batches = db.list_batches(license_id=None if is_owner else user_id)
+        matches = find_best_matching_batches(bq, all_batches, limit=3)
+        if not matches:
+            return f"Партію «{bq}» не знайдено", {"ok": False, "error": f"Не знайдено партію/лог «{bq}»."}
+
+        batch = matches[0]["batch"]
+        bid = int(batch["id"])
+        mp = str(batch.get("marketplace") or "prom").lower()
+        b_target = str((batch.get("settings") or {}).get("target_admin_url") or "").strip()
+        _, start_url, prefer_open_tab = _resolve_marketplace_and_url(
+            requested_mp=mp,
+            requested_url=b_target,
+            user_message=user_message,
+            user_id=user_id,
+            is_owner=is_owner,
+            db=db,
+            runner_hub=runner_hub,
+        )
+        prods = db.list_batch_products(bid, status_filter=st_filter, limit=max_items)
+        if not prods and st_filter == "done":
+            prods = db.list_batch_products(bid, status_filter="", limit=max_items)
+        if not prods:
+            return f"У партії #{bid} немає товарів", {"ok": False, "error": "У цій партії немає товарів для редагування."}
+
+        succeeded = 0
+        failed = 0
+        details: list[dict[str, Any]] = []
+        for p in prods:
+            if user_id in _ACTIVE_CANCELS:
+                break
+            row = _format_batch_product_row(p)
+            prod_title = row["title_uk"] or row["raw_title"]
+            prod_url = row["product_url"]
+            # Only pass direct product_url if it is an edit URL (not a /create or /list URL)
+            direct_edit_url = (
+                prod_url
+                if prod_url and re.search(r"/(edit|update|goods|product|tovar)[/=-]?\d+", prod_url, re.I)
+                else ""
+            )
+            try:
+                r = await runner_hub.dispatch_agent_command(
+                    license_id=user_id,
+                    command="edit_product",
+                    payload={
+                        "marketplace": mp,
+                        "start_url": start_url,
+                        "product_query": prod_title,
+                        "product_url": direct_edit_url,
+                        "operations": ops,
+                        "save_after": save_after,
+                        "goal": f"{goal} (Товар #{row['seq']}: {prod_title})",
+                        "prefer_open_tab": prefer_open_tab,
+                        "max_steps": 8,
+                    },
+                    timeout_sec=180.0,
+                )
+                ok_one = bool(r and r.get("ok"))
+                if ok_one:
+                    succeeded += 1
+                else:
+                    failed += 1
+                details.append(
+                    {
+                        "seq": row["seq"],
+                        "title": prod_title[:70],
+                        "ok": ok_one,
+                        "applied": (r or {}).get("applied", []),
+                        "failed": (r or {}).get("failed", []),
+                        "error": (r or {}).get("error", ""),
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                details.append({"seq": row["seq"], "title": prod_title[:70], "ok": False, "error": str(exc)})
+
+        return f"Масове редагування «{batch['title']}»: {succeeded}/{len(prods)} успішно", {
+            "ok": succeeded > 0 and failed == 0,
+            "partial": succeeded > 0 and failed > 0,
+            "batch_id": bid,
+            "batch_title": batch["title"],
+            "marketplace": mp,
+            "total_processed": len(details),
+            "succeeded": succeeded,
+            "failed": failed,
+            "details": details,
+        }
+
+    # 10. Safe duplicate / product deletion
+    if name == "delete_marketplace_products":
+        mp, start_url, prefer_open_tab = _resolve_marketplace_and_url(
+            requested_mp=str(args.get("marketplace") or ""),
+            requested_url=str(args.get("start_url") or ""),
+            user_message=user_message,
+            user_id=user_id,
+            is_owner=is_owner,
+            db=db,
+            runner_hub=runner_hub,
+        )
+        targets = _parse_json_arg(str(args.get("targets_json") or "[]"), [])
+        if not isinstance(targets, list) or not targets:
+            return "Не вказано товарів для видалення", {"ok": False, "error": "targets_json порожній."}
+        try:
+            res = await runner_hub.dispatch_agent_command(
+                license_id=user_id,
+                command="delete_products",
+                payload={
+                    "marketplace": mp,
+                    "start_url": start_url,
+                    "targets": targets[:50],
+                    "prefer_open_tab": prefer_open_tab,
+                },
+                timeout_sec=180.0,
+            )
+            return f"Видаляю {len(targets)} товар(ів) на {mp.upper()}", res if isinstance(res, dict) else {"ok": False}
+        except Exception as exc:  # noqa: BLE001
+            return "Помилка видалення товарів", {"ok": False, "error": str(exc)}
+
+    return f"Невідомий інструмент {name}", {"error": f"Unknown tool: {name}"}
 
 
 def _build_user_parts(message: str, attachments: list[dict[str, Any]]) -> list[types.Part]:
     parts: list[types.Part] = []
-    if message:
-        parts.append(types.Part.from_text(text=message))
+    if message.strip():
+        parts.append(types.Part.from_text(text=message.strip()))
     for att in attachments[:6]:
-        name = str(att.get("name") or "file")
         mime = str(att.get("mime") or "")
-        b64 = str(att.get("b64") or "").split(",", 1)[-1]
+        name = str(att.get("name") or "file")
+        b64 = str(att.get("b64") or "")
         text_preview = str(att.get("text") or "")
         if mime.startswith("image/") and b64:
+            if "," in b64 and b64.startswith("data:"):
+                b64 = b64.split(",", 1)[1]
             try:
-                raw = base64.b64decode(b64, validate=False)
-                if len(raw) <= 6_000_000:
-                    parts.append(types.Part.from_bytes(data=raw, mime_type=mime))
-                    continue
+                raw = base64.b64decode(b64)
+                parts.append(types.Part.from_bytes(data=raw, mime_type=mime))
             except Exception:
                 pass
         if text_preview:
@@ -392,7 +819,6 @@ async def stream_agent_chat(
     _ACTIVE_CANCELS.discard(user_id)
     is_owner = str(user.get("role") or "") == "owner"
 
-    # Auto-create session if none provided
     session_obj: dict[str, Any] | None = None
     sid = int(session_id or 0)
     if sid <= 0:
@@ -400,7 +826,6 @@ async def stream_agent_chat(
         session_obj = db.create_chat_session(user_id, title=title_seed[:60])
         sid = int(session_obj["id"])
 
-    # Save user message immediately (keep image preview dataUrl so sent thumbnails stay viewable & zoomable!)
     saved_att_meta = []
     for a in attachments[:6]:
         meta: dict[str, Any] = {"name": str(a.get("name") or ""), "mime": str(a.get("mime") or "")}
@@ -415,7 +840,6 @@ async def stream_agent_chat(
 
     yield _sse({"type": "thinking", "session_id": sid, "session": session_obj})
 
-    # Load recent conversation history for this session
     history_rows = db.list_chat_messages(user_id, session_id=sid, limit=24)
     contents: list[types.Content] = []
     for row in history_rows[:-1]:
@@ -424,22 +848,7 @@ async def stream_agent_chat(
             contents.append(types.Content(role=role, parts=[types.Part.from_text(text=row["content"])]))
     contents.append(types.Content(role="user", parts=_build_user_parts(message, attachments)))
 
-    system_instruction = (
-        "Ти — вбудований AI-асистент CartoApp. Спілкуйся українською у спокійному, діловому, експертному тоні "
-        "(без зайвих смайликів). Використовуй структурований markdown (жирний шрифт, нумеровані та марковані списки). "
-        "Ти маєш доступ до партій, логів і товарів користувача (`list_batches`, `get_batch_details`), а також можеш керувати його відкритим Chrome через `run_browser_task`. "
-        "СУВОРІ ПРАВИЛА: "
-        "1) НІКОЛИ не пиши «Запускаю виконання у браузері» чи «Зараз зроблю» просто текстом без реального виклику інструмента! "
-        "Якщо користувач просить щось зробити на сайті/з карткою/товаром — ОБОВ'ЯЗКОВО одразу виклич інструмент у цьому ж ході. "
-        "2) Якщо користувач НЕ назвав маркетплейс явно — спершу перевір `get_browser_status`, щоб побачити `open_tabs` (який кабінет зараз реально відкритий у Chrome, напр. `zakupka`), "
-        "і НЕ відкривай навмання `prom` чи інший сайт! За потреби перевір `list_batches` / `get_batch_details`. "
-        "3) Викликаючи `run_browser_task`: вказуй `marketplace` (тієї відкритої вкладки або названої користувачем), "
-        "`product_query` (точна назва товару, який треба відкрити), `field_updates_json` (точний JSON УСІХ потрібних полів і значень, включно з характеристиками, наявністю та терміном доставки) і `save_after=true`; "
-        "якщо ж треба знайти інформацію на сторонньому сайті чи в Google — вказуй `marketplace=\"universal\"` і точний `start_url` того сайту! "
-        "4) ЧЕСНІСТЬ: якщо `run_browser_task` повернув `ok=false` або `failed_fields` — чесно скажи користувачу, які поля не вдалося змінити, НЕ вигадуй, що все зроблено! "
-        "5) Для правок кількох товарів: якщо користувач попросив змінити 2, 3 чи ВСІ товари — опрацюй їх УСІ ПО ЧЕРЗІ."
-    )
-
+    system_instruction = build_seller_expert_system_prompt()
     tools = _build_tools()
     actions_log: list[str] = []
     final_text = ""
@@ -452,11 +861,20 @@ async def stream_agent_chat(
         yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})
         return
 
+    fake_promise_rx = re.compile(
+        r"(запускаю\s+виконання|виконую\s+в\s+браузер|зараз\s+зробл|переходжу\s+до|застосовую\s+змін|починаю\s+скануван|зараз\s+відкрию|зараз\s+перевір)",
+        re.I,
+    )
+    action_request_rx = re.compile(
+        r"(зроб|виправ|поміня|змін|відкри|зайд|постав|додай|прибер|видал|проскан|двійник|дублікат|перевір|лог|парті|картк|товар|характер|наявн|заказ|опис|тег|назв|zakupka|shafa|prom|rozetka|olx|horoshop)",
+        re.I,
+    )
+
     last_exc: Exception | None = None
     succeeded = False
     for key in candidates:
         kid = int(key["id"])
-        client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=30000))
+        client = genai.Client(api_key=str(key["plain_key"]), http_options=types.HttpOptions(timeout=45000))
         primary_model = str(key.get("model_name") or "gemini-3.8-flash").strip()
         if primary_model == "gemini-2.5-flash":
             primary_model = "gemini-3.8-flash"
@@ -467,14 +885,12 @@ async def stream_agent_chat(
         cfg = types.GenerateContentConfig(
             system_instruction=system_instruction,
             tools=tools,
-            temperature=0.4,
+            temperature=0.35,
         )
         for model_name in models_to_try:
             round_contents = list(contents)
-            round_actions: list[str] = []
+            forced_tool_count = 0
             try:
-                # Tool-calling loop (up to 60 rounds so bulk edits of 10–100+ items run uninterrupted)
-                forced_tool_once = False
                 for _round in range(60):
                     if user_id in _ACTIVE_CANCELS:
                         final_text = "Зупинено користувачем."
@@ -493,29 +909,20 @@ async def stream_agent_chat(
                     fcalls = list(getattr(resp, "function_calls", None) or [])
                     if not fcalls:
                         draft_txt = (resp.text or "").strip()
-                        # If the model promised to run in the browser (or user asked for an action) without calling a tool on round 0,
-                        # force a real function_call right now so it NEVER fakes execution!
-                        action_intent = bool(
-                            re.search(
-                                r"(запускаю\s+виконання|виконую\s+в\s+браузер|зараз\s+зробл|переходжу|застосовую)",
-                                draft_txt,
-                                re.I,
-                            )
-                            or re.search(
-                                r"(зроб|виправ|поміня|змін|відкри|зайд|постав|додай|продовж|картк|товар|характер|наявн|заказ|zakupka|shafa|prom|rozetka|olx)",
-                                message or "",
-                                re.I,
-                            )
+                        # Guard on ANY round (not just round 0!): NEVER allow fake promises without real tool call!
+                        looks_like_fake_promise = bool(fake_promise_rx.search(draft_txt))
+                        first_turn_needs_action = _round == 0 and bool(action_request_rx.search(message or "")) and not re.search(
+                            r"^(як\s+|що\s+таке|порад|підкажи\s+як|чому\s+)", (message or "").strip(), re.I
                         )
-                        if _round == 0 and not forced_tool_once and action_intent:
-                            forced_tool_once = True
+                        if forced_tool_count < 2 and (looks_like_fake_promise or first_turn_needs_action):
+                            forced_tool_count += 1
                             force_cfg = types.GenerateContentConfig(
                                 system_instruction=system_instruction,
                                 tools=tools,
                                 tool_config=types.ToolConfig(
                                     function_calling_config=types.FunctionCallingConfig(mode="ANY")
                                 ),
-                                temperature=0.3,
+                                temperature=0.25,
                             )
                             resp = await _generate_with_retry(
                                 client,
@@ -547,7 +954,6 @@ async def stream_agent_chat(
                             user_message=message,
                             server_base_url=server_base_url,
                         )
-                        round_actions.append(label)
                         actions_log.append(label)
                         yield _sse({"type": "tool", "label": label})
                         fn_response_parts.append(
@@ -566,8 +972,8 @@ async def stream_agent_chat(
                     for tok in ("429", "resource_exhausted", "quota", "404", "not found", "no longer available", "504", "deadline", "503", "unavailable")
                 ):
                     continue
-                is_transient_503 = any(tok in err_l for tok in ("503", "unavailable", "high demand", "504", "deadline"))
-                cd = 5.0 if is_transient_503 else (15.0 if len(candidates) == 1 else 65.0)
+                is_transient = any(tok in err_l for tok in ("503", "unavailable", "high demand", "504", "deadline"))
+                cd = 5.0 if is_transient else (15.0 if len(candidates) == 1 else 65.0)
                 engine._record_failure(kid, cooldown_sec=cd, err_msg=f"ChatAgent: {exc}")
                 break
         if succeeded:
@@ -581,13 +987,12 @@ async def stream_agent_chat(
         return
 
     if not final_text:
-        final_text = "Готово! Якщо потрібно щось уточнити — напиши."
+        final_text = "Готово! Якщо потрібно щось уточнити або доробити — напиши."
 
-    # Stream text in smooth chunks so the user sees real-time typing like Gemini
-    chunk_size = 18
+    chunk_size = 24
     for i in range(0, len(final_text), chunk_size):
         yield _sse({"type": "delta", "text": final_text[i : i + chunk_size]})
-        await asyncio.sleep(0.015)
+        await asyncio.sleep(0.012)
 
     saved = db.add_chat_message(user_id, "assistant", final_text, actions=actions_log, session_id=sid)
     yield _sse({"type": "done", "message": saved, "session_id": sid, "session": session_obj})

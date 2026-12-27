@@ -254,6 +254,30 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_agent_lessons_marketplace
                     ON agent_lessons(marketplace, confidence DESC);
 
+                CREATE TABLE IF NOT EXISTS chat_agent_lessons (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    license_id INTEGER NOT NULL DEFAULT 0,
+                    domain TEXT NOT NULL,
+                    marketplace TEXT NOT NULL DEFAULT 'universal',
+                    task_kind TEXT NOT NULL DEFAULT 'edit_field',
+                    field_role TEXT NOT NULL DEFAULT '',
+                    selector_hint TEXT NOT NULL DEFAULT '',
+                    action_json TEXT NOT NULL DEFAULT '{}',
+                    note TEXT NOT NULL DEFAULT '',
+                    confidence REAL NOT NULL DEFAULT 0.78,
+                    times_applied INTEGER NOT NULL DEFAULT 1,
+                    times_succeeded INTEGER NOT NULL DEFAULT 1,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(domain, task_kind, field_role, selector_hint)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chat_agent_lessons_domain
+                    ON chat_agent_lessons(domain, confidence DESC, times_succeeded DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_chat_agent_lessons_mp
+                    ON chat_agent_lessons(marketplace, confidence DESC);
+
                 CREATE TABLE IF NOT EXISTS agent_chat_sessions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     license_id INTEGER NOT NULL,
@@ -1189,6 +1213,183 @@ class Database:
                 (lim,),
             ).fetchall()
             return [self._hydrate_lesson(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # STRICTLY ISOLATED AI Chat Agent Self-Learning Memory (`chat_agent_lessons`)
+    # Never read or written by batch autofill!
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _hydrate_chat_agent_lesson(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["action"] = json.loads(d.pop("action_json") or "{}")
+        except json.JSONDecodeError:
+            d["action"] = {}
+        return d
+
+    def upsert_chat_agent_lesson(
+        self,
+        *,
+        domain: str,
+        marketplace: str = "universal",
+        task_kind: str = "edit_field",
+        field_role: str = "",
+        selector_hint: str = "",
+        action: dict[str, Any] | None = None,
+        note: str = "",
+        license_id: int = 0,
+        succeeded: bool = True,
+    ) -> dict[str, Any]:
+        norm_dom = self._normalize_domain(domain)
+        mp = (marketplace or "universal").strip().lower()
+        tk = (task_kind or "edit_field").strip().lower()[:60]
+        role = (field_role or "").strip()[:140]
+        sel = (selector_hint or "").strip()[:360]
+        note_clean = (note or "").strip()[:500]
+        act_json = json.dumps(action or {}, ensure_ascii=False)
+        now = int(time.time())
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT * FROM chat_agent_lessons
+                WHERE domain = ? AND task_kind = ? AND field_role = ? AND selector_hint = ?
+                """,
+                (norm_dom, tk, role, sel),
+            ).fetchone()
+            if existing:
+                old_conf = float(existing["confidence"])
+                new_conf = (
+                    round(min(0.99, old_conf + 0.07), 4)
+                    if succeeded
+                    else round(max(0.05, old_conf - 0.25), 4)
+                )
+                new_applied = int(existing["times_applied"]) + 1
+                new_succ = int(existing["times_succeeded"]) + (1 if succeeded else 0)
+                conn.execute(
+                    """
+                    UPDATE chat_agent_lessons
+                    SET marketplace = ?,
+                        action_json = CASE WHEN ? != '{}' THEN ? ELSE action_json END,
+                        note = CASE WHEN ? != '' THEN ? ELSE note END,
+                        confidence = ?,
+                        times_applied = ?,
+                        times_succeeded = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        mp,
+                        act_json,
+                        act_json,
+                        note_clean,
+                        note_clean,
+                        new_conf,
+                        new_applied,
+                        new_succ,
+                        now,
+                        int(existing["id"]),
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM chat_agent_lessons WHERE id = ?",
+                    (int(existing["id"]),),
+                ).fetchone()
+            else:
+                init_conf = 0.80 if succeeded else 0.35
+                cur = conn.execute(
+                    """
+                    INSERT INTO chat_agent_lessons(
+                        license_id, domain, marketplace, task_kind, field_role,
+                        selector_hint, action_json, note, confidence,
+                        times_applied, times_succeeded, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                    """,
+                    (
+                        int(license_id or 0),
+                        norm_dom,
+                        mp,
+                        tk,
+                        role,
+                        sel,
+                        act_json,
+                        note_clean,
+                        init_conf,
+                        1 if succeeded else 0,
+                        now,
+                        now,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM chat_agent_lessons WHERE id = ?",
+                    (int(cur.lastrowid),),
+                ).fetchone()
+            assert row is not None
+            return self._hydrate_chat_agent_lesson(row)
+
+    def get_chat_agent_lessons(
+        self,
+        domain: str,
+        marketplace: str = "",
+        min_confidence: float = 0.35,
+        limit: int = 60,
+    ) -> list[dict[str, Any]]:
+        norm_dom = self._normalize_domain(domain)
+        mp = (marketplace or "").strip().lower()
+        lim = max(1, min(int(limit), 200))
+        with self._lock, self._connect() as conn:
+            if mp and mp != "universal":
+                rows = conn.execute(
+                    """
+                    SELECT * FROM chat_agent_lessons
+                    WHERE (domain = ? OR marketplace = ?) AND confidence >= ?
+                    ORDER BY CASE WHEN domain = ? THEN 0 ELSE 1 END,
+                             confidence DESC, times_succeeded DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (norm_dom, mp, float(min_confidence), norm_dom, lim),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM chat_agent_lessons
+                    WHERE domain = ? AND confidence >= ?
+                    ORDER BY confidence DESC, times_succeeded DESC, updated_at DESC
+                    LIMIT ?
+                    """,
+                    (norm_dom, float(min_confidence), lim),
+                ).fetchall()
+            return [self._hydrate_chat_agent_lesson(r) for r in rows]
+
+    def record_chat_agent_lesson_outcome(
+        self, lesson_id: int, succeeded: bool
+    ) -> dict[str, Any] | None:
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM chat_agent_lessons WHERE id = ?", (int(lesson_id),)
+            ).fetchone()
+            if not existing:
+                return None
+            old_conf = float(existing["confidence"])
+            new_conf = (
+                round(min(0.99, old_conf + 0.07), 4)
+                if succeeded
+                else round(max(0.05, old_conf - 0.25), 4)
+            )
+            conn.execute(
+                """
+                UPDATE chat_agent_lessons
+                SET confidence = ?, times_applied = times_applied + 1,
+                    times_succeeded = times_succeeded + ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_conf, 1 if succeeded else 0, now, int(lesson_id)),
+            )
+            row = conn.execute(
+                "SELECT * FROM chat_agent_lessons WHERE id = ?", (int(lesson_id),)
+            ).fetchone()
+            return self._hydrate_chat_agent_lesson(row) if row else None
 
     def get_financial_summary(self, license_id: int | None = None) -> dict[str, Any]:
         """Computes transparent card volume, UAH revenue, Partner share & Owner share."""
